@@ -34,3 +34,14 @@ test('tracking pixel is injected before </body>', () => {
   assert.ok(out.includes('https://track.x.com/p/abc123.gif'));
   assert.ok(out.indexOf('abc123.gif') < out.indexOf('</body>'));
 });
+
+const webApps = require('../../src/main/apps');
+test('custom apps join the catalog and stay on their host', () => {
+  webApps.setCustomApps([{ id: 'custom-1', name: 'CRM', url: 'https://crm.example.com/app' }]);
+  const app = webApps.byId('custom-1');
+  assert.ok(app && app.custom);
+  assert.ok(webApps.belongs(app, 'https://crm.example.com/page'));
+  assert.ok(!webApps.belongs(app, 'https://evil.example.com/page'));
+  assert.ok(webApps.byId('trello'));
+  webApps.setCustomApps([]);
+});

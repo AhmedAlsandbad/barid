@@ -8,8 +8,9 @@ function escapeHtml(s) {
 }
 
 function sigHtml(account) {
-  if (!account || !account.signature) return '';
-  return `<div class="sig" data-sig="1"><br>-- <br>${escapeHtml(account.signature).replace(/\n/g, '<br>')}</div>`;
+  if (!account || (!account.signature && !account.signatureImage)) return '';
+  const img = account.signatureImage ? `<br><img src="${account.signatureImage}" alt="" style="max-width:220px;max-height:80px">` : '';
+  return `<div class="sig" data-sig="1"><br>-- <br>${escapeHtml(account.signature || '').replace(/\n/g, '<br>')}${img}</div>`;
 }
 
 /** Make the original message safe to show inside the editor: no styles that leak, no remote pictures. */

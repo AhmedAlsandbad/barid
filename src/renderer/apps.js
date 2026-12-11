@@ -21,6 +21,7 @@ export async function initApps(onChange) {
 }
 
 export const appInfo = id => A.catalog.find(a => a.id === id);
+export async function refreshCatalog() { A.catalog = await bridge().catalog(); }
 export const appBadge = id => A.badges[id] || {};
 export const openAppId = () => A.open;
 export const sideAppId = () => A.side;

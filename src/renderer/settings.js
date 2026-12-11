@@ -1,7 +1,7 @@
 import { h, fill, icon, logo, toast, isEmail } from './util.js';
 import { S, reloadAccounts, cleanErr, loadView, applySettings, paintTheme, maybeTour } from './app.js';
 import { THEMES, palette, BACKDROPS, FONTS } from './themes.js';
-import { appInfo, appTile, closeApp, closeSide } from './apps.js';
+import { appInfo, appTile, closeApp, closeSide, refreshCatalog } from './apps.js';
 
 const api = window.barid;
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
@@ -274,6 +274,21 @@ export function openSettings(tab = 'accounts', accountId = null) {
     const nm = input({ value: a.name });
     const sig = h('textarea', { dir: 'auto' }, a.signature || '');
     const aliases = input({ value: (a.aliases || []).join(', '), placeholder: 'sales@yourdomain.com, support@yourdomain.com' });
+    let sigImage = a.signatureImage || '';
+    const sigImgBox = h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } });
+    const drawSigImg = () => fill(sigImgBox,
+      sigImage ? h('img', { src: sigImage, style: { maxWidth: '180px', maxHeight: '60px', borderRadius: '6px' } }) : h('span', { class: 'help', style: { color: 'var(--muted)' } }, 'No logo yet'),
+      h('label', { class: 'btn small', style: { cursor: 'pointer' } }, sigImage ? 'Change logo' : 'Add logo or photo',
+        h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif', style: { display: 'none' }, onchange: e => {
+          const file = e.target.files[0];
+          if (!file) return;
+          if (file.size > 400 * 1024) { toast('That image is over 400 KB. A smaller logo keeps emails light.', { error: true }); return; }
+          const reader = new FileReader();
+          reader.onload = () => { sigImage = reader.result; drawSigImg(); };
+          reader.readAsDataURL(file);
+        } })),
+      sigImage ? h('button', { class: 'btn small danger', onclick: () => { sigImage = ''; drawSigImg(); } }, 'Remove') : null);
+    drawSigImg();
     let color = a.color;
     const colors = h('div', { class: 'colors' });
     const drawColors = () => fill(colors, ...COLORS.map(c => h('button', { class: c === color ? 'on' : '', style: { background: c }, title: c, onclick: () => { color = c; drawColors(); } })));
@@ -293,7 +308,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
       field(a.provider === 'gmail' || a.provider === 'icloud' || a.provider === 'yahoo' ? 'New app password' : 'New password', pw));
     saveBtn.onclick = async () => {
       err.textContent = '';
-      const patch = { label: label.value.trim() || a.email, name: nm.value.trim() || a.name, signature: sig.value, color, aliases: aliases.value.split(',').map(x => x.trim().toLowerCase()).filter(x => isEmail(x) && x !== a.email) };
+      const patch = { label: label.value.trim() || a.email, name: nm.value.trim() || a.name, signature: sig.value, signatureImage: sigImage, color, aliases: aliases.value.split(',').map(x => x.trim().toLowerCase()).filter(x => isEmail(x) && x !== a.email) };
       const changed = imapHost.value.trim() !== a.imap.host || Number(imapPort.value) !== a.imap.port || smtpHost.value.trim() !== a.smtp.host || Number(smtpPort.value) !== a.smtp.port || user.value.trim() !== a.username || pw.value;
       if (changed) {
         patch.imap = { host: imapHost.value.trim(), port: Number(imapPort.value) };
@@ -326,6 +341,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
       field('Your name', nm, 'People see this when you send mail.'),
       field('Colour', colors),
       field('Signature', sig, 'Added under new messages from this account.'),
+      field('Signature logo', sigImgBox, 'Your company logo or photo under the signature. Keep it small.'),
       field('Send-as aliases', aliases, 'Other addresses on this account you can send from, separated by commas.'),
       isOauth ? h('div', { style: { margin: '10px 0' } },
         h('button', { class: 'btn', onclick: async e => {
@@ -473,7 +489,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
     const drawApps = async () => {
       const catalog = await window.barid.apps.catalog();
       const on = new Set(S.settings.apps || []);
-      fill(list, ...catalog.filter(a => a.kind === 'chat').map(a => h('div', { class: 'rule-card' },
+      fill(list, ...catalog.filter(a => a.kind === 'chat' || a.kind === 'app').map(a => h('div', { class: 'rule-card' },
         appTile(a, 30),
         h('div', { class: 'grow' }, h('div', null, h('b', null, a.name)), h('div', { class: 'help' }, a.host)),
         h('button', { class: 'btn small', title: `Sign out of ${a.name} in Barid and forget its data`, onclick: async () => {
@@ -494,10 +510,34 @@ export function openSettings(tab = 'accounts', accountId = null) {
     const cal = h('select', { class: 'input', style: { maxWidth: '280px' }, onchange: e => { closeSide(); save({ calendarApp: e.target.value }); } },
       h('option', { value: '' }, 'No calendar button'),
       ...['gcal', 'outlookcal', 'outlookcal-personal'].map(id => appInfo(id)).filter(Boolean).map(a => h('option', { value: a.id, selected: S.settings.calendarApp === a.id }, a.name)));
+    const customName = input({ placeholder: 'App name, e.g. CRM' });
+    const customUrl = input({ placeholder: 'https://…' });
+    const addCustom = h('button', { class: 'btn', onclick: async () => {
+      const name = customName.value.trim();
+      let url = customUrl.value.trim();
+      if (!name || !url) { toast('Give the app a name and its web address.', { error: true }); return; }
+      if (!/^https:\/\//.test(url)) url = 'https://' + url;
+      const id = 'custom-' + Date.now();
+      await save({ customApps: [...(S.settings.customApps || []), { id, name, url }], apps: [...(S.settings.apps || []), id] });
+      await refreshCatalog();
+      customName.value = ''; customUrl.value = '';
+      drawApps();
+      toast(`${name} added beside your mail`);
+    } }, icon('plus'), 'Add custom app');
     return [
       h('h3', null, 'Apps'),
-      h('p', { class: 'help', style: { marginTop: 0 } }, 'Keep your chats next to your mail. Each app runs on its own: it signs in separately, and it cannot see your email.'),
+      h('p', { class: 'help', style: { marginTop: 0 } }, 'Keep your chats and tools next to your mail. Each app runs on its own: it signs in separately, and it cannot see your email.'),
       list,
+      h('h3', { style: { marginTop: '22px' } }, 'Your own app'),
+      h('p', { class: 'help', style: { marginTop: 0 } }, 'Any website can sit beside your mail — your CRM, a dashboard, an internal tool.'),
+      h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, customName, customUrl, addCustom),
+      ...(S.settings.customApps || []).map(a => h('div', { class: 'acct-card', style: { cursor: 'default', padding: '6px 12px', marginTop: '6px' } },
+        h('div', { class: 'grow' }, h('div', null, a.name), h('div', { class: 'em' }, a.url)),
+        h('button', { class: 'btn small danger', onclick: async () => {
+          closeApp();
+          await save({ customApps: (S.settings.customApps || []).filter(x => x.id !== a.id), apps: (S.settings.apps || []).filter(x => x !== a.id) });
+          await refreshCatalog(); draw();
+        } }, 'Remove'))),
       field('Calendar beside your mail', cal, 'The calendar button above your email list opens it on the right, so you can check your day while you read. Work accounts on Outlook use “Outlook Calendar”; Hotmail and Outlook.com use “Outlook.com Calendar”.')
     ];
   }
@@ -635,10 +675,27 @@ export function openSettings(tab = 'accounts', accountId = null) {
         body);
     }), h('button', { class: 'btn', onclick: async () => { await save({ templates: [...(S.settings.templates || []), { id: 't' + Date.now(), name: 'New template', html: '' }] }); drawTemplates(); } }, icon('plus'), 'Add template'));
     drawTemplates();
+    const snippetList = h('div');
+    const drawSnippets = () => fill(snippetList, ...(S.settings.snippets || []).map(sn => {
+      const name = input({ value: sn.name, placeholder: 'Snippet name' });
+      const to = input({ value: sn.to || '', placeholder: 'To: name@company.com, …' });
+      const subject = input({ value: sn.subject || '', placeholder: 'Subject' });
+      const body = h('textarea', { class: 'input', placeholder: 'What it says', style: { height: '64px', padding: '8px 10px' } });
+      body.value = sn.body || '';
+      const commit = () => save({ snippets: S.settings.snippets.map(x => x.id === sn.id ? { ...x, name: name.value.trim() || 'Untitled', to: to.value.trim(), subject: subject.value, body: body.value } : x) });
+      [name, to, subject, body].forEach(el => el.addEventListener('change', commit));
+      return h('div', { class: 'tpl-card' },
+        h('div', { class: 'tpl-head' }, name, h('button', { class: 'icon-btn', title: 'Delete snippet', onclick: async () => { await save({ snippets: S.settings.snippets.filter(x => x.id !== sn.id) }); drawSnippets(); } }, icon('trash'))),
+        to, subject, body);
+    }), h('button', { class: 'btn', onclick: async () => { await save({ snippets: [...(S.settings.snippets || []), { id: 's' + Date.now(), name: 'New snippet', to: '', subject: '', body: '' }] }); drawSnippets(); } }, icon('plus'), 'Add snippet'));
+    drawSnippets();
     return [
       h('h3', null, 'Writing'),
       field('Undo send', seg([['0', 'Off'], ['5', '5 seconds'], ['10', '10 seconds'], ['20', '20 seconds'], ['30', '30 seconds']], String(s.undoSeconds ?? 10), v => save({ undoSeconds: Number(v) })), 'How long you have to take a message back after pressing Send.'),
-      field('Templates', list, 'Insert one from the template button while writing. Saving a message as a template adds it here.')
+      field('Templates', list, 'Insert one from the template button while writing. Saving a message as a template adds it here.'),
+      h('h3', { style: { marginTop: '22px' } }, 'Snippets'),
+      h('p', { class: 'help', style: { marginTop: 0 } }, 'A whole email ready in one click: recipients, subject and text. Snippets appear in the sidebar; click one and just press Send.'),
+      snippetList
     ];
   }
 

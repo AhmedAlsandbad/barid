@@ -21,7 +21,7 @@ const notified = new Set();
 const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'reauthAccount',
   'createFolder', 'renameFolder', 'deleteFolder', 'queueSend', 'deleteForever', 'emptyTrash',
-  'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking',
+  'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking', 'copyToAccount',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
   'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow'
@@ -196,7 +196,7 @@ function syncTray() {
 function wireService() {
   service.on('account-status', st => send('account-status', st));
   service.on('changed', () => { send('mail-changed', {}); countUnread(); });
-  service.on('settings', s => { applyTheme(); send('settings', s); syncTray(); });
+  service.on('settings', s => { webApps.setCustomApps(s.customApps); applyTheme(); send('settings', s); syncTray(); });
   service.on('unread', () => countUnread());
   service.on('snooze-woke', list => {
     send('mail-changed', {});
@@ -318,6 +318,17 @@ function registerIpc() {
     if (res.canceled || !res.filePaths[0]) return null;
     return service.importBackup(JSON.parse(fs.readFileSync(res.filePaths[0], 'utf8')));
   });
+  ipcMain.handle('attachment:preview', async (_e, id, index) => {
+    const a = await service.attachment(id, index);
+    const name = path.basename(a.filename).replace(/[^\w.\- ()\u0600-\u06FF]/g, '_');
+    if (!/\.(pdf|png|jpe?g|gif|webp|txt)$/i.test(name)) throw new Error('Preview works for PDF, pictures and text. Use Open or Save for this file.');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'barid-preview-'));
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, a.content);
+    const previewWin = new BrowserWindow({ width: 900, height: 1000, title: name, webPreferences: { sandbox: true, plugins: true } });
+    await previewWin.loadFile(file);
+    return true;
+  });
   ipcMain.handle('update:state', () => updater.state);
   ipcMain.handle('update:check', () => updater.check({ quiet: false }));
   ipcMain.handle('update:install', () => {
@@ -347,7 +358,7 @@ function registerIpc() {
   ipcMain.handle('backdrop:get', () => {
     try { return 'data:image/jpeg;base64,' + fs.readFileSync(backdropFile()).toString('base64'); } catch { return ''; }
   });
-  ipcMain.handle('apps:catalog', () => webApps.CATALOG.map(({ id, name, color, glyph, kind, url }) => ({ id, name, color, glyph, kind, host: new URL(url).hostname })));
+  ipcMain.handle('apps:catalog', () => { webApps.setCustomApps(service.settings().customApps); return webApps.allApps().map(({ id, name, color, glyph, kind, url }) => ({ id, name, color, glyph, kind, host: new URL(url).hostname })); });
   ipcMain.handle('apps:show', (_e, id, bounds) => {
     const entry = appView(id);
     if (!entry || !win) return false;

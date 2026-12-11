@@ -57,7 +57,10 @@ const DEFAULT_SETTINGS = {
   quietHours: null,
   mutedAccounts: [],
   trackingUrl: '',
-  trackingKey: ''
+  trackingKey: '',
+  customApps: [],
+  snippets: [],
+  folderMeta: {}
 };
 
 function addTrackingPixel(html, baseUrl, id) {
@@ -146,7 +149,7 @@ class MailService extends EventEmitter {
     const secret = this.secrets.get(cfg.id);
     return {
       id: cfg.id, email: cfg.email, name: cfg.name, label: cfg.label || cfg.email, color: cfg.color,
-      provider: cfg.provider, signature: cfg.signature || '', aliases: cfg.aliases || [],
+      provider: cfg.provider, signature: cfg.signature || '', signatureImage: cfg.signatureImage || '', aliases: cfg.aliases || [],
       authType: secret ? secret.type : 'none', oauthProvider: secret && secret.provider ? secret.provider : null,
       imap: cfg.imap, smtp: cfg.smtp, username: cfg.username || '',
       status: acc ? acc.status : { state: 'idle' }
@@ -864,6 +867,19 @@ class MailService extends EventEmitter {
     this.config.set('accounts', list);
     this.config.flush();
     return this.listAccounts();
+  }
+
+  /** Copy (or move) messages into a folder of another account. */
+  async copyToAccount(ids, targetAccountId, folderPath, move = false) {
+    const target = this.accounts.get(targetAccountId);
+    if (!target) throw new Error('That account is not set up.');
+    for (const id of ids) {
+      const { source } = await this.rawMessage(id);
+      await target.append(folderPath, source, ['\\Seen']);
+    }
+    if (move) await this.deleteForever(ids);
+    this.emit('changed', {});
+    return true;
   }
 
   archive(ids) { return this._moveTo(ids, '\\Archive'); }

@@ -49,6 +49,11 @@ App passwords are simpler. If you prefer Google's sign-in page: in Google Cloud 
 ## Using Barid
 
 - **All inboxes** shows every account together, and Drafts, Archive and Trash are unified across accounts too. Trash can be emptied for good, and deleting inside Trash is permanent.
+- **Apps beside your mail**: WhatsApp, Telegram, Slack, Teams, Trello, Asana, Todoist, Google Drive, Dropbox, Notion, Evernote and Feedly in the sidebar — plus **your own custom app**: any website (your CRM, a dashboard) from Settings › Apps. Each app signs in separately and cannot see your email.
+- **Snippets**: a whole email — recipients, subject, text — saved in Settings › Writing and sent in one click from the sidebar.
+- **Signature logo**: add your company logo or photo under your signature per account.
+- **Move mail anywhere**: drag conversations onto a folder, or use Move to reach folders in your other accounts. Right-click a folder to favourite it or give it a colour; favourites sit at the top of the sidebar.
+- **Attachment preview** for PDF, pictures and text, without saving first.
 - **Open tracking** (optional, your own server): tick **Track opens** while writing and Barid notifies you when the client opens your email, with open counts in Settings › Reading. Needs the tiny free Cloudflare Worker in [`tracking-worker/`](tracking-worker/README.md) deployed on your own domain — no third party sees your mail. Apple Mail preloads images, so Apple opens are a signal, not proof.
 - **Block and mute**: block a sender from a message's More menu (their mail goes to Junk) or mute a conversation. When writing, pick **Remind me if no reply** and Barid nudges you if nobody answers in time.
 - **Drafts live on the server** too: closing the writing window saves into your Drafts folder, and **Edit draft** in the Drafts box picks it up again — on any device.

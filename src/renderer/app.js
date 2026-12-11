@@ -202,6 +202,17 @@ function renderSidebar() {
         return h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
           icon(b.icon), h('span', { class: 'label' }, b.label), count ? h('span', { class: 'count' }, count) : null);
       }),
+      (S.settings.snippets || []).length ? [
+        h('h6', null, 'Snippets'),
+        (S.settings.snippets || []).map(sn => h('button', { class: 'nav-item', title: sn.subject || sn.name, onclick: () => openCompose({
+          mode: 'new',
+          restore: { to: (sn.to || '').split(',').map(x => x.trim()).filter(Boolean).map(address => ({ address })), cc: [], bcc: [], subject: sn.subject || '', bodyHtml: '<div>' + String(sn.body || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>') + '</div>' }
+        }) }, icon('draft'), h('span', { class: 'label' }, sn.name)))
+      ] : null,
+      favoriteFolders().length ? [
+        h('h6', null, 'Favourites'),
+        favoriteFolders().map(({ a, f }) => folderNavItem(a, f, true))
+      ] : null,
       h('h6', null, 'Accounts'),
       S.accounts.map(renderAccountNav),
       h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account')),
@@ -242,13 +253,73 @@ function renderAccountNav(a) {
     icon('chevron', 'chev'), h('span', { class: 'dot', style: { background: a.color } }),
     h('span', { class: 'label' }, a.label || a.email),
     st.state === 'error' ? h('span', { class: 'acct-err', title: st.error }, '!') : (inbox && inbox.unseen ? h('span', { class: 'count' }, inbox.unseen) : null)),
-    open ? folders.map(f => h('button', {
-      class: 'nav-item sub' + (isActive(f.path) ? ' active' : ''),
-      style: f.depth ? { paddingLeft: 32 + f.depth * 12 + 'px' } : null,
-      onclick: () => setView({ kind: 'folder', accountId: a.id, path: f.path, name: f.name })
-    }, icon(SPECIAL_ICON[f.specialUse] || 'folder'), h('span', { class: 'label' }, folderLabel(f)), f.unseen && f.specialUse !== '\\Sent' && f.specialUse !== '\\Trash' ? h('span', { class: 'count' }, f.unseen) : null)) : null,
+    open ? folders.map(f => folderNavItem(a, f)) : null,
     open && st.state === 'error' ? h('div', { class: 'acct-err', style: { padding: '2px 12px 6px 32px' } }, st.error, ' ', fixButton(st.error, a.id)) : null
   ];
+}
+
+function folderMeta(accountId, path) {
+  return (S.settings.folderMeta || {})[accountId + '|' + path] || {};
+}
+
+function favoriteFolders() {
+  const out = [];
+  for (const a of S.accounts) {
+    for (const f of S.folders[a.id] || []) {
+      if (folderMeta(a.id, f.path).fav) out.push({ a, f });
+    }
+  }
+  return out;
+}
+
+function folderNavItem(a, f, inFavorites = false) {
+  const meta = folderMeta(a.id, f.path);
+  const active = S.view.kind === 'folder' && S.view.accountId === a.id && S.view.path === f.path;
+  const item = h('button', {
+    class: 'nav-item' + (inFavorites ? '' : ' sub') + (active ? ' active' : ''),
+    style: !inFavorites && f.depth ? { paddingLeft: 32 + f.depth * 12 + 'px' } : null,
+    title: inFavorites ? `${folderLabel(f)} · ${a.email}` : 'Right-click for favourite and colour. Drop mail here to move it.',
+    onclick: () => setView({ kind: 'folder', accountId: a.id, path: f.path, name: f.name })
+  },
+  meta.color ? h('span', { class: 'dot', style: { background: meta.color } }) : icon(SPECIAL_ICON[f.specialUse] || 'folder'),
+  h('span', { class: 'label' }, folderLabel(f) + (inFavorites && S.accounts.length > 1 ? ` · ${a.label || a.email}` : '')),
+  f.unseen && f.specialUse !== '\\Sent' && f.specialUse !== '\\Trash' ? h('span', { class: 'count' }, f.unseen) : null);
+  item.addEventListener('contextmenu', e => { e.preventDefault(); folderMenu(e.currentTarget, a, f); });
+  item.addEventListener('dragover', e => { e.preventDefault(); item.classList.add('drop-target'); });
+  item.addEventListener('dragleave', () => item.classList.remove('drop-target'));
+  item.addEventListener('drop', async e => {
+    e.preventDefault();
+    item.classList.remove('drop-target');
+    try {
+      const data = JSON.parse(e.dataTransfer.getData('application/x-barid-threads') || '{}');
+      if (!data.ids || !data.ids.length) return;
+      if (data.accountId === a.id) await api.call('moveTo', data.ids, f.path);
+      else await api.call('copyToAccount', data.ids, a.id, f.path, true);
+      toast(`Moved to ${folderLabel(f)}`);
+      loadView({ silent: true });
+    } catch (err) { toast(cleanErr(err), { error: true }); }
+  });
+  return item;
+}
+
+function folderMenu(anchor, a, f) {
+  const meta = folderMeta(a.id, f.path);
+  const key = a.id + '|' + f.path;
+  const setMeta = async patch => {
+    await api.call('setSettings', { folderMeta: { ...(S.settings.folderMeta || {}), [key]: { ...meta, ...patch } } });
+    renderSidebar();
+  };
+  const colors = ['#e4574d', '#d9a83c', '#9db89a', '#5b8def', '#9b7ede', '#e07bb0', ''];
+  popover(anchor, [
+    { label: meta.fav ? 'Remove from Favourites' : 'Add to Favourites', icon: 'star', run: () => setMeta({ fav: !meta.fav }) },
+    { title: 'Folder colour' },
+    { el: h('div', { style: { display: 'flex', gap: '6px', padding: '2px 4px' } },
+      colors.map(c => h('button', {
+        title: c || 'No colour',
+        style: { width: '20px', height: '20px', borderRadius: '50%', border: '1px solid var(--border)', background: c || 'transparent', cursor: 'pointer' },
+        onclick: () => { closePopover(); setMeta({ color: c }); }
+      }))) }
+  ], { width: 220 });
 }
 
 function folderLabel(f) {
@@ -421,6 +492,7 @@ function threadRow(t, multiAccount) {
   const sel = S.selected === t.id || S.multi.has(t.id);
   const row = h('div', {
     class: 'row' + (t.unread ? ' unread' : '') + (sel ? ' sel' : ''), dataset: { id: t.id },
+    draggable: true,
     onclick: e => onRowClick(e, t)
   },
   multiAccount ? h('span', { class: 'acct-bar', style: { background: a.color } }) : null,
@@ -444,6 +516,11 @@ function threadRow(t, multiAccount) {
     h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive')),
     h('button', { class: 'icon-btn', title: 'Delete (#)', onclick: () => act('trash', [t]) }, icon('trash')))
   );
+  row.addEventListener('dragstart', e => {
+    const threads = S.multi.has(t.id) && S.multi.size > 1 ? selectedThreads() : [t];
+    e.dataTransfer.setData('application/x-barid-threads', JSON.stringify({ accountId: t.accountId, ids: idsOf(threads) }));
+    e.dataTransfer.effectAllowed = 'move';
+  });
   return row;
 }
 
@@ -673,6 +750,9 @@ function messageCard(m, expanded) {
       bodyEl.appendChild(h('div', { class: 'atts' }, m.attachments.map(att => h('div', { class: 'att' },
         h('div', { class: 'ext', style: { background: extColor(att.filename) } }, (att.filename.split('.').pop() || '').slice(0, 4)),
         h('div', { class: 'meta' }, h('div', { class: 'fn', title: att.filename }, att.filename), h('div', { class: 'sz' }, fmtSize(att.size))),
+        /\.(pdf|png|jpe?g|gif|webp|txt)$/i.test(att.filename)
+          ? h('button', { class: 'icon-btn', title: 'Preview', onclick: () => api.previewAttachment(m.id, att.index).catch(err => toast(cleanErr(err), { error: true })) }, icon('eye'))
+          : null,
         h('button', { class: 'icon-btn', title: 'Open', onclick: () => api.openAttachment(m.id, att.index).catch(err => toast(cleanErr(err), { error: true })) }, icon('external')),
         h('button', { class: 'icon-btn', title: 'Save', onclick: () => api.saveAttachment(m.id, att.index).catch(err => toast(cleanErr(err), { error: true })) }, icon('download'))))));
     }
@@ -884,7 +964,18 @@ async function moveMenu(anchor, threads) {
       removeThreads(threads);
       try { await api.call('moveTo', idsOf(threads), f.path); toast(`Moved to ${folderLabel(f)}`); } catch (err) { toast(cleanErr(err), { error: true }); loadView({ silent: true }); }
     } }));
-  popover(anchor, [{ title: 'Move to' }, ...items], { width: 240 });
+  for (const other of S.accounts.filter(x => x.id !== accountId)) {
+    if (!S.folders[other.id]) await loadFolders(other.id);
+    items.push({ title: `Move to ${other.label || other.email}` });
+    for (const f of (S.folders[other.id] || []).filter(f => f.specialUse !== '\\Flagged' && f.specialUse !== '\\All')) {
+      items.push({ label: folderLabel(f), icon: SPECIAL_ICON[f.specialUse] || 'folder', run: async () => {
+        removeThreads(threads);
+        try { await api.call('copyToAccount', idsOf(threads), other.id, f.path, true); toast(`Moved to ${folderLabel(f)} in ${other.label || other.email}`); }
+        catch (err) { toast(cleanErr(err), { error: true }); loadView({ silent: true }); }
+      } });
+    }
+  }
+  popover(anchor, [{ title: 'Move to' }, ...items], { width: 260 });
 }
 
 export async function refresh() {
