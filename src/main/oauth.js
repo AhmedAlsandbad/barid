@@ -26,7 +26,7 @@ const ENDPOINTS = {
 // Until a built-in ID is set, Settings > Sign-in apps lets a person use their own.
 const BUILTIN_CLIENTS = {
   google: { clientId: '828870984191-0ftehc67ohoca0set9crlhm7b2o8v1oa.apps.googleusercontent.com', clientSecret: '' },
-  microsoft: { clientId: '' }
+  microsoft: { clientId: '5ea58d55-7065-494c-8010-4ebabd59c433' }
 };
 
 /** The client to sign in with: the person's own (Settings) wins, else Barid's built-in one. */

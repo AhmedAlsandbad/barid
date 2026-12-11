@@ -34,13 +34,7 @@ Tip: mail you forward from another address into Gmail shows up in Barid through 
 
 Click **Sign in with Microsoft** when adding the account; your browser opens, you sign in there, and Barid takes it from there — no passwords typed into Barid, and no app registration of your own once Barid's built-in app ID is in the build (`BUILTIN_CLIENTS` in `src/main/oauth.js`).
 
-If your build does not include it yet, register a free app ID once and paste it in **Settings › Sign-in apps**:
-
-1. Go to <https://entra.microsoft.com> › **App registrations** › **New registration**.
-2. Name it `Barid`. For account types choose **Accounts in any organizational directory and personal Microsoft accounts**.
-3. Under **Redirect URI** pick **Public client/native (mobile & desktop)** and enter `http://localhost`. Click **Register**.
-4. Open **API permissions** › **Add a permission** › **Microsoft Graph** › **Delegated permissions** and tick `IMAP.AccessAsUser.All`, `SMTP.Send` and `offline_access`.
-5. Copy the **Application (client) ID** into **Settings › Sign-in apps**. That ID is also what goes into `BUILTIN_CLIENTS.microsoft.clientId` so every copy of Barid signs in with one click.
+Barid's Microsoft app ID is built in, so **Sign in with Microsoft** opens your browser like Mailbird with nothing to paste. To use your own registration instead, paste its Application (client) ID in **Settings › Sign-in apps**.
 
 ### Sign in with Google (optional)
 
