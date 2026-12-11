@@ -25,6 +25,10 @@ const DEFAULT_SETTINGS = {
   darkMessages: true,
   undoSeconds: 10,
   autoUpdate: true,
+  glass: true,
+  accentColor: '',
+  backdrop: 'none',
+  font: 'system',
   vip: [],
   notifyOnlyVip: false,
   templates: [

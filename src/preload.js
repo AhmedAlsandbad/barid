@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('barid', {
   makeDefaultMail: () => ipcRenderer.invoke('app:default-mail'),
   isDefaultMail: () => ipcRenderer.invoke('app:is-default-mail'),
   update: { state: () => ipcRenderer.invoke('update:state'), check: () => ipcRenderer.invoke('update:check'), install: () => ipcRenderer.invoke('update:install') },
+  backdrop: { pick: () => ipcRenderer.invoke('backdrop:pick'), get: () => ipcRenderer.invoke('backdrop:get') },
+  platform: process.platform,
   confirm: (message, detail, okLabel) => ipcRenderer.invoke('dialog:confirm', message, detail, okLabel),
   on: (event, cb) => {
     if (!EVENTS.includes(event)) return () => {};

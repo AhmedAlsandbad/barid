@@ -3,7 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor, net } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor, net, nativeImage } = require('electron');
 const { Updater } = require('./updater');
 
 const DEMO = process.env.BARID_DEMO === '1' || process.argv.includes('--demo');
@@ -50,8 +50,22 @@ function applyTheme() {
   const theme = service.settings().theme;
   nativeTheme.themeSource = ['light', 'dark'].includes(theme) ? theme : 'system';
   const zoom = { small: 0.9, medium: 1, large: 1.12, xlarge: 1.25 }[service.settings().textSize] || 1;
-  if (win && !win.isDestroyed()) win.webContents.setZoomFactor(zoom);
+  if (win && !win.isDestroyed()) {
+    win.webContents.setZoomFactor(zoom);
+    if (process.platform === 'darwin') {
+      const glass = useGlass();
+      win.setVibrancy(glass ? 'sidebar' : null);
+      win.setBackgroundColor(glass ? '#00000000' : (nativeTheme.shouldUseDarkColors ? '#15171c' : '#ffffff'));
+    }
+  }
 }
+
+// the frosted sidebar that shows the desktop through it (Mac only)
+function useGlass() {
+  return process.platform === 'darwin' && service.settings().glass !== false;
+}
+
+const backdropFile = () => path.join(app.getPath('userData'), 'backdrop.jpg');
 
 async function notifyNew() {
   if (!service.settings().notifications || !Notification.isSupported()) return;
@@ -142,6 +156,21 @@ function registerIpc() {
     res.filePaths.forEach(p => allowedFiles.add(p));
     return res.filePaths.map(p => ({ path: p, filename: path.basename(p), size: fs.statSync(p).size }));
   });
+  // a picture of their own behind the sidebar: kept small, stored next to the settings
+  ipcMain.handle('backdrop:pick', async () => {
+    const res = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Pictures', extensions: ['jpg', 'jpeg', 'png', 'heic', 'webp', 'gif', 'tiff'] }] });
+    if (res.canceled || !res.filePaths[0]) return null;
+    let img = nativeImage.createFromPath(res.filePaths[0]);
+    if (img.isEmpty()) return null;
+    const { width } = img.getSize();
+    if (width > 900) img = img.resize({ width: 900, quality: 'good' });
+    const jpg = img.toJPEG(84);
+    fs.writeFileSync(backdropFile(), jpg);
+    return 'data:image/jpeg;base64,' + jpg.toString('base64');
+  });
+  ipcMain.handle('backdrop:get', () => {
+    try { return 'data:image/jpeg;base64,' + fs.readFileSync(backdropFile()).toString('base64'); } catch { return ''; }
+  });
   ipcMain.handle('files:dropped', (_e, p) => {
     try {
       const st = fs.statSync(p);
@@ -203,7 +232,9 @@ function createWindow() {
     title: 'Barid',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 18, y: 18 },
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#15171c' : '#ffffff',
+    backgroundColor: useGlass() ? '#00000000' : (nativeTheme.shouldUseDarkColors ? '#15171c' : '#ffffff'),
+    vibrancy: useGlass() ? 'sidebar' : undefined,
+    visualEffectState: 'followWindow',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),

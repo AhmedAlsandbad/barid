@@ -740,10 +740,11 @@ const isDark = () => S.settings.theme === 'dark' || (S.settings.theme !== 'light
 export function applySettings(s) {
   const prev = S.settings;
   const paneChanged = prev.readingPane && prev.readingPane !== s.readingPane;
-  const lookChanged = ['theme', 'palette', 'darkMessages'].some(k => prev[k] !== undefined && prev[k] !== s[k]);
+  const lookChanged = ['theme', 'palette', 'darkMessages', 'accentColor'].some(k => prev[k] !== undefined && prev[k] !== s[k]);
   S.settings = s;
-  applyTheme(s.palette, isDark());
+  paintTheme();
   const b = document.body.classList;
+  b.toggle('glass', window.barid.platform === 'darwin' && s.glass !== false);
   b.toggle('compact', s.density === 'compact');
   b.toggle('spacious', s.density === 'spacious');
   for (const p of ['right', 'bottom', 'off']) b.toggle('pane-' + p, (s.readingPane || 'right') === p);
@@ -753,12 +754,19 @@ export function applySettings(s) {
   if ((paneChanged || (lookChanged && S.thread)) && document.getElementById('reader')) renderReader();
 }
 // Match Mac: follow the system when it switches between light and dark
-darkQuery.addEventListener('change', () => { applyTheme(S.settings.palette, isDark()); if (S.thread) renderReader(); });
+darkQuery.addEventListener('change', () => { paintTheme(); if (S.thread) renderReader(); });
+
+export function paintTheme() {
+  const s = S.settings;
+  applyTheme(s.palette, isDark(), { accent: s.accentColor, backdrop: s.backdrop, font: s.font, backdropImage: S.backdropImage });
+}
 
 function renderAll() { renderSidebar(); renderList(); renderReader(); }
 
 async function boot() {
-  applySettings(await api.call('settings'));
+  const first = await api.call('settings');
+  if (first.backdrop === 'custom') S.backdropImage = await window.barid.backdrop.get().catch(() => '');
+  applySettings(first);
   renderAll();
   await reloadAccounts();
   if (S.accounts.length) loadView({ cachedFirst: true });

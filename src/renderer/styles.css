@@ -74,7 +74,7 @@ input, textarea, select { font: inherit; color: var(--text); }
 /* ---------- sidebar ---------- */
 /* the sidebar can have its own colours (Navy has a dark sidebar in light mode) */
 .sidebar, .settings nav { --text: var(--sb-text); --muted: var(--sb-muted); --faint: var(--sb-faint); --hover: var(--sb-hover); --border: var(--sb-border); color: var(--text); }
-.sidebar { background: var(--sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.sidebar { background: var(--backdrop, none), var(--sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
 .sidebar-top { height: 52px; flex: none; }
 .compose-btn {
   margin: 0 14px 14px; height: 38px; border: 0; border-radius: 10px; cursor: pointer;
@@ -269,6 +269,7 @@ kbd { font: 11px var(--font); border: 1px solid var(--border-strong); border-bot
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.primary:hover { background: var(--accent-strong); }
 .btn.danger { color: var(--danger); }
+.btn.small { height: 26px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
 .btn:disabled { opacity: .55; cursor: default; }
 .btn svg { width: 15px; height: 15px; }
 .spinner { width: 14px; height: 14px; border: 2px solid color-mix(in srgb, var(--on-accent) 40%, transparent); border-top-color: var(--on-accent); border-radius: 50%; animation: spin .7s linear infinite; }
@@ -434,3 +435,19 @@ body.pane-off .back-btn { display: inline-flex; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
+
+/* ---------- look: glass sidebar and backgrounds ---------- */
+:root { --sb-veil: color-mix(in srgb, var(--sidebar) 72%, transparent); }
+body.glass { background: transparent; }
+body.glass .sidebar { background: var(--backdrop, none), color-mix(in srgb, var(--sidebar) 58%, transparent); }
+body.has-backdrop .sidebar .nav-item:not(.active):hover { background: color-mix(in srgb, var(--sidebar) 60%, var(--sb-hover)); }
+.backdrop-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.backdrop-card { border: 1px solid var(--border); border-radius: 10px; background: var(--raised); padding: 6px; cursor: pointer; text-align: left; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 6px; transition: border-color .15s, box-shadow .15s; }
+.backdrop-card .swatch { height: 46px; border-radius: 6px; border: 1px solid var(--border); }
+.backdrop-card.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); color: var(--text); }
+.accent-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.accent-dot { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); transition: transform .12s; }
+.accent-dot:hover { transform: scale(1.1); }
+.accent-dot.on { border-color: var(--text); }
+.accent-row input[type=color] { width: 32px; height: 26px; border: 1px solid var(--border); border-radius: 6px; background: var(--raised); padding: 2px; cursor: pointer; }
+.font-pick { min-width: 200px; }

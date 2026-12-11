@@ -90,8 +90,19 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await win.locator('.theme-card', { hasText: 'Violet' }).click();
     await pause(300);
     if ((await win.evaluate(() => document.documentElement.dataset.theme)) !== 'violet') errors.push('Picking a theme did not apply it');
+    await win.locator('.accent-dot').nth(6).click();
+    await win.locator('.backdrop-card', { hasText: 'Aurora' }).click();
+    await win.locator('.font-pick').selectOption('rounded');
+    await pause(400);
+    const look = await win.evaluate(() => { const st = getComputedStyle(document.documentElement); return { accent: st.getPropertyValue('--accent').trim(), backdrop: st.getPropertyValue('--backdrop'), font: st.getPropertyValue('--font') }; });
+    if (look.accent.toLowerCase() !== '#0aa5b8') errors.push('Custom accent colour did not apply: ' + look.accent);
+    if (!look.backdrop.includes('gradient')) errors.push('Sidebar background did not apply');
+    if (!look.font.includes('rounded')) errors.push('Font did not apply');
+    await shot('19-your-look.png');
     await win.keyboard.press('Escape');
-    await set({ palette: 'ocean' });
+    await pause(300);
+    await shot('20-your-look-inbox.png');
+    await set({ palette: 'ocean', accentColor: '', backdrop: 'none', font: 'system' });
     await pause(300);
 
     // Mailbird-style extras: VIPs, unsubscribe, templates, send later, undo send

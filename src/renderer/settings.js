@@ -1,6 +1,6 @@
 import { h, fill, icon, logo, toast, isEmail } from './util.js';
-import { S, reloadAccounts, cleanErr, loadView, applySettings } from './app.js';
-import { THEMES, palette } from './themes.js';
+import { S, reloadAccounts, cleanErr, loadView, applySettings, paintTheme } from './app.js';
+import { THEMES, palette, BACKDROPS, FONTS } from './themes.js';
 
 const api = window.barid;
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
@@ -358,10 +358,51 @@ export function openSettings(tab = 'accounts', accountId = null) {
     }));
     drawLayouts();
 
+    // accent colour: the theme's own, a few quick picks, or any colour
+    const accents = h('div', { class: 'accent-row' });
+    const QUICK = ['#e2662f', '#0f6cbd', '#0f9d6e', '#7357ff', '#d6336c', '#c28a00', '#0aa5b8', '#3d4450'];
+    const drawAccents = () => {
+      const cur = S.settings.accentColor || '';
+      const picker = h('input', { type: 'color', title: 'Pick any colour', value: cur || palette(S.settings.palette, dark).accent });
+      picker.addEventListener('change', () => save({ accentColor: picker.value }).then(drawAccents));
+      fill(accents,
+        h('button', { class: 'btn small' + (cur ? '' : ' primary'), onclick: () => save({ accentColor: '' }).then(drawAccents) }, 'Theme colour'),
+        ...QUICK.map(c => h('button', { class: 'accent-dot' + (cur.toLowerCase() === c ? ' on' : ''), title: c, style: { background: c }, onclick: () => save({ accentColor: c }).then(drawAccents) })),
+        picker);
+    };
+    drawAccents();
+
+    // background behind the sidebar
+    const backdrops = h('div', { class: 'backdrop-grid' });
+    const drawBackdrops = () => fill(backdrops, ...BACKDROPS.map(b => {
+      const on = (S.settings.backdrop || 'none') === b.id;
+      const art = b.id === 'custom' ? (S.backdropImage ? `url("${S.backdropImage}") center / cover` : 'none') : (b.css || 'none');
+      return h('button', { class: 'backdrop-card' + (on ? ' on' : ''), onclick: async () => {
+        if (b.id === 'custom') {
+          const img = await window.barid.backdrop.pick();
+          if (!img && !S.backdropImage) return;
+          if (img) S.backdropImage = img;
+        }
+        await save({ backdrop: b.id });
+        paintTheme();
+        drawBackdrops();
+      } },
+      h('div', { class: 'swatch', style: { background: art === 'none' ? 'var(--sidebar)' : `${art}, var(--sidebar)` } }),
+      b.id === 'custom' && on ? 'Change picture…' : b.name);
+    }));
+    drawBackdrops();
+
+    const font = h('select', { class: 'input font-pick', onchange: e => save({ font: e.target.value }) },
+      ...FONTS.map(f => h('option', { value: f.id, selected: (s.font || 'system') === f.id, style: { fontFamily: f.css } }, f.name)));
+
     return [
       h('h3', null, 'Appearance'),
       field('Mode', seg([['system', 'Match Mac'], ['light', 'Light'], ['dark', 'Dark']], s.theme, v => save({ theme: v }).then(() => setTimeout(drawThemes, 60)))),
       field('Theme', grid, 'Every theme has a light and a dark version.'),
+      field('Accent colour', accents, 'Buttons, links and the selected email use this colour.'),
+      field('Sidebar background', backdrops),
+      window.barid.platform === 'darwin' ? toggle('Frosted glass sidebar', s.glass !== false, v => save({ glass: v }), 'Lets your desktop show softly through the sidebar.') : null,
+      field('Font', font),
       field('Layout', layouts),
       field('Text size', seg([['small', 'Small'], ['medium', 'Default'], ['large', 'Large'], ['xlarge', 'Larger']], s.textSize || 'medium', v => save({ textSize: v }))),
       field('List density', seg([['compact', 'Compact'], ['comfortable', 'Comfortable'], ['spacious', 'Spacious']], s.density, v => save({ density: v }))),
