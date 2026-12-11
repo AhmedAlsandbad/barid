@@ -3,7 +3,8 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor, net, nativeImage, Tray } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor, net, nativeImage, Tray, WebContentsView, session } = require('electron');
+const webApps = require('./apps');
 const { Updater } = require('./updater');
 
 const DEMO = process.env.BARID_DEMO === '1' || process.argv.includes('--demo');
@@ -81,6 +82,51 @@ async function notifyNew() {
     n.on('click', () => { if (win) { win.show(); win.focus(); send('open-message', m.id); } });
     n.show();
   }
+}
+
+// ---------- apps beside your mail (WhatsApp, Slack, calendars) ----------
+// Each app is a separate web view with its own storage. It never gets Barid's
+// preload, so the page can't reach your mail. Links to other sites open in the browser.
+
+const appViews = new Map(); // id -> { view, shown }
+
+function appView(id) {
+  if (appViews.has(id)) return appViews.get(id);
+  const def = webApps.byId(id);
+  if (!def) return null;
+  const ses = session.fromPartition('persist:app-' + id);
+  ses.setUserAgent(webApps.cleanAgent(ses.getUserAgent()));
+  ses.setPermissionRequestHandler((_wc, permission, cb) => cb(['notifications', 'clipboard-sanitized-write', 'fullscreen'].includes(permission)));
+  ses.setPermissionCheckHandler((_wc, permission) => ['notifications', 'clipboard-sanitized-write'].includes(permission));
+  const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(({ url }) => {
+    // sign-in pop-ups of the app itself stay inside; everything else opens in the browser
+    if (webApps.belongs(def, url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+    if (safeUrl(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  wc.on('will-navigate', (e, url) => { if (!webApps.belongs(def, url)) { e.preventDefault(); if (safeUrl(url)) shell.openExternal(url); } });
+  wc.on('page-title-updated', (_e, title) => send('app-badge', { id, count: webApps.countFromTitle(title) }));
+  wc.on('did-fail-load', (_e, code, desc, url, isMain) => { if (isMain && code !== -3) send('app-badge', { id, error: desc || 'Could not load' }); });
+  wc.loadURL(DEMO ? demoAppPage(def) : def.url).catch(() => {});
+  const entry = { view, shown: false };
+  appViews.set(id, entry);
+  return entry;
+}
+
+// demo mode never goes online: a stand-in page shows where the app would be
+function demoAppPage(def) {
+  const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;font:14px -apple-system,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;background:#f6f7f9;color:#333">
+<div style="text-align:center"><div style="width:64px;height:64px;border-radius:16px;margin:0 auto 14px;background:${def.color}"></div>
+<b style="font-size:18px">${def.name}</b><p style="color:#777;max-width:320px">In the real app, ${def.name} opens here. Sign in once and Barid remembers it.</p></div></body>`;
+  return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
+}
+
+function placeApp(entry, bounds) {
+  if (!win || !bounds) return;
+  const z = win.webContents.getZoomFactor();
+  entry.view.setBounds({ x: Math.round(bounds.x * z), y: Math.round(bounds.y * z), width: Math.max(0, Math.round(bounds.width * z)), height: Math.max(0, Math.round(bounds.height * z)) });
 }
 
 // ---------- unread count: Dock badge and the menu bar icon ----------
@@ -227,6 +273,35 @@ function registerIpc() {
   ipcMain.handle('backdrop:get', () => {
     try { return 'data:image/jpeg;base64,' + fs.readFileSync(backdropFile()).toString('base64'); } catch { return ''; }
   });
+  ipcMain.handle('apps:catalog', () => webApps.CATALOG.map(({ id, name, color, glyph, kind, url }) => ({ id, name, color, glyph, kind, host: new URL(url).hostname })));
+  ipcMain.handle('apps:show', (_e, id, bounds) => {
+    const entry = appView(id);
+    if (!entry || !win) return false;
+    if (!entry.shown) { win.contentView.addChildView(entry.view); entry.shown = true; }
+    placeApp(entry, bounds);
+    return true;
+  });
+  ipcMain.handle('apps:hide', (_e, id) => {
+    for (const [k, entry] of appViews) {
+      if (id && k !== id) continue;
+      if (entry.shown && win) { win.contentView.removeChildView(entry.view); entry.shown = false; }
+    }
+    return true;
+  });
+  ipcMain.handle('apps:reload', (_e, id) => { const e = appViews.get(id); if (e) e.view.webContents.reload(); return true; });
+  ipcMain.handle('apps:home', (_e, id) => { const e = appViews.get(id); const def = webApps.byId(id); if (e && def) e.view.webContents.loadURL(def.url).catch(() => {}); return true; });
+  ipcMain.handle('apps:browser', (_e, id) => {
+    const e = appViews.get(id); const def = webApps.byId(id);
+    const url = e ? e.view.webContents.getURL() : def && def.url;
+    if (def && url && webApps.belongs(def, url)) shell.openExternal(url);
+    return true;
+  });
+  ipcMain.handle('apps:forget', async (_e, id) => {
+    const e = appViews.get(id);
+    if (e) { if (e.shown && win) win.contentView.removeChildView(e.view); e.view.webContents.close(); appViews.delete(id); }
+    if (webApps.byId(id)) await session.fromPartition('persist:app-' + id).clearStorageData();
+    return true;
+  });
   ipcMain.handle('files:dropped', (_e, p) => {
     try {
       const st = fs.statSync(p);
@@ -309,7 +384,7 @@ function createWindow() {
     if (safeUrl(e.url)) shell.openExternal(e.url);
   });
   win.once('ready-to-show', () => win.show());
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { win = null; for (const e of appViews.values()) { e.shown = false; try { e.view.webContents.close(); } catch { /* gone */ } } appViews.clear(); });
   win.webContents.on('did-finish-load', applyTheme);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }

@@ -1,6 +1,7 @@
 import { h, fill, icon, logo, toast, isEmail } from './util.js';
 import { S, reloadAccounts, cleanErr, loadView, applySettings, paintTheme } from './app.js';
 import { THEMES, palette, BACKDROPS, FONTS } from './themes.js';
+import { appInfo, appTile, closeApp, closeSide } from './apps.js';
 
 const api = window.barid;
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
@@ -230,6 +231,7 @@ const TABS = [
   ['reading', 'Reading', 'mailOpen'],
   ['writing', 'Writing', 'compose'],
   ['rules', 'Rules', 'rules'],
+  ['apps', 'Apps', 'apps'],
   ['notifications', 'Notifications', 'bell'],
   ['signin', 'Sign-in apps', 'key'],
   ['about', 'About', 'info']
@@ -241,7 +243,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
   const pane = h('div', { class: 'pane' });
   const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), onclick: () => { current = k; accountId = null; drawNav(); draw(); } }, icon(ic), h('span', { class: 'label' }, label))));
   const draw = () => {
-    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, rules: rulesPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
+    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, rules: rulesPane, apps: appsPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
     fill(pane, ...[].concat(fn()));
   };
 
@@ -410,6 +412,40 @@ export function openSettings(tab = 'accounts', accountId = null) {
       field('Message preview', seg([['2', 'Two lines'], ['1', 'One line'], ['0', 'None']], String(s.previewLines ?? 2), v => save({ previewLines: Number(v) }))),
       toggle('Show sender pictures in the list', s.showAvatars !== false, v => save({ showAvatars: v })),
       toggle('Group messages into conversations', s.conversationView, v => save({ conversationView: v }).then(() => loadView({ silent: true })))
+    ];
+  }
+
+  function appsPane() {
+    const list = h('div', { class: 'rule-list' });
+    const drawApps = async () => {
+      const catalog = await window.barid.apps.catalog();
+      const on = new Set(S.settings.apps || []);
+      fill(list, ...catalog.filter(a => a.kind === 'chat').map(a => h('div', { class: 'rule-card' },
+        appTile(a, 30),
+        h('div', { class: 'grow' }, h('div', null, h('b', null, a.name)), h('div', { class: 'help' }, a.host)),
+        h('button', { class: 'btn small', title: `Sign out of ${a.name} in Barid and forget its data`, onclick: async () => {
+          const ok = await window.barid.confirm(`Sign out of ${a.name} in Barid?`, `Barid forgets the ${a.name} sign-in and everything the page saved. Your ${a.name} account itself is not touched.`, 'Sign out');
+          if (!ok) return;
+          closeApp();
+          await window.barid.apps.forget(a.id);
+          toast(`Signed out of ${a.name} in Barid`);
+        } }, 'Sign out'),
+        h('label', { class: 'switch', title: on.has(a.id) ? 'Hide from the sidebar' : 'Show in the sidebar' },
+          h('input', { type: 'checkbox', checked: on.has(a.id), onchange: e => {
+            const next = e.target.checked ? [...on, a.id] : [...on].filter(x => x !== a.id);
+            if (!e.target.checked) closeApp();
+            save({ apps: catalog.filter(c => next.includes(c.id)).map(c => c.id) }).then(drawApps);
+          } })))));
+    };
+    drawApps();
+    const cal = h('select', { class: 'input', style: { maxWidth: '280px' }, onchange: e => { closeSide(); save({ calendarApp: e.target.value }); } },
+      h('option', { value: '' }, 'No calendar button'),
+      ...['gcal', 'outlookcal', 'outlookcal-personal'].map(id => appInfo(id)).filter(Boolean).map(a => h('option', { value: a.id, selected: S.settings.calendarApp === a.id }, a.name)));
+    return [
+      h('h3', null, 'Apps'),
+      h('p', { class: 'help', style: { marginTop: 0 } }, 'Keep your chats next to your mail. Each app runs on its own: it signs in separately, and it cannot see your email.'),
+      list,
+      field('Calendar beside your mail', cal, 'The calendar button above your email list opens it on the right, so you can check your day while you read. Work accounts on Outlook use “Outlook Calendar”; Hotmail and Outlook.com use “Outlook.com Calendar”.')
     ];
   }
 

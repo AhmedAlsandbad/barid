@@ -131,6 +131,24 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       if ((await win.locator('.row').count()) !== before - 1) errors.push('Swiping changed more than one email');
     }
 
+    // apps beside your mail, and the calendar on the right
+    await win.locator('.nav-item.app-item', { hasText: 'WhatsApp' }).click();
+    await win.waitForSelector('#appPane:not(.hidden) .app-host', { timeout: 5000 });
+    if (await win.locator('.list-pane').isVisible()) errors.push('Opening an app did not take the mail area');
+    await pause(900);
+    await win.screenshot({ path: path.join(out, '23-whatsapp.png') });
+    await win.keyboard.press('Escape');
+    await pause(300);
+    if (!(await win.locator('.list-pane').isVisible())) errors.push('Esc did not go back to mail from an app');
+    await win.locator('.list-head [title*="Google Calendar"]').click();
+    await win.waitForSelector('#sidePane:not(.hidden)', { timeout: 5000 });
+    await win.locator('.row').first().click();
+    await pause(900);
+    await win.screenshot({ path: path.join(out, '24-calendar-beside-mail.png') });
+    await win.locator('#sidePane [title="Close the calendar"]').click();
+    await pause(300);
+    if (await win.locator('#sidePane').isVisible()) errors.push('Closing the calendar did not close it');
+
     // Mailbird-style extras: VIPs, unsubscribe, templates, send later, undo send
     await win.locator('.nav-item', { hasText: 'VIP' }).click();
     await win.waitForSelector('.row', { timeout: 5000 });

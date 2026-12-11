@@ -1,6 +1,7 @@
 import { h, fill, icon, logo, avatar, displayName, fmtDate, fmtSize, toast, popover, closePopover, extColor } from './util.js';
 import { openCompose, handleMailto } from './compose.js';
 import { applyTheme, palette } from './themes.js';
+import { initApps, openApp, closeApp, toggleSide, appInfo, appBadge, appTile, openAppId, sideAppId, refreshAppPanes } from './apps.js';
 import { openSettings, openAddAccount, showWelcome, hideWelcome, showShortcuts } from './settings.js';
 
 const api = window.barid;
@@ -142,6 +143,7 @@ async function runSearch(q) {
 }
 
 export function setView(view) {
+  closeApp();
   S.view = view;
   S.selected = null; S.multi.clear(); S.thread = null; S.threadFor = null;
   S.searchMode = false; S.query = '';
@@ -151,6 +153,19 @@ export function setView(view) {
 }
 
 // ---------------------------------------------------------------- sidebar
+
+function renderAppsNav() {
+  const apps = (S.settings.apps || []).map(appInfo).filter(Boolean);
+  return [
+    h('h6', null, 'Apps'),
+    apps.map(a => {
+      const b = appBadge(a.id);
+      return h('button', { class: 'nav-item app-item' + (openAppId() === a.id ? ' active' : ''), title: a.name, onclick: () => { openApp(a.id); renderSidebar(); } },
+        appTile(a, 18), h('span', { class: 'label' }, a.name), b.count ? h('span', { class: 'count' }, b.count) : b.error ? h('span', { class: 'app-warn', title: b.error }, '!') : null);
+    }),
+    h('button', { class: 'nav-item', onclick: () => openSettings('apps') }, icon('apps'), h('span', { class: 'label' }, apps.length ? 'Add or remove apps' : 'Add apps like WhatsApp'))
+  ];
+}
 
 function renderSidebar() {
   const sb = $('sidebar');
@@ -168,7 +183,8 @@ function renderSidebar() {
       }),
       h('h6', null, 'Accounts'),
       S.accounts.map(renderAccountNav),
-      h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account'))
+      h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account')),
+      renderAppsNav()
     ),
     h('div', { class: 'sidebar-foot', id: 'sidebarFoot' })
   );
@@ -240,6 +256,7 @@ function renderListHead() {
   const sub = S.view.kind === 'folder' ? (acct(S.view.accountId) || {}).label : (S.accounts.length > 1 ? 'All accounts' : '');
   fill(head, 
     h('h1', null, viewTitle(), sub ? h('span', { class: 'sub' }, sub) : null),
+    S.settings.calendarApp && appInfo(S.settings.calendarApp) ? h('button', { class: 'icon-btn' + (sideAppId() ? ' active' : ''), title: (sideAppId() ? 'Hide ' : 'Show ') + appInfo(S.settings.calendarApp).name + ' beside your mail', onclick: () => { toggleSide(S.settings.calendarApp); renderListHead(); } }, icon('calendar')) : null,
     h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh'))
   );
   const bar = $('loadingBar');
@@ -777,7 +794,7 @@ function typing(e) {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closePopover(); if (document.querySelector('.overlay')) return; if (S.multi.size) { S.multi.clear(); renderRows(); renderReader(); } else if (S.settings.readingPane === 'off' && S.selected) closeReader(); return; }
+  if (e.key === 'Escape') { closePopover(); if (document.querySelector('.overlay')) return; if (closeApp()) { renderSidebar(); return; } if (S.multi.size) { S.multi.clear(); renderRows(); renderReader(); } else if (S.settings.readingPane === 'off' && S.selected) closeReader(); return; }
   if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay, .welcome:not(.hidden)')) return;
   const sel = selectedThreads();
   const k = e.key;
@@ -829,6 +846,7 @@ async function boot() {
   const first = await api.call('settings');
   if (first.backdrop === 'custom') S.backdropImage = await window.barid.backdrop.get().catch(() => '');
   applySettings(first);
+  await initApps(() => { renderSidebar(); refreshAppPanes(); }).catch(() => {});
   renderAll();
   await reloadAccounts();
   if (S.accounts.length) loadView({ cachedFirst: true });
