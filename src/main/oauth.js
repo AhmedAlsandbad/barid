@@ -2,6 +2,7 @@
 
 const http = require('http');
 const crypto = require('crypto');
+const { googleClientSecret } = require('./oauth-secret');
 
 const ENDPOINTS = {
   google: {
@@ -25,7 +26,7 @@ const ENDPOINTS = {
 // A client ID is not a secret: it is embedded in every copy of the app by design.
 // Until a built-in ID is set, Settings > Sign-in apps lets a person use their own.
 const BUILTIN_CLIENTS = {
-  google: { clientId: '828870984191-0ftehc67ohoca0set9crlhm7b2o8v1oa.apps.googleusercontent.com', clientSecret: '' },
+  google: { clientId: '828870984191-0ftehc67ohoca0set9crlhm7b2o8v1oa.apps.googleusercontent.com', clientSecret: googleClientSecret || '' },
   microsoft: { clientId: '5ea58d55-7065-494c-8010-4ebabd59c433' }
 };
 

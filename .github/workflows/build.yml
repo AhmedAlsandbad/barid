@@ -27,6 +27,11 @@ jobs:
       - run: npm test
       - name: Put the build number in the version (the app uses it to find updates)
         run: npm version "$(node -p "require('./package.json').version.split('.').slice(0,2).join('.')").${{ github.run_number }}" --no-git-tag-version
+      - name: Add the Google client secret to the shipped app (not in the repo)
+        env:
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          node -e "const fs=require('fs');fs.writeFileSync('src/main/oauth-secret.js',"'use strict';\nmodule.exports = { googleClientSecret: " + JSON.stringify(process.env.GOOGLE_CLIENT_SECRET || '') + " };\n")"
       - name: Build Barid.app
         run: npm run dist:mac
         env:

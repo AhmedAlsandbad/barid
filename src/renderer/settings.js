@@ -744,7 +744,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
     return [
       h('h3', null, 'Sign-in apps'),
       h('div', { class: 'note' }, 'Barid signs you in through your browser, like Mailbird. ',
-        'Google and Microsoft sign-in are built in. For Google, paste the client secret from your Google Cloud console once; Microsoft needs nothing here. These fields only override Barid\u2019s own app IDs.'),
+        'Google and Microsoft sign-in are built in and open your browser, like Mailbird. Nothing to paste here; these fields only override Barid\u2019s own app IDs if you registered your own.'),
       h('h3', { style: { fontSize: '13px' } }, 'Google'),
       field('Client ID', gId),
       field('Client secret', gSecret),
