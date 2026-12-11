@@ -529,3 +529,43 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
 @media (max-width: 1150px) { .tb-label { display: none; } }
 .row { border-radius: 8px; margin: 1px 6px; }
 .row.sel { background: var(--selected); }
+
+/* welcome / first-run, Mailbird x new Outlook */
+.welcome { background: var(--bg); }
+.welcome-shell { display: grid; grid-template-columns: 340px 1fr; width: min(880px, calc(100vw - 48px)); min-height: 540px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 20px; overflow: hidden;
+  box-shadow: 0 30px 80px rgba(10,25,40,.22), 0 4px 16px rgba(10,25,40,.10); }
+.welcome-brand { padding: 40px 34px; color: #eaf6fb; display: flex; flex-direction: column;
+  background: linear-gradient(165deg, #0b5aa0 0%, #0f6cbd 34%, #0086a8 72%, #123a4a 100%); }
+.welcome-brand .logo { width: 72px; height: 72px; margin-bottom: 16px; filter: drop-shadow(0 8px 20px rgba(0,0,0,.35)); }
+.welcome-brand h1 { margin: 0; font-size: 34px; letter-spacing: -.02em; color: #fff; }
+.welcome-brand .tagline { margin: 6px 0 28px; font-size: 15px; color: rgba(234,246,251,.85); }
+.welcome-points { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; font-size: 13.5px; }
+.welcome-points li { display: flex; align-items: center; gap: 10px; color: rgba(234,246,251,.94); }
+.welcome-points svg { width: 18px; height: 18px; flex: none; opacity: .9; }
+.welcome-privacy { margin-top: auto; padding-top: 28px; font-size: 12px; line-height: 1.5; color: rgba(234,246,251,.75);
+  display: flex; gap: 8px; align-items: flex-start; }
+.welcome-privacy svg { width: 15px; height: 15px; flex: none; margin-top: 1px; }
+.welcome-main { padding: 40px 38px; display: flex; flex-direction: column; justify-content: center; }
+.welcome-main h2 { margin: 0 0 6px; font-size: 22px; letter-spacing: -.01em; }
+.welcome-main .sub { margin: 0 0 24px; color: var(--muted); font-size: 13.5px; line-height: 1.55; }
+.welcome .providers { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.welcome .provider { display: flex; align-items: center; gap: 12px; text-align: left; padding: 14px 16px;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--raised); cursor: pointer; font: inherit; color: var(--text);
+  transition: border-color .15s, box-shadow .15s, transform .15s; }
+.welcome .provider:hover { border-color: var(--accent); box-shadow: 0 6px 20px rgba(15,108,189,.14); transform: translateY(-1px); }
+.welcome .provider .pmark { width: 38px; height: 38px; border-radius: 10px; font-size: 17px; flex: none; }
+.welcome .provider .ptext { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.welcome .provider .ptext b { font-size: 14.5px; font-weight: 650; }
+.welcome .provider .ptext small { color: var(--muted); font-size: 12px; }
+.welcome .provider > svg { width: 16px; height: 16px; color: var(--faint); flex: none; }
+@media (max-width: 760px) {
+  .welcome-shell { grid-template-columns: 1fr; }
+  .welcome-brand { padding: 28px; }
+  .welcome-points, .welcome-privacy { display: none; }
+  .welcome .providers { grid-template-columns: 1fr; }
+}
+/* add-account sheet polish */
+.sheet { border-radius: 18px; box-shadow: 0 30px 80px rgba(10,25,40,.25), 0 4px 16px rgba(10,25,40,.12); }
+.sheet .input { height: 40px; border-radius: 10px; font-size: 14px; }
+.sheet .btn.primary { height: 42px; border-radius: 10px; font-size: 14px; font-weight: 650; }

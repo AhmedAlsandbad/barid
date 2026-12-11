@@ -46,10 +46,10 @@ const PROVIDERS = {
     domains: ['yahoo.com', 'ymail.com', 'rocketmail.com'],
     imap: { host: 'imap.mail.yahoo.com', port: 993, secure: true },
     smtp: { host: 'smtp.mail.yahoo.com', port: 465, secure: true },
-    auth: ['password'],
+    auth: ['oauth-yahoo', 'password'],
     appPasswordUrl: 'https://login.yahoo.com/account/security',
     sentIsAutomatic: true,
-    help: 'Use an app password from Yahoo account security.'
+    help: 'Sign in with Yahoo in your browser, or use an app password if your account offers one.'
   },
   zoho: {
     name: 'Zoho Mail',

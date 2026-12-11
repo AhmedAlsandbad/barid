@@ -2,7 +2,7 @@
 
 const http = require('http');
 const crypto = require('crypto');
-const { googleClientSecret } = require('./oauth-secret');
+const { googleClientSecret, yahooClientSecret } = require('./oauth-secret');
 
 const ENDPOINTS = {
   google: {
@@ -10,6 +10,12 @@ const ENDPOINTS = {
     token: 'https://oauth2.googleapis.com/token',
     scope: 'https://mail.google.com/ openid email profile',
     extra: { access_type: 'offline', prompt: 'consent' }
+  },
+  yahoo: {
+    authorize: 'https://api.login.yahoo.com/oauth2/request_auth',
+    token: 'https://api.login.yahoo.com/oauth2/get_token',
+    scope: 'openid email profile mail-w',
+    extra: {}
   },
   microsoft: {
     authorize: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
@@ -27,6 +33,13 @@ const ENDPOINTS = {
 // Until a built-in ID is set, Settings > Sign-in apps lets a person use their own.
 const BUILTIN_CLIENTS = {
   google: { clientId: '828870984191-0ftehc67ohoca0set9crlhm7b2o8v1oa.apps.googleusercontent.com', clientSecret: googleClientSecret || '' },
+  yahoo: {
+    authorize: 'https://api.login.yahoo.com/oauth2/request_auth',
+    token: 'https://api.login.yahoo.com/oauth2/get_token',
+    scope: 'openid email profile mail-w',
+    extra: {}
+  },
+  yahoo: { clientId: 'dj0yJmk9RnhwZ2M4RGN4dVEzJmQ9WVdrOWNHbFFRelF5VkdJbWNHbzlNQT09JnM9Y29uc3VtZXJzZWNyZXQmc3Y9MCZ4PWJk', clientSecret: yahooClientSecret || '' },
   microsoft: { clientId: '5ea58d55-7065-494c-8010-4ebabd59c433' }
 };
 
@@ -46,10 +59,10 @@ function decodeJwtPayload(token) {
   try { return JSON.parse(Buffer.from(String(token).split('.')[1], 'base64').toString('utf8')); } catch { return {}; }
 }
 
-async function postForm(url, params) {
+async function postForm(url, params, headers = {}) {
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers },
     body: new URLSearchParams(params).toString()
   });
   const json = await res.json().catch(() => ({}));
@@ -68,11 +81,16 @@ async function signIn(provider, { clientId, clientSecret, loginHint }, openExter
 
   const verifier = b64url(crypto.randomBytes(32));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
-  const state = b64url(crypto.randomBytes(16));
+  const stateRand = b64url(crypto.randomBytes(16));
+  let state = stateRand;
 
   const server = http.createServer();
   await new Promise(r => server.listen(0, '127.0.0.1', r));
-  const redirectUri = `http://${provider === 'microsoft' ? 'localhost' : '127.0.0.1'}:${server.address().port}/callback`;
+  const localRedirect = `http://${provider === 'microsoft' ? 'localhost' : '127.0.0.1'}:${server.address().port}/callback`;
+  // Yahoo only accepts https redirect URIs, so its code bounces off the
+  // tracking worker back to this loopback listener (port rides in state).
+  const redirectUri = provider === 'yahoo' ? 'https://barid-tracking.ahmedalsandbad905.workers.dev/oauth/yahoo' : localRedirect;
+  if (provider === 'yahoo') state = `${server.address().port}.${stateRand}`;
 
   const codePromise = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Sign-in timed out.')), timeoutMs);
@@ -98,8 +116,10 @@ async function signIn(provider, { clientId, clientSecret, loginHint }, openExter
   try {
     const code = await codePromise;
     const params = { client_id: clientId, grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier };
-    if (clientSecret) params.client_secret = clientSecret;
-    const tok = await postForm(ep.token, params);
+    const headers = {};
+    if (provider === 'yahoo' && clientSecret) headers.authorization = 'Basic ' + Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+    else if (clientSecret) params.client_secret = clientSecret;
+    const tok = await postForm(ep.token, params, headers);
     const claims = decodeJwtPayload(tok.id_token);
     return {
       accessToken: tok.access_token,
@@ -116,8 +136,10 @@ async function refresh(provider, { clientId, clientSecret }, token) {
   const ep = ENDPOINTS[provider];
   const params = { client_id: clientId, grant_type: 'refresh_token', refresh_token: token.refreshToken };
   if (provider === 'microsoft') params.scope = ep.scope;
-  if (clientSecret) params.client_secret = clientSecret;
-  const tok = await postForm(ep.token, params);
+  const headers = {};
+  if (provider === 'yahoo' && clientSecret) headers.authorization = 'Basic ' + Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+  else if (clientSecret) params.client_secret = clientSecret;
+  const tok = await postForm(ep.token, params, headers);
   return {
     accessToken: tok.access_token,
     refreshToken: tok.refresh_token || token.refreshToken,

@@ -30,8 +30,9 @@ jobs:
       - name: Add the Google client secret to the shipped app (not in the repo)
         env:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          YAHOO_CLIENT_SECRET: ${{ secrets.YAHOO_CLIENT_SECRET }}
         run: |
-          node -e "const fs=require('fs');fs.writeFileSync('src/main/oauth-secret.js',"'use strict';\nmodule.exports = { googleClientSecret: " + JSON.stringify(process.env.GOOGLE_CLIENT_SECRET || '') + " };\n")"
+          node -e "const fs=require('fs');fs.writeFileSync('src/main/oauth-secret.js',\"'use strict';\\nmodule.exports = { googleClientSecret: \" + JSON.stringify(process.env.GOOGLE_CLIENT_SECRET || '') + \", yahooClientSecret: \" + JSON.stringify(process.env.YAHOO_CLIENT_SECRET || '') + \" };\\n\")"
       - name: Build Barid.app
         run: npm run dist:mac
         env:

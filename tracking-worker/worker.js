@@ -41,6 +41,19 @@ export default {
       const list = JSON.parse((await env.TRACKING.get('open:' + opens[1])) || '[]');
       return Response.json({ id: opens[1], opens: list });
     }
+    if (url.pathname === '/oauth/yahoo') {
+      // Yahoo requires an https redirect URI; bounce the code back to the
+      // loopback listener Barid opened. The local port rides in `state`
+      // as "<port>.<random>" and is validated here.
+      const state = url.searchParams.get('state') || '';
+      const port = Number(state.split('.')[0]);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        return new Response('bad state', { status: 400 });
+      }
+      const back = new URL(`http://127.0.0.1:${port}/callback`);
+      for (const [k, v] of url.searchParams) back.searchParams.set(k, v);
+      return Response.redirect(back.toString(), 302);
+    }
     if (url.pathname === '/health') return Response.json({ ok: true, app: 'barid-tracking' });
     return new Response('not found', { status: 404 });
   }

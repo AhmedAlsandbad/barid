@@ -50,7 +50,7 @@ const DEFAULT_SETTINGS = {
   trustedSenders: [],
   notifications: true,
   conversationView: true,
-  oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' } },
+  oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' }, yahoo: { clientId: '', clientSecret: '' } },
   composeDraft: null,
   blockedSenders: [],
   mutedThreads: [],
@@ -163,7 +163,7 @@ class MailService extends EventEmitter {
     const known = detectProvider(email);
     const p = known || (await this._autodiscover(email)) || guessCustom(email);
     const oauthReady = {};
-    for (const kind of ['google', 'microsoft']) oauthReady[kind] = !!oauth.resolveClient(kind, this.settings().oauth[kind]).clientId;
+    for (const kind of ['google', 'microsoft', 'yahoo']) { const c = oauth.resolveClient(kind, this.settings().oauth[kind]); oauthReady[kind] = !!c.clientId && (kind === 'microsoft' || !!c.clientSecret); }
     return { provider: p.key, name: p.name, imap: p.imap, smtp: p.smtp, auth: p.auth, help: p.help, appPasswordUrl: p.appPasswordUrl || null, oauthReady };
   }
 
@@ -318,7 +318,7 @@ class MailService extends EventEmitter {
     const cfg = this.config.get('accounts').find(a => a.id === id);
     if (!cfg) throw new Error('Account not found.');
     const secret = this.secrets.get(id);
-    const provider = (secret && secret.provider) || (cfg.provider === 'gmail' ? 'google' : 'microsoft');
+    const provider = (secret && secret.provider) || (cfg.provider === 'gmail' ? 'google' : cfg.provider === 'yahoo' ? 'yahoo' : 'microsoft');
     const { token } = await this.oauthSignIn(provider, cfg.email);
     const next = { type: 'oauth', ...token };
     await this._test(cfg, next);

@@ -82,17 +82,34 @@ async function save(patch) {
 
 let welcomeEl = null;
 
+const TILE_HINTS = {
+  gmail: 'Sign in in your browser', outlook: 'Sign in in your browser',
+  office365: 'Work account, browser sign-in', icloud: 'App-specific password',
+  yahoo: 'Sign in in your browser', other: 'Any IMAP mailbox'
+};
+
 export function showWelcome() {
   if (welcomeEl) return;
   welcomeEl = h('div', { class: 'welcome' },
     h('div', { class: 'drag-top' }),
-    h('div', { class: 'card' },
-      logo(),
-      h('h1', null, 'Welcome to Barid'),
-      h('p', null, 'All your email in one calm inbox. Add your first account to start.'),
-      h('div', { class: 'providers' }, TILES.map(t => h('button', { class: 'provider', onclick: () => openAddAccount(t.key) },
-        h('span', { class: 'pmark', style: { background: t.color } }, t.mark), h('span', null, t.name)))),
-      h('p', { style: { marginTop: '22px', fontSize: '12px' } }, 'Your passwords stay on this Mac, locked in your Keychain.')));
+    h('div', { class: 'welcome-shell' },
+      h('div', { class: 'welcome-brand' },
+        logo(),
+        h('h1', null, 'Barid'),
+        h('p', { class: 'tagline' }, 'All your email in one calm inbox.'),
+        h('ul', { class: 'welcome-points' },
+          h('li', null, icon('inbox'), 'Every account, one unified inbox'),
+          h('li', null, icon('search'), 'Search your whole mailbox, fast'),
+          h('li', null, icon('clock'), 'Snooze, send later, follow-ups'),
+          h('li', null, icon('crown'), 'VIP senders who can always reach you')),
+        h('p', { class: 'welcome-privacy' }, icon('lock'), 'Your mail and passwords stay on this Mac, locked in your Keychain.')),
+      h('div', { class: 'welcome-main' },
+        h('h2', null, 'Add your first account'),
+        h('p', { class: 'sub' }, 'Pick your provider. Gmail, Outlook and Yahoo sign you in through your browser, like Mailbird.'),
+        h('div', { class: 'providers' }, TILES.map(t => h('button', { class: 'provider', onclick: () => openAddAccount(t.key) },
+          h('span', { class: 'pmark', style: { background: t.color } }, t.mark),
+          h('span', { class: 'ptext' }, h('b', null, t.name), h('small', null, TILE_HINTS[t.key] || '')),
+          icon('chevron')))))));
   document.body.appendChild(welcomeEl);
 }
 
@@ -152,13 +169,13 @@ export function openAddAccount(providerKey) {
     const kinds = g.auth.filter(a => a.startsWith('oauth-')).map(a => a.slice(6));
     fill(oauthBox, ...kinds.map(kind => {
       const ready = !!(g.oauthReady && g.oauthReady[kind]);
-      const label = kind === 'google' ? 'Sign in with Google' : 'Sign in with Microsoft';
+      const label = kind === 'google' ? 'Sign in with Google' : kind === 'yahoo' ? 'Sign in with Yahoo' : 'Sign in with Microsoft';
       const btn = h('button', { class: 'btn primary', style: { width: '100%', justifyContent: 'center', marginBottom: '12px' } }, label);
       btn.onclick = async () => {
         if (!ready) {
           err.textContent = '';
           fill(help, h('b', null, `${label} needs one setup step in this build. `),
-            `Add a ${kind === 'google' ? 'Google' : 'Microsoft'} app ID in Settings \u203a Sign-in apps once, then this button signs you in through your browser.`,
+            `Add a ${kind} app ID in Settings \u203a Sign-in apps once, then this button signs you in through your browser.`,
             h('div', { style: { marginTop: '6px' } }, h('button', { class: 'link-btn', style: { padding: 0 }, onclick: () => { ui.close(); openSettings('signin'); } }, 'Open Sign-in apps')));
           help.classList.remove('hidden');
           return;
@@ -737,9 +754,10 @@ export function openSettings(tab = 'accounts', accountId = null) {
     const gId = input({ value: (o.google || {}).clientId || '', placeholder: '…apps.googleusercontent.com' });
     const gSecret = input({ type: 'password', value: (o.google || {}).clientSecret || '', placeholder: 'Client secret (for Desktop apps)' });
     const mId = input({ value: (o.microsoft || {}).clientId || '', placeholder: '00000000-0000-0000-0000-000000000000' });
+    const ySecret = input({ type: 'password', value: (o.yahoo || {}).clientSecret || '', placeholder: 'Consumer Secret from your Yahoo app page' });
     const btn = h('button', { class: 'btn primary', onclick: async () => {
-      await save({ oauth: { google: { clientId: gId.value.trim(), clientSecret: gSecret.value.trim() }, microsoft: { clientId: mId.value.trim() } } });
-      toast('Saved. You can use Sign in with Google or Microsoft now.');
+      await save({ oauth: { google: { clientId: gId.value.trim(), clientSecret: gSecret.value.trim() }, microsoft: { clientId: mId.value.trim() }, yahoo: { clientId: (o.yahoo || {}).clientId || '', clientSecret: ySecret.value.trim() } } });
+      toast('Saved. Browser sign-in is ready.');
     } }, 'Save');
     return [
       h('h3', null, 'Sign-in apps'),
@@ -750,6 +768,8 @@ export function openSettings(tab = 'accounts', accountId = null) {
       field('Client secret', gSecret),
       h('h3', { style: { fontSize: '13px', marginTop: '18px' } }, 'Microsoft'),
       field('Application (client) ID', mId, 'Register it as a public app with the redirect address http://localhost'),
+      h('h3', { style: { fontSize: '13px', marginTop: '18px' } }, 'Yahoo'),
+      field('Client secret', ySecret, 'Paste the Consumer Secret from developer.yahoo.com/apps once. Yahoo mail access also needs Yahoo\u2019s approval of the developer access request.'),
       btn
     ];
   }
