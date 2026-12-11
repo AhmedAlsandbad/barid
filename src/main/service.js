@@ -27,6 +27,8 @@ const DEFAULT_SETTINGS = {
   undoSeconds: 10,
   autoUpdate: true,
   menuBar: true,
+  swipeLeft: 'archive',
+  swipeRight: 'read',
   rules: [],
   glass: true,
   accentColor: '',

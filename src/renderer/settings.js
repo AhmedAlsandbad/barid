@@ -481,6 +481,11 @@ export function openSettings(tab = 'accounts', accountId = null) {
     ];
   }
 
+  function swipeSel(key, value) {
+    const opts = [['archive', 'Archive'], ['trash', 'Delete'], ['read', 'Read / unread'], ['star', 'Star'], ['none', 'Nothing']];
+    return h('select', { class: 'input', onchange: e => save({ [key]: e.target.value }) }, ...opts.map(([k, l]) => h('option', { value: k, selected: k === value }, l)));
+  }
+
   function readingPane() {
     const s = S.settings;
     const list = h('div');
@@ -491,6 +496,9 @@ export function openSettings(tab = 'accounts', accountId = null) {
     return [
       h('h3', null, 'Reading'),
       toggle('Mark as read when opened', s.markReadOnOpen, v => save({ markReadOnOpen: v })),
+      field('Swipe with two fingers on an email', h('div', { class: 'rule-line' },
+        h('span', null, 'Left'), swipeSel('swipeLeft', s.swipeLeft ?? 'archive'),
+        h('span', null, 'Right'), swipeSel('swipeRight', s.swipeRight ?? 'read')), 'On a trackpad or Magic Mouse, like Mail on the Mac.'),
       toggle('Dark background for emails in dark mode', s.darkMessages !== false, v => save({ darkMessages: v }), 'Turn off to always see emails on white, the way the sender designed them.'),
       toggle('Show pictures from the internet in every email', s.loadRemoteImages, v => save({ loadRemoteImages: v }), 'Off is safer: senders can tell when you open their email if pictures load.'),
       field('Senders whose pictures always show', list)

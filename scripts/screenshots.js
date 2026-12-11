@@ -117,6 +117,20 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await set({ palette: 'ocean', accentColor: '', backdrop: 'none', font: 'system', rules: [] });
     await pause(300);
 
+    // two-finger swipe left on a row archives it
+    {
+      const before = await win.locator('.row').count();
+      const row = win.locator('.row', { hasText: 'Zoho' }).first();
+      const box = await row.boundingBox();
+      await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      for (let i = 0; i < 6; i++) { await win.mouse.wheel(30, 0); await pause(16); }
+      await pause(60);
+      await win.screenshot({ path: path.join(out, '22-swipe.png') });
+      await pause(900);
+      if (await win.locator('.row', { hasText: 'Zoho' }).count()) errors.push('Swiping left did not archive the email');
+      if ((await win.locator('.row').count()) !== before - 1) errors.push('Swiping changed more than one email');
+    }
+
     // Mailbird-style extras: VIPs, unsubscribe, templates, send later, undo send
     await win.locator('.nav-item', { hasText: 'VIP' }).click();
     await win.waitForSelector('.row', { timeout: 5000 });

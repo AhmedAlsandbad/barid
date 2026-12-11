@@ -270,7 +270,7 @@ export function renderList() {
     S.errors.length ? h('div', { class: 'banner' }, icon('spam'),
       h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked.`),
       h('button', { class: 'link-btn', onclick: () => openSettings('accounts', S.errors[0].accountId) }, 'Fix')) : null,
-    h('div', { class: 'list', id: 'list', tabIndex: 0 })
+    h('div', { class: 'list', id: 'list', tabIndex: 0, onwheel: onListWheel })
   );
   renderListHead();
   renderRows();
@@ -370,6 +370,68 @@ function threadRow(t, multiAccount) {
     h('button', { class: 'icon-btn', title: 'Delete (#)', onclick: () => act('trash', [t]) }, icon('trash')))
   );
   return row;
+}
+
+// ---------------------------------------------------------------- trackpad swipes
+// Two fingers left or right on a row, like Mail on the Mac. What each way does is a setting.
+const SWIPE_ACTS = {
+  archive: { label: 'Archive', icon: 'archive', cls: 'ok' },
+  trash: { label: 'Delete', icon: 'trash', cls: 'danger' },
+  read: { label: 'Read / unread', icon: 'mailOpen', cls: 'accent' },
+  star: { label: 'Star', icon: 'star', cls: 'star' }
+};
+const swipe = { row: null, x: 0, bg: null, timer: null, done: false };
+
+function swipeAction(dir) {
+  const k = dir < 0 ? (S.settings.swipeLeft ?? 'archive') : (S.settings.swipeRight ?? 'read');
+  return SWIPE_ACTS[k] ? k : null;
+}
+
+function endSwipe(commit) {
+  const { row, x, bg } = swipe;
+  clearTimeout(swipe.timer);
+  swipe.row = null; swipe.x = 0; swipe.bg = null; swipe.done = false;
+  if (!row) return;
+  const kind = commit ? swipeAction(x) : null;
+  const t = kind && S.threads.find(th => th.id === row.dataset.id);
+  if (t && (kind === 'archive' || kind === 'trash')) {
+    row.style.transition = 'transform .16s ease-out';
+    row.style.transform = `translateX(${x < 0 ? -110 : 110}%)`;
+    setTimeout(() => { bg && bg.remove(); act(kind, [t]); }, 150);
+    return;
+  }
+  row.style.transition = 'transform .22s cubic-bezier(.2,.8,.2,1)';
+  row.style.transform = '';
+  setTimeout(() => { row.classList.remove('swiping'); row.style.transition = ''; bg && bg.remove(); }, 230);
+  if (t) act(kind === 'read' ? (t.unread ? 'read' : 'unread') : kind, [t]);
+}
+
+function onListWheel(e) {
+  if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2 && !swipe.row) return;
+  const row = swipe.row || e.target.closest('.row[data-id]');
+  if (!row || row.classList.contains('sched')) return;
+  if (!swipe.row) {
+    if (Math.abs(e.deltaX) < 2) return;
+    swipe.row = row;
+    row.classList.add('swiping');
+    swipe.bg = h('div', { class: 'swipe-bg' });
+    swipe.bg.style.top = row.offsetTop + 'px';
+    swipe.bg.style.height = row.offsetHeight + 'px';
+    row.parentNode.insertBefore(swipe.bg, row);
+  }
+  e.preventDefault();
+  swipe.x = Math.max(-220, Math.min(220, swipe.x - e.deltaX));
+  const kind = swipeAction(swipe.x);
+  const far = Math.abs(swipe.x) > 90;
+  const a = kind && SWIPE_ACTS[kind];
+  if (a) {
+    swipe.bg.className = 'swipe-bg ' + a.cls + (swipe.x < 0 ? ' left' : ' right') + (far ? ' armed' : '');
+    fill(swipe.bg, h('span', null, icon(a.icon), a.label));
+  } else fill(swipe.bg);
+  row.style.transform = `translateX(${a ? swipe.x : swipe.x / 4}px)`;
+  clearTimeout(swipe.timer);
+  // the gesture is over once the wheel events stop
+  swipe.timer = setTimeout(() => endSwipe(!!a && Math.abs(swipe.x) > 90), 140);
 }
 
 function onRowClick(e, t) {
