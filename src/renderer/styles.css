@@ -569,3 +569,11 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
 .sheet { border-radius: 18px; box-shadow: 0 30px 80px rgba(10,25,40,.25), 0 4px 16px rgba(10,25,40,.12); }
 .sheet .input { height: 40px; border-radius: 10px; font-size: 14px; }
 .sheet .btn.primary { height: 42px; border-radius: 10px; font-size: 14px; font-weight: 650; }
+
+/* provider marks + general icon polish */
+.welcome .provider .pmark svg { display: block; }
+.sidebar svg, .toolbar svg { stroke-linecap: round; stroke-linejoin: round; }
+.nav-item svg { width: 18px; height: 18px; }
+.row:hover { background: var(--hover); }
+.icon-btn { border-radius: 8px; }
+.icon-btn:hover { background: var(--hover); }

@@ -6,13 +6,14 @@ import { appInfo, appTile, closeApp, closeSide, refreshCatalog } from './apps.js
 const api = window.barid;
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
 
+const svgMark = inner => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true">${inner}</svg>`;
 const TILES = [
-  { key: 'gmail', name: 'Gmail', mark: 'G', color: '#EA4335' },
-  { key: 'outlook', name: 'Outlook / Hotmail', mark: 'O', color: '#0A64C8' },
-  { key: 'office365', name: 'Microsoft 365', mark: 'M', color: '#D83B01' },
-  { key: 'icloud', name: 'iCloud', mark: 'i', color: '#3B82F6' },
-  { key: 'yahoo', name: 'Yahoo', mark: 'Y', color: '#6001D2' },
-  { key: 'other', name: 'Other (IMAP)', mark: '@', color: '#6B6F76' }
+  { key: 'gmail', name: 'Gmail', color: '#EA4335', svg: svgMark('<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" fill="#fff"/><path d="M3.5 6 12 13l8.5-7" stroke="#EA4335" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>') },
+  { key: 'outlook', name: 'Outlook / Hotmail', color: '#0A64C8', svg: svgMark('<circle cx="12" cy="12" r="7.5" stroke="#fff" stroke-width="2.6"/><path d="M17.5 5.5 21 3v6" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>') },
+  { key: 'office365', name: 'Microsoft 365', color: '#D83B01', svg: svgMark('<rect x="4" y="4" width="7.5" height="7.5" rx="1.5" fill="#fff"/><rect x="12.5" y="4" width="7.5" height="7.5" rx="1.5" fill="#fff" opacity=".75"/><rect x="4" y="12.5" width="7.5" height="7.5" rx="1.5" fill="#fff" opacity=".75"/><rect x="12.5" y="12.5" width="7.5" height="7.5" rx="1.5" fill="#fff"/>') },
+  { key: 'icloud', name: 'iCloud', color: '#3B82F6', svg: svgMark('<path d="M7 18.5a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.2 4.8 4.8 0 0 1 17.5 18.5z" fill="#fff"/>') },
+  { key: 'yahoo', name: 'Yahoo', color: '#6001D2', svg: svgMark('<path d="M4 5l6 7.2V19h3.4v-6.8L20 5h-3.6l-4.4 5.4L7.6 5z" fill="#fff"/><circle cx="18.6" cy="18.4" r="1.7" fill="#fff"/>') },
+  { key: 'other', name: 'Other (IMAP)', color: '#6B6F76', svg: svgMark('<circle cx="12" cy="12" r="4" stroke="#fff" stroke-width="2.2"/><path d="M16 8.5v4.2a3 3 0 0 0 6 0V12a9 9 0 1 0-3.6 7.2" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>') }
 ];
 
 // ------------------------------------------------------------ small helpers
@@ -107,7 +108,7 @@ export function showWelcome() {
         h('h2', null, 'Add your first account'),
         h('p', { class: 'sub' }, 'Pick your provider. Gmail, Outlook and Yahoo sign you in through your browser, like Mailbird.'),
         h('div', { class: 'providers' }, TILES.map(t => h('button', { class: 'provider', onclick: () => openAddAccount(t.key) },
-          h('span', { class: 'pmark', style: { background: t.color } }, t.mark),
+          h('span', { class: 'pmark', style: { background: t.color }, innerHTML: t.svg }),
           h('span', { class: 'ptext' }, h('b', null, t.name), h('small', null, TILE_HINTS[t.key] || '')),
           icon('chevron')))))));
   document.body.appendChild(welcomeEl);
