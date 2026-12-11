@@ -26,6 +26,7 @@ const DEFAULT_SETTINGS = {
   darkMessages: true,
   undoSeconds: 10,
   autoUpdate: true,
+  menuBar: true,
   rules: [],
   glass: true,
   accentColor: '',

@@ -528,6 +528,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
       h('h3', null, 'Notifications'),
       toggle('Notify me about new mail in the inbox', s.notifications, v => save({ notifications: v })),
       toggle('Only notify me about mail from VIPs', s.notifyOnlyVip, v => save({ notifyOnlyVip: v }), `${(s.vip || []).length} VIP${(s.vip || []).length === 1 ? '' : 's'}. Open a message and press the crown to add someone.`),
+      window.barid.platform === 'darwin' ? toggle('Show Barid in the menu bar', s.menuBar !== false, v => save({ menuBar: v }), 'A small envelope at the top of the screen with your unread count, the newest unread email and New Message.') : null,
       h('div', { class: 'note' }, 'Barid also puts the unread count on its Dock icon, and lets you know when snoozed mail comes back.'),
       h('h3', { style: { marginTop: '22px' } }, 'Mail links'),
       field('When you click an email link on a website', defBtn)

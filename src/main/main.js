@@ -3,13 +3,15 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor, net, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor, net, nativeImage, Tray } = require('electron');
 const { Updater } = require('./updater');
 
 const DEMO = process.env.BARID_DEMO === '1' || process.argv.includes('--demo');
 if (process.env.BARID_USER_DATA) app.setPath('userData', process.env.BARID_USER_DATA);
 
 let updater;
+let tray = null;
+let unreadInfo = { count: 0, latest: [] };
 let win = null;
 let service = null;
 let pendingMailto = null;
@@ -81,11 +83,65 @@ async function notifyNew() {
   }
 }
 
+// ---------- unread count: Dock badge and the menu bar icon ----------
+
+let unreadTimer = null;
+function countUnread() {
+  clearTimeout(unreadTimer);
+  unreadTimer = setTimeout(async () => {
+    try {
+      const { threads, messages } = await service.loadView({ kind: 'unified', box: 'inbox' }, { cachedOnly: true });
+      const unread = Object.values(messages).filter(m => !m.flags.seen);
+      const latest = threads.filter(t => t.unread).map(t => messages[t.latestId]).filter(Boolean).slice(0, 6);
+      unreadInfo = { count: unread.length, latest };
+      if (app.dock) app.dock.setBadge(unread.length ? String(unread.length) : '');
+      syncTray();
+    } catch { /* nothing cached yet */ }
+  }, 300);
+}
+
+function showWindow(then) {
+  if (!win) {
+    createWindow();
+    if (then) win.webContents.once('did-finish-load', () => setTimeout(then, 600));
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (then) then();
+}
+
+function syncTray() {
+  const want = process.platform === 'darwin' && service.settings().menuBar !== false;
+  if (!want) { if (tray) { tray.destroy(); tray = null; } return; }
+  if (!tray) {
+    const img = nativeImage.createFromPath(path.join(__dirname, 'assets', 'trayTemplate.png'));
+    img.setTemplateImage(true);
+    tray = new Tray(img);
+    tray.setToolTip('Barid');
+  }
+  const { count, latest } = unreadInfo;
+  tray.setTitle(count ? ` ${count > 999 ? '999+' : count}` : '', { fontType: 'monospacedDigit' });
+  const cut = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: count ? `${count} unread` : 'No unread email', enabled: false },
+    ...latest.map(m => ({ label: cut(`${m.from ? (m.from.name || m.from.address) : ''}: ${m.subject || '(no subject)'}`, 60), click: () => showWindow(() => send('open-message', m.id)) })),
+    { type: 'separator' },
+    { label: 'New Message', click: () => showWindow(() => send('command', 'compose')) },
+    { label: 'Check Mail Now', click: () => { if (win) send('command', 'refresh'); else service.loadView({ kind: 'unified', box: 'inbox' }).then(() => notifyNew()).catch(() => {}); } },
+    { label: 'Open Barid', click: showWindow },
+    { type: 'separator' },
+    { label: 'Hide This Icon', click: () => service.setSettings({ menuBar: false }) },
+    { label: 'Quit Barid', role: 'quit' }
+  ]));
+}
+
 function wireService() {
   service.on('account-status', st => send('account-status', st));
-  service.on('changed', () => send('mail-changed', {}));
-  service.on('settings', s => { applyTheme(); send('settings', s); });
-  service.on('unread', n => { if (app.dock) app.dock.setBadge(n ? String(n) : ''); });
+  service.on('changed', () => { send('mail-changed', {}); countUnread(); });
+  service.on('settings', s => { applyTheme(); send('settings', s); syncTray(); });
+  service.on('unread', () => countUnread());
   service.on('snooze-woke', list => {
     send('mail-changed', {});
     if (Notification.isSupported() && service.settings().notifications) {
@@ -277,6 +333,7 @@ if (!app.requestSingleInstanceLock()) {
     menu();
     createWindow();
     service.startWatching().catch(() => {});
+    countUnread();
     // after sleep or a screen lock the old connections are usually dead: reconnect at once
     let lastWake = 0;
     const wake = () => {
