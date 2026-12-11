@@ -45,6 +45,7 @@ const DEFAULT_SETTINGS = {
     { id: 't2', name: 'Call me', html: 'Could you give me a call when you have a moment? It will be quicker to go over this by phone.' }
   ],
   markReadOnOpen: true,
+  pinnedIds: [],
   loadRemoteImages: false,
   trustedSenders: [],
   notifications: true,

@@ -140,6 +140,8 @@ function visibleThreads() {
   if (S.listFilter === 'unread') list = list.filter(t => t.unread);
   if (S.listFilter === 'starred') list = list.filter(t => t.flagged);
   if (S.accountFilter && S.view.kind === 'unified') list = list.filter(t => t.accountId === S.accountFilter);
+  const pinned = new Set(S.settings.pinnedIds || []);
+  if (pinned.size) list = [...list].sort((a, b) => (b.messageIds.some(id => pinned.has(id)) ? 1 : 0) - (a.messageIds.some(id => pinned.has(id)) ? 1 : 0));
   const q = S.query.trim().toLowerCase();
   if (q && !S.searchMode) {
     list = list.filter(t => t.messageIds.some(id => {
@@ -374,6 +376,9 @@ function renderListHead() {
           try { const n = await api.call('emptyTrash'); toast(`Trash emptied (${n} messages)`); loadView({ silent: true }); }
           catch (e) { toast(cleanErr(e), { error: true }); }
         } }, 'Empty trash')
+      : null,
+    S.threads.some(t => t.unread) && !S.searchMode
+      ? h('button', { class: 'btn small', title: 'Mark every conversation here as read', onclick: () => act('read', S.threads.filter(t => t.unread)) }, 'Mark all read')
       : null,
     h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh'))
   );
@@ -692,6 +697,15 @@ function renderReader(loading = false) {
       : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
     h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
     h('button', { class: 'icon-btn', title: 'Mark unread (u)', onclick: () => act('unread', [t]) }, icon('unread')),
+    h('button', { class: 'icon-btn' + ((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? ' on' : ''), title: 'Pin to top of the list', onclick: async () => {
+      const cur = S.settings.pinnedIds || [];
+      const on = cur.some(id => t.messageIds.includes(id));
+      const next = on ? cur.filter(id => !t.messageIds.includes(id)) : [...cur, t.latestId];
+      S.settings = { ...S.settings, pinnedIds: next };
+      await api.call('setSettings', { pinnedIds: next });
+      renderRows(); renderReader();
+      toast(on ? 'Unpinned' : 'Pinned to the top');
+    } }, icon('pin')),
     h('span', { class: 'spacer' }),
     S.view.box === 'drafts' ? h('button', { class: 'btn small', onclick: () => editDraft(t) }, icon('draft'), 'Edit draft') : null,
     h('button', { class: 'icon-btn', title: 'More', onclick: e => moreMenu(e.currentTarget, t) }, icon('down'))
