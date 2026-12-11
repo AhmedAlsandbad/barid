@@ -1,0 +1,139 @@
+'use strict';
+// End-to-end test of the mail engine against a local practice server (Dovecot + an SMTP sink).
+// Run with: npm run test:imap   (needs `dovecot` installed; skipped otherwise)
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { ImapFlow } = require('imapflow');
+const MailComposer = require('nodemailer/lib/mail-composer');
+const { startServers, dovecotAvailable } = require('./servers');
+const { MailService } = require('../../src/main/service');
+
+const plainCrypto = { encrypt: s => 'plain:' + Buffer.from(s).toString('base64'), decrypt: v => Buffer.from(v.slice(6), 'base64').toString() };
+const build = mail => new MailComposer(mail).compile().build();
+
+test('mail engine against a practice server', { skip: !dovecotAvailable() && 'dovecot is not installed', timeout: 120000 }, async t => {
+  const srv = await startServers();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'barid-data-'));
+  const svc = new MailService({ dataDir, crypto: plainCrypto });
+  const seeder = new ImapFlow({ host: '127.0.0.1', port: srv.imapPort, secure: true, tls: { rejectUnauthorized: false }, auth: { user: srv.user, pass: srv.pass }, logger: false });
+  t.after(async () => { await svc.close(); await seeder.logout().catch(() => {}); await srv.stop(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+  // seed the practice inbox
+  await seeder.connect();
+  const now = Date.now();
+  await seeder.append('INBOX', await build({ from: 'Sara <sara@client.test>', to: srv.user, subject: 'Quote request', messageId: '<q1@client.test>', date: new Date(now - 3600e3), text: 'Could you send the quote?' }));
+  await seeder.append('INBOX', await build({ from: 'Sara <sara@client.test>', to: srv.user, subject: 'Re: Quote request', messageId: '<q2@client.test>', inReplyTo: '<q1@client.test>', references: '<q1@client.test>', date: new Date(now - 1800e3), html: '<p>Any update? <img src="https://tracker.test/p.gif"></p>' }));
+  await seeder.append('INBOX', await build({ from: 'متجر <shop@store.test>', to: srv.user, subject: 'فاتورة الطلب', messageId: '<inv@store.test>', date: new Date(now - 600e3), text: 'مرفق فاتورة الطلب رقم ٥٥', attachments: [{ filename: 'invoice.pdf', content: Buffer.from('%PDF-1.4 test') }] }));
+
+  const settings = { imap: { host: '127.0.0.1', port: srv.imapPort, secure: true, allowSelfSigned: true }, smtp: { host: '127.0.0.1', port: srv.smtpPort, secure: true, allowSelfSigned: true } };
+
+  await t.test('a wrong password is refused before saving', async () => {
+    await assert.rejects(svc.addAccount({ email: srv.user, password: 'nope', provider: 'custom', ...settings }), /Incoming mail/);
+    assert.strictEqual(svc.listAccounts().length, 0);
+  });
+
+  let account;
+  await t.test('adding the account checks IMAP and SMTP', async () => {
+    account = await svc.addAccount({ email: srv.user, name: 'Tester', password: srv.pass, provider: 'custom', ...settings });
+    assert.strictEqual(account.email, srv.user);
+    assert.strictEqual(account.authType, 'password');
+    const secrets = fs.readFileSync(path.join(dataDir, 'secrets.json'), 'utf8');
+    assert.ok(!secrets.includes(srv.pass), 'password is not stored as plain text');
+  });
+
+  let view;
+  await t.test('unified inbox loads conversations with previews', async () => {
+    view = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    assert.deepStrictEqual(view.errors, []);
+    assert.strictEqual(view.threads.length, 2, 'the quote and its reply are one conversation');
+    const quote = view.threads.find(x => x.count === 2);
+    assert.ok(quote, 'quote conversation has 2 messages');
+    const inv = view.threads.find(x => x.count === 1);
+    assert.ok(inv.hasAttachments);
+    assert.match(view.messages[inv.latestId].preview, /فاتورة/);
+    assert.strictEqual(view.messages[quote.latestId].preview, 'Any update?');
+  });
+
+  await t.test('opening a conversation blocks remote pictures and marks it read', async () => {
+    const quote = view.threads.find(x => x.count === 2);
+    const msgs = await svc.openThread(quote.messageIds);
+    assert.strictEqual(msgs.length, 2);
+    const last = msgs[msgs.length - 1];
+    assert.strictEqual(last.remoteCount, 1);
+    const lock = await seeder.getMailboxLock('INBOX');
+    try {
+      const flags = [];
+      for await (const m of seeder.fetch('1:*', { flags: true, envelope: true })) flags.push([m.envelope.subject, m.flags.has('\\Seen')]);
+      assert.ok(flags.filter(([s]) => /Quote/.test(s)).every(([, seen]) => seen), 'opened messages are read on the server');
+    } finally { lock.release(); }
+  });
+
+  await t.test('attachments can be read', async () => {
+    const inv = view.threads.find(x => x.count === 1);
+    const m = await svc.openMessage(inv.latestId);
+    assert.strictEqual(m.attachments.length, 1);
+    const a = await svc.attachment(m.id, m.attachments[0].index);
+    assert.strictEqual(a.filename, 'invoice.pdf');
+    assert.ok(a.content.toString().startsWith('%PDF'));
+  });
+
+  await t.test('search finds mail on the server', async () => {
+    const res = await svc.search('quote', account.id);
+    assert.ok(res.threads.length >= 1);
+    assert.ok(Object.values(res.messages).some(m => /Quote/.test(m.subject)));
+  });
+
+  await t.test('star, snooze and archive', async () => {
+    const inv = view.threads.find(x => x.count === 1);
+    await svc.setFlags([inv.latestId], { flagged: true });
+    const starred = await svc.loadView({ kind: 'unified', box: 'flagged' });
+    assert.strictEqual(starred.threads.length, 1);
+
+    await svc.snooze([inv.latestId], Date.now() + 3600e3);
+    let inbox = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    assert.ok(!inbox.threads.some(x => x.messageIds.includes(inv.latestId)), 'snoozed mail leaves the inbox');
+    svc.unsnooze([inv.latestId]);
+
+    const quote = view.threads.find(x => x.count === 2);
+    await svc.archive(quote.messageIds);
+    inbox = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    assert.strictEqual(inbox.threads.length, 1);
+    const st = await seeder.status('Archive', { messages: true });
+    assert.strictEqual(st.messages, 2);
+  });
+
+  await t.test('sending goes to the right people and keeps a copy in Sent', async () => {
+    const res = await svc.send({ accountId: account.id, to: [{ name: 'Sara', address: 'sara@client.test' }], bcc: [{ address: 'hidden@client.test' }], subject: 'Your quote', html: '<p>Attached.</p>', text: 'Attached.', inReplyTo: '<q2@client.test>', references: ['<q1@client.test>', '<q2@client.test>'] });
+    assert.ok(res.ok);
+    assert.strictEqual(srv.received.length, 1);
+    const got = srv.received[0];
+    assert.deepStrictEqual(got.envelope.rcptTo.map(r => r.address).sort(), ['hidden@client.test', 'sara@client.test']);
+    assert.ok(!got.raw.toString().includes('hidden@client.test'), 'Bcc is not in the headers');
+    assert.strictEqual(got.parsed.inReplyTo, '<q2@client.test>');
+    const st = await seeder.status('Sent', { messages: true });
+    assert.strictEqual(st.messages, 1);
+    const sent = await svc.loadView({ kind: 'unified', box: 'sent' });
+    assert.ok(sent.threads.length >= 1);
+  });
+
+  await t.test('new mail is noticed while idle', async () => {
+    const seen = new Promise(resolve => svc.once('inbox-changed', resolve));
+    await svc.startWatching();
+    await new Promise(r => setTimeout(r, 1500));
+    await seeder.append('INBOX', await build({ from: 'omar@team.test', to: srv.user, subject: 'Meeting moved', text: 'Now at 3.' }));
+    const info = await Promise.race([seen, new Promise((_, rej) => setTimeout(() => rej(new Error('no IDLE notice')), 15000))]);
+    assert.strictEqual(info.accountId, account.id);
+    const inbox = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    assert.ok(Object.values(inbox.messages).some(m => m.subject === 'Meeting moved'));
+  });
+
+  await t.test('removing the account forgets it locally only', async () => {
+    await svc.removeAccount(account.id);
+    assert.strictEqual(svc.listAccounts().length, 0);
+    const st = await seeder.status('INBOX', { messages: true });
+    assert.strictEqual(st.messages, 2, 'mail stays on the server');
+  });
+});

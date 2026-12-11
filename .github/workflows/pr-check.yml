@@ -1,0 +1,70 @@
+name: PR check
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (unit, practice mail server, UI smoke)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: Install a practice IMAP server
+        run: sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q dovecot-imapd xvfb
+      - name: Mail engine against the practice server
+        run: sudo env "PATH=$PATH" npm run test:imap
+      - name: Open the app in demo mode and click through it
+        run: xvfb-run -a -s "-screen 0 1440x900x24" npm run shots -- shots
+      - name: Keep the screenshots
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots
+          retention-days: 7
+
+  mac:
+    name: Mac build (universal)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build Barid.app
+        run: npm run dist:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Sign for this Mac (ad-hoc) and check it
+        run: |
+          APP="dist/mac-universal/Barid.app"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          lipo -archs "$APP/Contents/MacOS/Barid"
+      - name: App starts and stays open
+        run: |
+          "dist/mac-universal/Barid.app/Contents/MacOS/Barid" --demo &
+          PID=$!
+          sleep 20
+          kill -0 $PID
+          kill $PID

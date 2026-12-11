@@ -1,0 +1,205 @@
+// Small DOM helpers. Everything from email is set via textContent, never innerHTML.
+
+export function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === 'dataset') Object.assign(el.dataset, v);
+      else if (k in el && typeof v !== 'string') el[k] = v;
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+  }
+  append(el, children);
+  return el;
+}
+
+/** Replace an element's children; null/false entries are skipped. */
+export function fill(el, ...children) {
+  el.textContent = '';
+  append(el, children);
+  return el;
+}
+
+function append(el, children) {
+  for (const c of children) {
+    if (c == null || c === false) continue;
+    if (Array.isArray(c)) append(el, c);
+    else if (c instanceof Node) el.appendChild(c);
+    else el.appendChild(document.createTextNode(String(c)));
+  }
+}
+
+const ICONS = {
+  inbox: '<path d="M3 13h4l2 3h6l2-3h4"/><path d="M5.5 5h13l2.5 8v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5z"/>',
+  unread: '<circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="9"/>',
+  star: '<path d="m12 3.5 2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.9l-5.25 2.7 1-5.8L3.5 9.7l5.9-.9z"/>',
+  starFill: '<path fill="currentColor" d="m12 3.5 2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.9l-5.25 2.7 1-5.8L3.5 9.7l5.9-.9z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  send: '<path d="M21 3 10 14"/><path d="m21 3-7 18-4-7-7-4z"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/>',
+  trash: '<path d="M4 7h16M9 7V4.5h6V7M6 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5L18 7M10 11v6M14 11v6"/>',
+  spam: '<path d="M12 3 3 19h18z"/><path d="M12 10v4M12 17v.01"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  draft: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  reply: '<path d="M10 8 4 13l6 5"/><path d="M4 13h10a6 6 0 0 1 6 6"/>',
+  replyAll: '<path d="M11 8 5 13l6 5"/><path d="M7 8 1 13l6 5" transform="translate(2 0)"/><path d="M6 13h9a6 6 0 0 1 6 6"/>',
+  forward: '<path d="m14 8 6 5-6 5"/><path d="M20 13H10a6 6 0 0 0-6 6"/>',
+  compose: '<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/>',
+  clip: '<path d="m21 11.5-8.5 8.5a5 5 0 0 1-7-7L14 4.5a3.3 3.3 0 0 1 4.7 4.7L10.2 17.7a1.7 1.7 0 0 1-2.4-2.4L15.5 7.6"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  mailOpen: '<path d="M3 10 12 4l9 6v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 19z"/><path d="m3 10 9 6 9-6"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  bold: '<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/>',
+  italic: '<path d="M10 5h8M6 19h8M14 5l-4 14"/>',
+  underline: '<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>',
+  quote: '<path d="M6 17c-1.5 0-2.5-1.2-2.5-3 0-3 2-6 5-7M16 17c-1.5 0-2.5-1.2-2.5-3 0-3 2-6 5-7"/>',
+  expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  more: '<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M14 9l2 2"/>',
+  palette: '<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1.2" fill="currentColor"/><circle cx="12" cy="7.5" r="1.2" fill="currentColor"/><circle cx="16" cy="10" r="1.2" fill="currentColor"/><path d="M12 21a2 2 0 0 1 0-4h2a3 3 0 0 0 3-3"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>',
+  move: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m12 11 3 2.5-3 2.5M8 13.5h7"/>'
+};
+
+export function icon(name, cls) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('width', '16');
+  s.setAttribute('height', '16');
+  s.setAttribute('fill', 'none');
+  s.setAttribute('stroke', 'currentColor');
+  s.setAttribute('stroke-width', '1.8');
+  s.setAttribute('stroke-linecap', 'round');
+  s.setAttribute('stroke-linejoin', 'round');
+  s.style.flex = "none";
+  if (cls) s.setAttribute('class', cls);
+  s.innerHTML = ICONS[name] || ''; // static, trusted markup
+  return s;
+}
+
+export function logo(cls = 'logo') {
+  return h('img', { src: 'logo.svg', class: cls, alt: '' });
+}
+
+const PALETTE = ['#E2662F', '#3B82F6', '#0EA5A4', '#8B5CF6', '#DB2777', '#16A34A', '#CA8A04', '#0284C7', '#9333EA', '#EA580C'];
+export function colorFor(key) {
+  let x = 0;
+  for (const ch of String(key || '')) x = (x * 31 + ch.codePointAt(0)) >>> 0;
+  return PALETTE[x % PALETTE.length];
+}
+
+export function initials(name, address) {
+  const src = String(name || address || '?').replace(/["'<>]/g, '').trim();
+  const parts = src.split(/[\s@._-]+/).filter(Boolean);
+  const first = [...(parts[0] || '?')][0];
+  const second = parts.length > 1 ? [...parts[1]][0] : '';
+  return (first + (/[؀-ۿ]/.test(first) ? '' : second)).toUpperCase();
+}
+
+export function avatar(person, size) {
+  const key = (person && (person.address || person.name)) || '?';
+  return h('div', { class: 'avatar', style: { background: colorFor(key), ...(size ? { width: size + 'px', height: size + 'px', fontSize: Math.round(size * 0.38) + 'px' } : {}) } }, initials(person && person.name, person && person.address));
+}
+
+export function displayName(p) {
+  if (!p) return '';
+  return p.name || p.address || '';
+}
+
+export function fmtDate(ms, long = false) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (long) return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' }) + ' at ' + time;
+  if (sameDay) return time;
+  const yest = new Date(now); yest.setDate(now.getDate() - 1);
+  if (d.toDateString() === yest.toDateString()) return 'Yesterday';
+  if (now - d < 6 * 86400000) return d.toLocaleDateString([], { weekday: 'short' });
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: '2-digit' });
+}
+
+export function fmtSize(n) {
+  if (!n) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+export function toast(text, { error = false, action, onAction, ms = 4000 } = {}) {
+  const box = document.getElementById('toasts');
+  const el = h('div', { class: 'toast' + (error ? ' err' : '') }, h('span', null, text),
+    action ? h('button', { onclick: () => { onAction && onAction(); el.remove(); } }, action) : null);
+  box.appendChild(el);
+  setTimeout(() => el.remove(), error ? Math.max(ms, 7000) : ms);
+}
+
+let openPop = null;
+export function closePopover() { if (openPop) { openPop.remove(); openPop = null; } }
+export function popover(anchor, items, { width } = {}) {
+  closePopover();
+  const pop = h('div', { class: 'popover', style: width ? { width: width + 'px' } : null });
+  for (const it of items) {
+    if (it === '-') pop.appendChild(h('hr'));
+    else if (it.title) pop.appendChild(h('div', { class: 'pop-title' }, it.title));
+    else if (it.el) pop.appendChild(it.el);
+    else pop.appendChild(h('button', { onclick: () => { closePopover(); it.run(); } }, it.icon ? icon(it.icon) : null, it.dot ? h('span', { class: 'dot', style: { background: it.dot } }) : null, h('span', null, it.label), it.hint ? h('span', { class: 'hint' }, it.hint) : null));
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
+  let left = Math.min(r.left, window.innerWidth - pw - 8);
+  let top = r.bottom + 4;
+  if (top + ph > window.innerHeight - 8) top = Math.max(8, r.top - ph - 4);
+  pop.style.left = Math.max(8, left) + 'px';
+  pop.style.top = top + 'px';
+  openPop = pop;
+  setTimeout(() => document.addEventListener('mousedown', function off(e) {
+    if (!pop.contains(e.target)) { closePopover(); document.removeEventListener('mousedown', off); }
+  }), 0);
+  return pop;
+}
+
+export function extColor(name) {
+  const ext = (String(name).split('.').pop() || '').toLowerCase();
+  if (['pdf'].includes(ext)) return '#D6453D';
+  if (['doc', 'docx', 'pages'].includes(ext)) return '#2B6CD8';
+  if (['xls', 'xlsx', 'csv', 'numbers'].includes(ext)) return '#1F9D6B';
+  if (['ppt', 'pptx', 'key'].includes(ext)) return '#E2662F';
+  if (['png', 'jpg', 'jpeg', 'gif', 'heic', 'webp', 'svg'].includes(ext)) return '#8B5CF6';
+  if (['zip', 'rar', '7z', 'gz'].includes(ext)) return '#7A6A58';
+  return '#6B6F76';
+}
+
+export function parseAddressList(text) {
+  // "Name <a@b.c>, x@y.z" -> [{name, address}]
+  const out = [];
+  for (const part of String(text || '').split(/[,;\n]+/)) {
+    const s = part.trim();
+    if (!s) continue;
+    const m = s.match(/^(.*)<([^>]+)>$/);
+    if (m) out.push({ name: m[1].trim().replace(/^"|"$/g, ''), address: m[2].trim().toLowerCase() });
+    else out.push({ name: '', address: s.toLowerCase() });
+  }
+  return out;
+}
+
+export const isEmail = a => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(a || ''));

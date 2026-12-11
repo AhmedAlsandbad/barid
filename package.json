@@ -1,0 +1,48 @@
+{
+  "name": "barid",
+  "productName": "Barid",
+  "version": "0.1.0",
+  "description": "All your inboxes in one calm Mac app.",
+  "main": "src/main/main.js",
+  "author": "Ahmed Gamal",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "demo": "BARID_DEMO=1 electron .",
+    "test": "node --test test/unit/*.test.js",
+    "test:imap": "node --test test/integration/*.test.js",
+    "shots": "node scripts/screenshots.js",
+    "icon": "electron scripts/make_icon.js",
+    "dist:mac": "electron-builder --mac --universal --dir"
+  },
+  "dependencies": {
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.4",
+    "nodemailer": "^10.6.6",
+    "sanitize-html": "^2.18.2"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.66.0",
+    "smtp-server": "^3.21.11"
+  },
+  "build": {
+    "appId": "app.barid.mail",
+    "productName": "Barid",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["src/**/*", "package.json", "!**/*.map"],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.icns",
+      "identity": null,
+      "hardenedRuntime": false,
+      "darkModeSupport": true,
+      "extendInfo": {
+        "NSUserNotificationAlertStyle": "banner",
+        "CFBundleURLTypes": [{ "CFBundleURLName": "Email", "CFBundleURLSchemes": ["mailto"] }]
+      }
+    }
+  }
+}

@@ -1,0 +1,317 @@
+import { h, fill, icon, toast, popover, closePopover, parseAddressList, isEmail, fmtDate, fmtSize, displayName } from './util.js';
+import { S, cleanErr } from './app.js';
+
+const api = window.barid;
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function sigHtml(account) {
+  if (!account || !account.signature) return '';
+  return `<div class="sig" data-sig="1"><br>-- <br>${escapeHtml(account.signature).replace(/\n/g, '<br>')}</div>`;
+}
+
+/** Make the original message safe to show inside the editor: no styles that leak, no remote pictures. */
+function quoteableHtml(html) {
+  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+  doc.querySelectorAll('style, link, meta, script, iframe, object, embed').forEach(n => n.remove());
+  doc.querySelectorAll('img').forEach(img => { if (!/^data:/i.test(img.getAttribute('src') || '')) img.remove(); });
+  doc.querySelectorAll('[style]').forEach(n => { if (/position\s*:\s*(fixed|absolute|sticky)/i.test(n.getAttribute('style'))) n.removeAttribute('style'); });
+  return doc.body.innerHTML;
+}
+
+function mine(address) {
+  return S.accounts.some(a => a.email === String(address || '').toLowerCase());
+}
+
+function uniq(list) {
+  const seen = new Set();
+  return list.filter(a => a && a.address && !seen.has(a.address) && seen.add(a.address));
+}
+
+function buildFromMessage(mode, m) {
+  const subj = m.subject || '';
+  const people = (m.replyTo && m.replyTo.length ? m.replyTo : [m.from]).filter(Boolean);
+  let to = [], cc = [];
+  if (mode === 'reply' || mode === 'replyAll') {
+    // replying to something you sent goes back to the same people
+    to = mine(m.from && m.from.address) ? (m.to || []) : people;
+    if (mode === 'replyAll') {
+      cc = [...(m.to || []), ...(m.cc || [])].filter(a => !mine(a.address));
+      to = to.filter(a => !mine(a.address));
+      cc = cc.filter(a => !to.some(t => t.address === a.address));
+    }
+  }
+  const prefix = mode === 'forward' ? 'Fwd: ' : 'Re: ';
+  const subject = new RegExp(`^${prefix.trim()}`, 'i').test(subj) ? subj : prefix + subj;
+  const when = fmtDate(m.date, true);
+  const fromText = m.from ? `${m.from.name ? m.from.name + ' ' : ''}&lt;${escapeHtml(m.from.address)}&gt;` : '';
+  let quoted;
+  if (mode === 'forward') {
+    quoted = `<br><br><div>---------- Forwarded message ----------<br>From: ${fromText}<br>Date: ${escapeHtml(when)}<br>Subject: ${escapeHtml(subj)}<br>To: ${escapeHtml((m.to || []).map(a => a.address).join(', '))}<br><br></div>${quoteableHtml(m.html)}`;
+  } else {
+    quoted = `<br><br><div>On ${escapeHtml(when)}, ${fromText} wrote:</div><blockquote>${quoteableHtml(m.html)}</blockquote>`;
+  }
+  const refs = [...(m.references || []), m.messageId].filter(Boolean);
+  return {
+    to: uniq(to), cc: uniq(cc), subject, quoted,
+    inReplyTo: mode === 'forward' ? null : m.messageId,
+    references: mode === 'forward' ? [] : refs,
+    replyToId: mode === 'forward' ? null : m.id,
+    forward: mode === 'forward' && m.attachments && m.attachments.length ? { id: m.id, attachments: m.attachments } : null
+  };
+}
+
+export function handleMailto(url) {
+  try {
+    const u = new URL(url);
+    const to = parseAddressList(decodeURIComponent(u.pathname || ''));
+    const q = u.searchParams;
+    openCompose({ mode: 'new', to: [...to, ...parseAddressList(q.get('to'))], cc: parseAddressList(q.get('cc')), bcc: parseAddressList(q.get('bcc')), subject: q.get('subject') || '', body: q.get('body') || '' });
+  } catch { openCompose({ mode: 'new' }); }
+}
+
+function recipientField(label, initial, onChange) {
+  let list = [...initial];
+  const wrap = h('div', { class: 'recips' });
+  const input = h('input', { placeholder: '', spellcheck: false, autocomplete: 'off' });
+  let sugg = [], hl = 0;
+  const commit = text => {
+    const added = parseAddressList(text);
+    if (!added.length) return false;
+    list = uniq([...list, ...added]);
+    input.value = '';
+    closePopover();
+    draw();
+    onChange(list);
+    return true;
+  };
+  const showSuggest = async () => {
+    const q = input.value.trim();
+    if (q.length < 1) { closePopover(); return; }
+    sugg = await api.call('suggestContacts', q);
+    if (!sugg.length || input.value.trim() !== q) { closePopover(); return; }
+    hl = 0;
+    const pop = popover(input, sugg.map(s => ({ label: s.name ? `${s.name} <${s.address}>` : s.address, icon: 'user', run: () => { commit(s.name ? `${s.name} <${s.address}>` : s.address); input.focus(); } })), { width: 340 });
+    pop.firstChild && pop.firstChild.classList.add('hl');
+  };
+  input.addEventListener('input', () => {
+    if (/[,;]$/.test(input.value)) { commit(input.value.replace(/[,;]$/, '')); return; }
+    showSuggest();
+  });
+  input.addEventListener('keydown', e => {
+    const pop = document.querySelector('.popover');
+    if (pop && sugg.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      const btns = pop.querySelectorAll('button');
+      btns[hl] && btns[hl].classList.remove('hl');
+      hl = (hl + (e.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length;
+      btns[hl].classList.add('hl');
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && input.value.trim()) {
+      e.preventDefault();
+      if (pop && sugg[hl]) commit(sugg[hl].name ? `${sugg[hl].name} <${sugg[hl].address}>` : sugg[hl].address);
+      else commit(input.value);
+    }
+    if (e.key === 'Backspace' && !input.value && list.length) { list.pop(); draw(); onChange(list); }
+  });
+  input.addEventListener('blur', () => setTimeout(() => { if (input.value.trim() && !document.querySelector('.popover:hover')) commit(input.value); }, 150));
+  input.addEventListener('paste', e => {
+    const text = e.clipboardData.getData('text');
+    if (/[,;\n]/.test(text)) { e.preventDefault(); commit(text); }
+  });
+  function draw() {
+    fill(wrap, ...list.map((a, i) => h('span', { class: 'rchip' + (isEmail(a.address) ? '' : ' bad'), title: a.address },
+      h('span', null, a.name || a.address),
+      h('button', { title: 'Remove', onclick: () => { list.splice(i, 1); draw(); onChange(list); } }, icon('x')))), input);
+  }
+  draw();
+  const row = h('div', { class: 'c-field', onclick: e => { if (e.target === row || e.target === wrap) input.focus(); } }, h('label', null, label), wrap);
+  row.focusInput = () => input.focus();
+  row.flush = () => { if (input.value.trim()) commit(input.value); return list; };
+  return row;
+}
+
+export function openCompose(opts = {}) {
+  if (!S.accounts.length) { toast('Add an account first.'); return; }
+  closePopover();
+  const startAccount = S.accounts.find(a => a.id === opts.accountId) ||
+    S.accounts.find(a => a.id === (S.view.kind === 'folder' ? S.view.accountId : S.accountFilter)) || S.accounts[0];
+  const base = opts.message ? buildFromMessage(opts.mode, opts.message) : { to: opts.to || [], cc: opts.cc || [], subject: opts.subject || '', quoted: '' };
+  const draft = {
+    accountId: startAccount.id, to: base.to, cc: base.cc || [], bcc: opts.bcc || [], subject: base.subject,
+    inReplyTo: base.inReplyTo, references: base.references, replyToId: base.replyToId, attachments: [],
+    forward: base.forward ? base.forward.attachments.map(a => ({ ...a, from: base.forward.id })) : []
+  };
+  let showCc = draft.cc.length > 0 || draft.bcc.length > 0;
+  let sending = false;
+  let dirty = false;
+
+  const editor = h('div', { class: 'editor', contentEditable: 'true', 'data-placeholder': 'Write your message…', spellcheck: true });
+  const bodyText = opts.body ? escapeHtml(opts.body).replace(/\n/g, '<br>') : '';
+  editor.innerHTML = `<div>${bodyText || '<br>'}</div>${sigHtml(startAccount)}${base.quoted || ''}`;
+  editor.addEventListener('input', () => { dirty = true; });
+
+  const fromSel = h('select', {
+    onchange: e => {
+      const old = S.accounts.find(a => a.id === draft.accountId);
+      draft.accountId = e.target.value;
+      const acc = S.accounts.find(a => a.id === draft.accountId);
+      const sig = editor.querySelector('[data-sig]');
+      const html = sigHtml(acc);
+      if (sig) { if (html) sig.outerHTML = html; else sig.remove(); }
+      else if (html && old) editor.firstChild.insertAdjacentHTML('afterend', html);
+    }
+  }, S.accounts.map(a => h('option', { value: a.id, selected: a.id === draft.accountId }, `${a.name} <${a.email}>`)));
+
+  const toRow = recipientField('To', draft.to, l => { draft.to = l; dirty = true; });
+  const ccRow = recipientField('Cc', draft.cc, l => { draft.cc = l; });
+  const bccRow = recipientField('Bcc', draft.bcc, l => { draft.bcc = l; });
+  const subject = h('input', { value: draft.subject, placeholder: 'Subject', oninput: e => { draft.subject = e.target.value; dirty = true; }, dir: 'auto' });
+  const attBox = h('div', { class: 'c-atts' });
+  const errBox = h('div', { class: 'err-text', style: { padding: '0 20px' } });
+  const sendBtn = h('button', { class: 'btn primary', onclick: () => doSend() }, icon('send'), 'Send');
+
+  function drawAtts() {
+    const all = [...draft.forward.map((a, i) => ({ ...a, kind: 'fwd', i })), ...draft.attachments.map((a, i) => ({ ...a, kind: 'new', i }))];
+    fill(attBox, ...all.map(a => h('span', { class: 'rchip' }, icon('clip'), h('span', null, `${a.filename}${a.size ? ' · ' + fmtSize(a.size) : ''}`),
+      h('button', { title: 'Remove', onclick: () => { (a.kind === 'fwd' ? draft.forward : draft.attachments).splice(a.i, 1); drawAtts(); } }, icon('x')))));
+  }
+  drawAtts();
+
+  async function addFiles() {
+    const files = await api.pickFiles();
+    draft.attachments.push(...files);
+    drawAtts();
+  }
+
+  const fmt = (cmd, arg) => () => { editor.focus(); document.execCommand(cmd, false, arg); };
+  const ccRows = h('div', { class: showCc ? '' : 'hidden' }, ccRow, bccRow);
+  const sheet = h('div', { class: 'sheet compose' },
+    h('div', { class: 'sheet-head' },
+      h('h2', null, opts.mode === 'reply' ? 'Reply' : opts.mode === 'replyAll' ? 'Reply all' : opts.mode === 'forward' ? 'Forward' : 'New message'),
+      h('button', { class: 'icon-btn', title: 'Bigger', onclick: () => sheet.classList.toggle('full') }, icon('expand')),
+      h('button', { class: 'icon-btn', title: 'Close (Esc)', onclick: () => close() }, icon('x'))),
+    h('div', { class: 'c-field' }, h('label', null, 'From'), fromSel),
+    (() => { const r = toRow; r.appendChild(h('button', { class: 'c-toggle', onclick: () => { showCc = !showCc; ccRows.classList.toggle('hidden', !showCc); } }, 'Cc Bcc')); return r; })(),
+    ccRows,
+    h('div', { class: 'c-field' }, h('label', null, 'Subject'), subject),
+    h('div', { class: 'fmt' },
+      h('button', { class: 'icon-btn', title: 'Bold (⌘B)', onclick: fmt('bold') }, icon('bold')),
+      h('button', { class: 'icon-btn', title: 'Italic (⌘I)', onclick: fmt('italic') }, icon('italic')),
+      h('button', { class: 'icon-btn', title: 'Underline (⌘U)', onclick: fmt('underline') }, icon('underline')),
+      h('button', { class: 'icon-btn', title: 'Bulleted list', onclick: fmt('insertUnorderedList') }, icon('list')),
+      h('button', { class: 'icon-btn', title: 'Quote', onclick: fmt('formatBlock', 'blockquote') }, icon('quote')),
+      h('button', { class: 'icon-btn', title: 'Link' }, icon('link')),
+      h('button', { class: 'icon-btn', title: 'Attach files', onclick: addFiles }, icon('clip'))),
+    editor,
+    attBox,
+    errBox,
+    h('div', { class: 'sheet-foot' },
+      sendBtn,
+      h('span', { class: 'kbd-hint', style: { color: 'var(--muted)' } }, h('kbd', null, '⌘'), ' ', h('kbd', null, '↩'), ' to send'),
+      h('span', { class: 'grow' }),
+      h('button', { class: 'icon-btn', title: 'Attach files', onclick: addFiles }, icon('clip')),
+      h('button', { class: 'icon-btn', title: 'Discard', onclick: () => close(true) }, icon('trash')))
+  );
+  // prompt() isn't available in Electron, so links use a small popover
+  const linkBtn = sheet.querySelector('[title="Link"]');
+  linkBtn.onclick = () => {
+    const sel = window.getSelection();
+    const range = sel.rangeCount ? sel.getRangeAt(0) : null;
+    const input = h('input', { class: 'input', placeholder: 'https://', style: { margin: '6px', width: 'calc(100% - 12px)' } });
+    popover(linkBtn, [{ title: 'Add a link' }, { el: input }], { width: 300 });
+    input.focus();
+    input.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      const url = input.value.trim();
+      closePopover();
+      if (!/^(https?:\/\/|mailto:)/i.test(url)) return;
+      editor.focus();
+      if (range) { sel.removeAllRanges(); sel.addRange(range); }
+      document.execCommand(range && !range.collapsed ? 'createLink' : 'insertHTML', false, range && !range.collapsed ? url : `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`);
+    });
+  };
+
+  const overlay = h('div', { class: 'overlay' }, sheet);
+  overlay.addEventListener('mousedown', e => { if (e.target === overlay) close(); });
+  sheet.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); doSend(); }
+  });
+  const onKey = e => {
+    if (e.key !== 'Escape' || document.querySelector('.popover')) return;
+    const all = document.querySelectorAll('.overlay');
+    if (all[all.length - 1] === overlay) { e.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  // drag and drop files
+  let dropHint = null;
+  sheet.addEventListener('dragover', e => { e.preventDefault(); if (!dropHint) { dropHint = h('div', { class: 'drop-hint' }, 'Drop files to attach'); sheet.style.position = 'relative'; sheet.appendChild(dropHint); } });
+  sheet.addEventListener('dragleave', e => { if (!sheet.contains(e.relatedTarget) && dropHint) { dropHint.remove(); dropHint = null; } });
+  sheet.addEventListener('drop', async e => {
+    e.preventDefault();
+    if (dropHint) { dropHint.remove(); dropHint = null; }
+    for (const f of [...e.dataTransfer.files]) {
+      const got = await api.dropFile(f);
+      if (got) draft.attachments.push(got);
+    }
+    drawAtts();
+  });
+
+  document.body.appendChild(overlay);
+  setTimeout(() => {
+    if (!draft.to.length) toRow.focusInput();
+    else {
+      editor.focus();
+      const r = document.createRange(); r.setStart(editor.firstChild, 0); r.collapse(true);
+      const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+    }
+  }, 30);
+
+  async function close(discard = false) {
+    if (sending) return;
+    const hasText = editor.innerText.trim().length > 0 && dirty;
+    if ((discard || hasText) && !(await api.confirm(discard ? 'Discard this message?' : 'Close and discard this message?', 'What you wrote will be lost.', 'Discard'))) return;
+    closePopover();
+    document.removeEventListener('keydown', onKey, true);
+    overlay.remove();
+  }
+
+  async function doSend() {
+    if (sending) return;
+    draft.to = toRow.flush(); draft.cc = ccRow.flush(); draft.bcc = bccRow.flush();
+    const bad = [...draft.to, ...draft.cc, ...draft.bcc].filter(a => !isEmail(a.address));
+    if (bad.length) { errBox.textContent = `Check these addresses: ${bad.map(a => a.address).join(', ')}`; return; }
+    if (!draft.to.length && !draft.cc.length && !draft.bcc.length) { errBox.textContent = 'Add at least one recipient.'; toRow.focusInput(); return; }
+    if (!draft.subject.trim() && !(await api.confirm('Send without a subject?', '', 'Send'))) return;
+    const wordsAttach = /\b(attach(ed|ment|ing)?|enclosed)\b|مرفق|مرفقات/i.test(editor.innerText.split(/On .* wrote:|---------- Forwarded/)[0]);
+    if (wordsAttach && !draft.attachments.length && !draft.forward.length && !(await api.confirm('Send without an attachment?', 'Your message mentions an attachment, but nothing is attached.', 'Send anyway'))) return;
+    sending = true;
+    errBox.textContent = '';
+    sendBtn.disabled = true;
+    fill(sendBtn, h('span', { class: 'spinner' }), 'Sending…');
+    try {
+      const forwarded = [];
+      for (const a of draft.forward) forwarded.push({ fromMessage: a.from, index: a.index, filename: a.filename });
+      await api.call('send', {
+        accountId: draft.accountId, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
+        html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${editor.innerHTML}</div>`,
+        text: editor.innerText,
+        inReplyTo: draft.inReplyTo, references: draft.references, replyToId: draft.replyToId,
+        attachments: draft.attachments.map(a => ({ path: a.path, filename: a.filename })),
+        forwardAttachments: forwarded
+      });
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      const first = draft.to[0] || draft.cc[0] || draft.bcc[0];
+      toast(`Sent to ${displayName(first)}${draft.to.length + draft.cc.length + draft.bcc.length > 1 ? ' and others' : ''}`);
+    } catch (err) {
+      sending = false;
+      sendBtn.disabled = false;
+      fill(sendBtn, icon('send'), 'Send');
+      errBox.textContent = cleanErr(err);
+    }
+  }
+}
