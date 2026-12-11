@@ -38,7 +38,21 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
   {
     const { app, win, errors } = await launch({ BARID_DEMO: '1' });
     await win.waitForSelector('.row', { timeout: 15000 });
-    await pause(600);
+    // the first-run tour comes up once
+    await win.waitForSelector('.tour', { timeout: 8000 }).catch(() => errors.push('The first-run tour did not show'));
+    await pause(300);
+    await win.screenshot({ path: path.join(out, '25-tour.png') });
+    let steps = 0;
+    while (await win.locator('.tour').count() && steps < 10) {
+      steps++;
+      if (steps === 4) await win.screenshot({ path: path.join(out, '26-tour-calendar.png') });
+      await win.locator('.tour .btn.primary').click();
+      await pause(150);
+    }
+    if (steps < 5) errors.push(`The tour had only ${steps} steps`);
+    if (await win.locator('.tour-target').count()) errors.push('The tour left a highlight behind');
+    await pause(300);
+    if (!(await win.evaluate(() => window.barid.call('settings').then(s => s.tourDone)))) errors.push('Finishing the tour was not remembered');
     await win.screenshot({ path: path.join(out, '1-inbox.png') });
     await win.locator('.row', { hasText: 'Q1 renewal' }).first().click();
     await win.waitForSelector('.mail-frame', { timeout: 10000 });

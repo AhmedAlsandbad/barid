@@ -27,6 +27,7 @@ const DEFAULT_SETTINGS = {
   undoSeconds: 10,
   autoUpdate: true,
   menuBar: true,
+  tourDone: false,
   apps: ['whatsapp', 'slack'],
   calendarApp: 'gcal',
   swipeLeft: 'archive',

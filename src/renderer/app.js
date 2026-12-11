@@ -1,6 +1,7 @@
 import { h, fill, icon, logo, avatar, displayName, fmtDate, fmtSize, toast, popover, closePopover, extColor } from './util.js';
 import { openCompose, handleMailto } from './compose.js';
 import { applyTheme, palette } from './themes.js';
+import { startTour, endTour } from './tour.js';
 import { initApps, openApp, closeApp, toggleSide, appInfo, appBadge, appTile, openAppId, sideAppId, refreshAppPanes } from './apps.js';
 import { openSettings, openAddAccount, showWelcome, hideWelcome, showShortcuts } from './settings.js';
 
@@ -52,6 +53,19 @@ export async function reloadAccounts() {
   hideWelcome();
   renderSidebar();
   for (const a of S.accounts) loadFolders(a.id);
+  maybeTour();
+}
+
+/** The first time there's mail to show, walk through the main features once. */
+let tourTimer = null;
+export function maybeTour(force = false) {
+  if (!force && (S.settings.tourDone || !S.accounts.length)) return;
+  clearTimeout(tourTimer);
+  tourTimer = setTimeout(() => {
+    if (document.querySelector('.overlay, .welcome') && !force) return;
+    closeApp();
+    startTour(() => api.call('setSettings', { tourDone: true }).catch(() => {}));
+  }, force ? 250 : 1500);
 }
 
 async function loadFolders(accountId) {
@@ -191,6 +205,22 @@ function renderSidebar() {
   renderSidebarFoot();
 }
 
+/** What to do about an account error, as a button: the right fix for the kind of problem. */
+export function fixFor(error, accountId) {
+  const e = String(error || '');
+  if (/password|rejected|sign in|signed out|token|expired|app password/i.test(e)) return { label: 'Sign in again', run: () => openSettings('accounts', accountId) };
+  if (/connection|internet|did not answer|find that mail server|offline|refused|network/i.test(e)) {
+    return { label: 'Try again', run: async () => { toast('Trying again…'); await api.call('reconnect').catch(() => {}); refresh(); } };
+  }
+  if (/certificate/i.test(e)) return { label: 'Check server settings', run: () => openSettings('accounts', accountId) };
+  return { label: 'Fix', run: () => openSettings('accounts', accountId) };
+}
+
+function fixButton(error, accountId) {
+  const f = fixFor(error, accountId);
+  return h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); f.run(); } }, f.label);
+}
+
 function renderAccountNav(a) {
   const open = S.expanded.has(a.id);
   const st = S.status[a.id] || a.status || {};
@@ -210,7 +240,7 @@ function renderAccountNav(a) {
       style: f.depth ? { paddingLeft: 32 + f.depth * 12 + 'px' } : null,
       onclick: () => setView({ kind: 'folder', accountId: a.id, path: f.path, name: f.name })
     }, icon(SPECIAL_ICON[f.specialUse] || 'folder'), h('span', { class: 'label' }, folderLabel(f)), f.unseen && f.specialUse !== '\\Sent' && f.specialUse !== '\\Trash' ? h('span', { class: 'count' }, f.unseen) : null)) : null,
-    open && st.state === 'error' ? h('div', { class: 'acct-err', style: { padding: '2px 12px 6px 32px' } }, st.error, ' ', h('button', { class: 'link-btn', onclick: () => openSettings('accounts', a.id) }, 'Fix')) : null
+    open && st.state === 'error' ? h('div', { class: 'acct-err', style: { padding: '2px 12px 6px 32px' } }, st.error, ' ', fixButton(st.error, a.id)) : null
   ];
 }
 
@@ -284,9 +314,10 @@ export function renderList() {
       S.accounts.map(a => h('button', { class: 'chip' + (S.accountFilter === a.id ? ' on' : ''), onclick: () => { S.accountFilter = S.accountFilter === a.id ? null : a.id; renderList(); } },
         h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email))) : null,
     S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`)) : null,
+    !navigator.onLine ? h('div', { class: 'banner' }, icon('info'), h('span', null, 'You are offline. Your mail is still here, and Barid catches up when you are back online.'), fixButton('offline', null)) :
     S.errors.length ? h('div', { class: 'banner' }, icon('spam'),
-      h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked.`),
-      h('button', { class: 'link-btn', onclick: () => openSettings('accounts', S.errors[0].accountId) }, 'Fix')) : null,
+      h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked: ${S.errors.map(e => (acct(e.accountId) || {}).label || 'an account').join(', ')}.`),
+      fixButton(S.errors[0].error, S.errors[0].accountId)) : null,
     h('div', { class: 'list', id: 'list', tabIndex: 0, onwheel: onListWheel })
   );
   renderListHead();
@@ -891,7 +922,8 @@ async function boot() {
     if (busy || Date.now() - S.lastSync > 3 * 60 * 1000) loadView({ silent: true });
   }, 60 * 1000);
   // back online after Wi-Fi drops or changes: reconnect straight away
-  window.addEventListener('online', () => { if (S.accounts.length) api.call('reconnect').then(() => loadView({ silent: true })).catch(() => {}); });
+  window.addEventListener('online', () => { renderList(); if (S.accounts.length) api.call('reconnect').then(() => loadView({ silent: true })).catch(() => {}); });
+  window.addEventListener('offline', () => renderList());
   window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) loadView({ silent: true }); });
 }
 

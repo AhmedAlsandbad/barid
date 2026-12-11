@@ -1,5 +1,5 @@
 import { h, fill, icon, logo, toast, isEmail } from './util.js';
-import { S, reloadAccounts, cleanErr, loadView, applySettings, paintTheme } from './app.js';
+import { S, reloadAccounts, cleanErr, loadView, applySettings, paintTheme, maybeTour } from './app.js';
 import { THEMES, palette, BACKDROPS, FONTS } from './themes.js';
 import { appInfo, appTile, closeApp, closeSide } from './apps.js';
 
@@ -616,7 +616,8 @@ export function openSettings(tab = 'accounts', accountId = null) {
             b.disabled = false;
             b.textContent = { current: 'Up to date', ready: 'Update ready: restart Barid', unsupported: 'Updates work in the installed app', error: 'Couldn\'t check, try again' }[st.state] || 'Check for updates';
           } }, 'Check for updates'),
-          h('button', { class: 'btn', onclick: () => { ui.close(); showShortcuts(); } }, 'Keyboard shortcuts'))),
+          h('button', { class: 'btn', onclick: () => { ui.close(); showShortcuts(); } }, 'Keyboard shortcuts'),
+          h('button', { class: 'btn', onclick: () => { ui.close(); maybeTour(true); } }, 'Show the tour'))),
       h('div', { style: { maxWidth: '420px', margin: '18px auto 0' } },
         toggle('Update Barid automatically', s.autoUpdate !== false, v => save({ autoUpdate: v }), 'New versions download quietly in the background. Restart Barid when you see "Restart to update".'))
     ];
