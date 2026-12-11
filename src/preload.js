@@ -7,6 +7,12 @@ const EVENTS = ['account-status', 'mail-changed', 'settings', 'command', 'open-m
 contextBridge.exposeInMainWorld('barid', {
   call: (method, ...args) => ipcRenderer.invoke('api', method, args),
   saveAttachment: (id, index) => ipcRenderer.invoke('attachment:save', id, index),
+  saveAllAttachments: (id, count) => ipcRenderer.invoke('attachments:save-all', id, count),
+  exportEml: id => ipcRenderer.invoke('message:export-eml', id),
+  printMessage: (html, subject) => ipcRenderer.invoke('message:print', html, subject),
+  savePdf: (html, subject) => ipcRenderer.invoke('message:save-pdf', html, subject),
+  exportBackup: () => ipcRenderer.invoke('backup:export'),
+  importBackup: () => ipcRenderer.invoke('backup:import'),
   openAttachment: (id, index) => ipcRenderer.invoke('attachment:open', id, index),
   pickFiles: () => ipcRenderer.invoke('files:pick'),
   // a dropped File only has a path when it really came from the person's disk

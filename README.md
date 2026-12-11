@@ -48,6 +48,11 @@ App passwords are simpler. If you prefer Google's sign-in page: in Google Cloud 
 
 ## Using Barid
 
+- **All inboxes** shows every account together, and Drafts, Archive and Trash are unified across accounts too. Trash can be emptied for good, and deleting inside Trash is permanent.
+- **Block and mute**: block a sender from a message's More menu (their mail goes to Junk) or mute a conversation. When writing, pick **Remind me if no reply** and Barid nudges you if nobody answers in time.
+- **Drafts live on the server** too: closing the writing window saves into your Drafts folder, and **Edit draft** in the Drafts box picks it up again — on any device.
+- **Print, Save as PDF, Export .eml**, message headers, and **Save all attachments** from the More menu. Opened mail is cached on your Mac, so it still opens offline.
+- **Your accounts, your order**: reorder accounts, pick a default for new mail, mute notifications per account, set quiet hours, and export/import a settings backup (no passwords) from Settings › About.
 - **All inboxes** shows every account together; the coloured bar on each message tells you which account it came to. Use the chips above the list to see one account.
 - **Snooze** (clock button or `B`) hides a conversation until the time you pick, then brings it back unread with a notification.
 - Pictures from the internet are blocked until you click **Show pictures** (senders can't track when you open their mail). **Always from this sender** remembers your choice.

@@ -20,3 +20,10 @@ test('search operators become IMAP criteria', () => {
   const plain = parseSearchQuery('hello world');
   assert.deepStrictEqual(plain.or[0], { subject: 'hello world' });
 });
+
+const { muteKey } = require('../../src/main/service');
+test('mute key ignores Re:/Fwd: prefixes', () => {
+  assert.strictEqual(
+    muteKey({ from: { address: 'a@x.com' }, subject: 'Re: Proposal' }),
+    muteKey({ from: { address: 'a@x.com' }, subject: 'Proposal' }));
+});

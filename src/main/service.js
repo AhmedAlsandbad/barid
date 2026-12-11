@@ -50,8 +50,18 @@ const DEFAULT_SETTINGS = {
   notifications: true,
   conversationView: true,
   oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' } },
-  composeDraft: null
+  composeDraft: null,
+  blockedSenders: [],
+  mutedThreads: [],
+  defaultAccountId: '',
+  quietHours: null,
+  mutedAccounts: []
 };
+
+function muteKey(m) {
+  const subj = String((m && m.subject) || '').replace(/^(re|fwd?)\s*:\s*/i, '').trim().toLowerCase();
+  return `${((m && m.from) || {}).address || ''}|${subj}`;
+}
 
 function splitId(id) {
   const [accountId, ...rest] = String(id).split('|');
@@ -79,7 +89,7 @@ class MailService extends EventEmitter {
     super();
     this.dataDir = dataDir;
     this.openExternal = openExternal || (async () => {});
-    this.config = new JsonStore(path.join(dataDir, 'config.json'), { accounts: [], settings: DEFAULT_SETTINGS, snoozed: {}, contacts: {}, outbox: {} });
+    this.config = new JsonStore(path.join(dataDir, 'config.json'), { accounts: [], settings: DEFAULT_SETTINGS, snoozed: {}, contacts: {}, outbox: {}, followUps: {} });
     this.config.data.settings = { ...DEFAULT_SETTINGS, ...this.config.data.settings, oauth: { ...DEFAULT_SETTINGS.oauth, ...(this.config.data.settings || {}).oauth } };
     this.secrets = new SecretStore(path.join(dataDir, 'secrets.json'), secretCrypto);
     this.accounts = new Map();
@@ -87,7 +97,7 @@ class MailService extends EventEmitter {
     this.parsedCache = new Map(); // message id -> { parsed, at }
     this._cacheTimers = new Map();
     for (const cfg of this.config.get('accounts')) this._mount(cfg);
-    this._snoozeTimer = setInterval(() => { this._wakeSnoozed().catch(() => {}); this._runOutbox().catch(() => {}); }, 30 * 1000);
+    this._snoozeTimer = setInterval(() => { this._wakeSnoozed().catch(() => {}); this._runOutbox().catch(() => {}); this._checkFollowUps().catch(() => {}); }, 30 * 1000);
     this._outboxBusy = new Set();
     this._fullSyncing = new Set();
     this._guessCache = new Map();
@@ -402,8 +412,12 @@ class MailService extends EventEmitter {
     this._learnContacts(fresh);
     // rules only touch mail that arrives from now on, never what was already there
     if (folder === 'INBOX' && sameBox) {
+      const blocked = new Set(this.settings().blockedSenders || []);
+      const bad = fresh.filter(m => blocked.has(((m.from || {}).address || '').toLowerCase()));
+      if (bad.length) await this._moveTo(bad.map(m => m.id), '\\Junk').catch(() => {});
       const gone = await this._applyRules(accountId, fresh).catch(() => new Set());
-      if (gone.size) return all.filter(m => !gone.has(m.id));
+      const removed = new Set([...gone, ...bad.map(m => m.id)]);
+      if (removed.size) return all.filter(m => !removed.has(m.id));
     }
     return all;
   }
@@ -542,7 +556,11 @@ class MailService extends EventEmitter {
 
   _visible(messages) {
     const snoozed = this.config.get('snoozed');
-    return messages.filter(m => !snoozed[m.id]);
+    const blocked = new Set(this.settings().blockedSenders || []);
+    const muted = new Set(this.settings().mutedThreads || []);
+    return messages.filter(m => !snoozed[m.id]
+      && !blocked.has(((m.from || {}).address || '').toLowerCase())
+      && !muted.has(muteKey(m)));
   }
 
   /**
@@ -569,7 +587,8 @@ class MailService extends EventEmitter {
         const acc = this.accounts.get(accountId);
         try {
           let folder = 'INBOX';
-          if (view.box === 'sent') folder = cachedOnly ? (acc.folders ? await acc.folderFor('\\Sent') : null) : await acc.folderFor('\\Sent');
+          const special = { sent: '\\Sent', drafts: '\\Drafts', trash: '\\Trash', archive: '\\Archive' }[view.box];
+          if (special) folder = cachedOnly ? (acc.folders ? await acc.folderFor(special) : null) : await acc.folderFor(special);
           if (view.box === 'attachments') {
             // files people sent you and files you sent
             const sent = acc.folders || !cachedOnly ? await acc.folderFor('\\Sent').catch(() => null) : null;
@@ -611,8 +630,9 @@ class MailService extends EventEmitter {
     else if (view.box !== 'snoozed') {
       sync = { loaded: 0, total: 0, complete: true };
       for (const id of ids) {
-        const sentPath = ((this.accounts.get(id).folders || []).find(f => f.specialUse === '\\Sent') || {}).path;
-        const info = this.folderSyncInfo(id, view.box === 'sent' && sentPath ? sentPath : 'INBOX');
+        const specialUse = { sent: '\\Sent', drafts: '\\Drafts', trash: '\\Trash', archive: '\\Archive' }[view.box];
+        const specialPath = specialUse ? ((this.accounts.get(id).folders || []).find(f => f.specialUse === specialUse) || {}).path : null;
+        const info = this.folderSyncInfo(id, specialPath || 'INBOX');
         sync.loaded += info.loaded; sync.total += info.total; sync.complete = sync.complete && (info.complete || !info.total);
       }
     }
@@ -662,8 +682,20 @@ class MailService extends EventEmitter {
     return parsed;
   }
 
+  _bodyFile(id) {
+    return path.join(this.dataDir, 'bodies', crypto.createHash('sha256').update(id).digest('hex') + '.json');
+  }
+
   async openMessage(id) {
-    const parsed = await this._parsed(id);
+    let parsed;
+    try {
+      parsed = await this._parsed(id);
+    } catch (err) {
+      try {
+        const cached = JSON.parse(fs.readFileSync(this._bodyFile(id), 'utf8'));
+        return { ...cached, offline: true };
+      } catch { throw err; }
+    }
     const summary = this._findSummary(id) || {};
     const attachments = (parsed.attachments || []).map((a, index) => ({
       index, filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType, size: a.size || (a.content ? a.content.length : 0),
@@ -677,7 +709,7 @@ class MailService extends EventEmitter {
     const settings = this.settings();
     if (settings.markReadOnOpen && summary.flags && !summary.flags.seen) this.setFlags([id], { seen: true }).catch(() => {});
     const refs = parsed.references ? (Array.isArray(parsed.references) ? parsed.references : [parsed.references]) : [];
-    return {
+    const out = {
       id,
       accountId: summary.accountId || splitId(id).accountId,
       subject: parsed.subject || summary.subject || '',
@@ -692,8 +724,14 @@ class MailService extends EventEmitter {
       messageId: parsed.messageId || summary.messageId || null,
       references: refs,
       flags: summary.flags || { seen: true },
+      headers: (parsed.headerLines || []).map(l => l.line).join('\n'),
       unsubscribe: (() => { const u = unsubscribeInfo(parsed.headerLines); return u ? { oneClick: u.oneClick, mail: !!u.mailto, web: !!u.http } : null; })()
     };
+    try {
+      fs.mkdirSync(path.dirname(this._bodyFile(id)), { recursive: true });
+      fs.writeFileSync(this._bodyFile(id), JSON.stringify(out), { mode: 0o600 });
+    } catch { /* cache is best-effort */ }
+    return out;
   }
 
   /**
@@ -785,6 +823,40 @@ class MailService extends EventEmitter {
     return moved;
   }
 
+  async deleteForever(ids) {
+    for (const g of this._byFolder(ids)) {
+      await this.accounts.get(g.accountId).deleteMessages(g.folder, g.uids);
+      for (const id of g.ids) this._dropCached(id);
+    }
+    this.emit('changed', {});
+    return true;
+  }
+
+  async emptyTrash() {
+    let count = 0;
+    for (const [accountId, acc] of this.accounts) {
+      const trash = await acc.folderFor('\\Trash').catch(() => null);
+      if (!trash) continue;
+      const cached = this._cachedFolder(accountId, trash);
+      if (cached.length) { await acc.deleteMessages(trash, cached.map(m => m.uid)); count += cached.length; }
+      const c = this.cache.get(accountId) || {};
+      if (c[trash]) { c[trash] = { ...c[trash], messages: {}, fetched: 0, total: 0, complete: true }; this.cache.set(accountId, c); this._saveCache(accountId); }
+    }
+    this.emit('changed', {});
+    return count;
+  }
+
+  reorderAccount(id, dir) {
+    const list = [...this.config.get('accounts')];
+    const i = list.findIndex(a => a.id === id);
+    const j = i + (dir < 0 ? -1 : 1);
+    if (i < 0 || j < 0 || j >= list.length) return this.listAccounts();
+    [list[i], list[j]] = [list[j], list[i]];
+    this.config.set('accounts', list);
+    this.config.flush();
+    return this.listAccounts();
+  }
+
   archive(ids) { return this._moveTo(ids, '\\Archive'); }
   trash(ids) { return this._moveTo(ids, '\\Trash'); }
   spam(ids) { return this._moveTo(ids, '\\Junk'); }
@@ -856,8 +928,51 @@ class MailService extends EventEmitter {
       } catch { /* sent fine; saving a copy failed */ }
     }
     if (draft.replyToId) this.setFlags([draft.replyToId], { answered: true }).catch(() => {});
+    if (draft.followUpDays) {
+      const followUps = { ...(this.config.get('followUps') || {}) };
+      const fid = crypto.randomBytes(6).toString('hex');
+      followUps[fid] = {
+        accountId: cfg.id, subject: draft.subject || '', messageId: result.info && result.info.messageId,
+        to: to.map(a => a.address), sentAt: Date.now(), at: Date.now() + draft.followUpDays * 864e5
+      };
+      this.config.set('followUps', followUps);
+      this.config.flush();
+    }
     if (!draft.noLearn) this._learnContacts([{ to, cc, from: null, date: Date.now() }]);
     return { ok: true, messageId: result.info && result.info.messageId };
+  }
+
+  // ---------- drafts on the server ----------
+
+  /** Save a draft into the account's Drafts folder (replacing the previous copy). */
+  async saveServerDraft(draft, previousId) {
+    const cfg = this.config.get('accounts').find(a => a.id === draft.accountId);
+    if (!cfg) throw new Error('Choose an account first.');
+    const acc = this.accounts.get(cfg.id);
+    const draftsFolder = await acc.folderFor('\\Drafts');
+    if (!draftsFolder) return null;
+    const raw = await smtp.buildRaw({
+      from: { name: cfg.name, address: [cfg.email, ...(cfg.aliases || [])].includes(draft.fromAddress) ? draft.fromAddress : cfg.email },
+      to: draft.to, cc: draft.cc, bcc: draft.bcc,
+      subject: draft.subject || '', text: draft.text, html: draft.html,
+      inReplyTo: draft.inReplyTo || undefined,
+      references: draft.references && draft.references.length ? draft.references : undefined,
+      attachments: (draft.attachments || []).filter(a => a.path).map(a => ({ filename: a.filename, path: a.path })),
+      headers: { 'X-Mailer': 'Barid', 'X-Barid-Draft': '1' }
+    });
+    const res = await acc.append(draftsFolder, raw, ['\\Draft', '\\Seen']);
+    if (previousId) this.deleteForever([previousId]).catch(() => {});
+    this.emit('changed', {});
+    return res && res.uid ? `${cfg.id}|${draftsFolder}|${res.uid}` : null;
+  }
+
+  /** Raw message source + headers, for export/print. */
+  async rawMessage(id) {
+    const { accountId, path: folder, uid } = splitId(id);
+    const acc = this.accounts.get(accountId);
+    if (!acc) throw new Error('Account not found.');
+    const { source, parsed } = await acc.fetchMessage(folder, uid);
+    return { source, subject: parsed.subject || 'message' };
   }
 
   // ---------- unsubscribe ----------
@@ -974,6 +1089,39 @@ class MailService extends EventEmitter {
     this._armOutbox();
   }
 
+  async _checkFollowUps() {
+    const followUps = { ...(this.config.get('followUps') || {}) };
+    const due = Object.entries(followUps).filter(([, f]) => f.at <= Date.now());
+    if (!due.length) return;
+    for (const [fid, f] of due) {
+      delete followUps[fid];
+      let replied = false;
+      try {
+        const found = await this.search(f.subject.replace(/^(re|fwd?)\s*:\s*/i, ''), f.accountId);
+        replied = Object.values(found.messages).some(m =>
+          m.date > f.sentAt && f.to.includes(((m.from || {}).address || '').toLowerCase()));
+      } catch { /* offline: still remind, better than forgetting */ }
+      if (!replied) this.emit('follow-up', f);
+    }
+    this.config.set('followUps', followUps);
+    this.config.flush();
+  }
+
+  exportBackup() {
+    return {
+      app: 'Barid', version: 1, exportedAt: new Date().toISOString(),
+      settings: { ...this.settings(), composeDraft: null },
+      accounts: this.config.get('accounts').map(({ id, ...rest }) => rest)
+    };
+  }
+
+  importBackup(data) {
+    if (!data || data.app !== 'Barid' || !data.settings) throw new Error('That is not a Barid backup file.');
+    const { oauth, ...rest } = data.settings;
+    this.setSettings(rest);
+    return { settings: true, accounts: (data.accounts || []).length };
+  }
+
   async close() {
     clearInterval(this._snoozeTimer);
     clearTimeout(this._outboxTimer);
@@ -982,4 +1130,4 @@ class MailService extends EventEmitter {
   }
 }
 
-module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS };
+module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS, muteKey };

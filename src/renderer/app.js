@@ -39,7 +39,10 @@ const BOXES = [
   { box: 'flagged', label: 'Starred', icon: 'star' },
   { box: 'snoozed', label: 'Snoozed', icon: 'clock' },
   { box: 'scheduled', label: 'Scheduled', icon: 'sendLater' },
+  { box: 'drafts', label: 'Drafts', icon: 'draft' },
   { box: 'sent', label: 'Sent', icon: 'send' },
+  { box: 'archive', label: 'Archive', icon: 'archive' },
+  { box: 'trash', label: 'Trash', icon: 'trash' },
   { box: 'attachments', label: 'Attachments', icon: 'clip' }
 ];
 const SPECIAL_ICON = { '\\Inbox': 'inbox', '\\Sent': 'send', '\\Drafts': 'draft', '\\Trash': 'trash', '\\Junk': 'spam', '\\Archive': 'archive', '\\All': 'archive', '\\Flagged': 'star' };
@@ -291,6 +294,13 @@ function renderListHead() {
   fill(head, 
     h('h1', null, viewTitle(), sub ? h('span', { class: 'sub' }, sub) : null),
     S.settings.calendarApp && appInfo(S.settings.calendarApp) ? h('button', { class: 'icon-btn' + (sideAppId() ? ' active' : ''), title: (sideAppId() ? 'Hide ' : 'Show ') + appInfo(S.settings.calendarApp).name + ' beside your mail', onclick: () => { toggleSide(S.settings.calendarApp); renderListHead(); } }, icon('calendar')) : null,
+    S.view.kind === 'unified' && S.view.box === 'trash' && S.threads.length
+      ? h('button', { class: 'btn small danger', onclick: async () => {
+          if (!(await api.confirm('Empty the trash?', 'Everything in Trash, in every account, is deleted for good.', 'Empty trash'))) return;
+          try { const n = await api.call('emptyTrash'); toast(`Trash emptied (${n} messages)`); loadView({ silent: true }); }
+          catch (e) { toast(cleanErr(e), { error: true }); }
+        } }, 'Empty trash')
+      : null,
     h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh'))
   );
   const bar = $('loadingBar');
@@ -593,7 +603,7 @@ function renderReader(loading = false) {
     h('button', { class: 'icon-btn', title: 'Forward (f)', onclick: () => reply('forward') }, icon('forward')),
     h('span', { class: 'sep' }),
     h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive')),
-    h('button', { class: 'icon-btn', title: 'Delete (#)', onclick: () => act('trash', [t]) }, icon('trash')),
+    h('button', { class: 'icon-btn', title: S.view.box === 'trash' ? 'Delete forever' : 'Delete (#)', onclick: () => act(S.view.box === 'trash' ? 'deleteForever' : 'trash', [t]) }, icon('trash')),
     h('button', { class: 'icon-btn', title: 'Junk (!)', onclick: () => act('spam', [t]) }, icon('spam')),
     h('button', { class: 'icon-btn', title: 'Move to folder (v)', onclick: e => moveMenu(e.currentTarget, [t]) }, icon('move')),
     h('span', { class: 'sep' }),
@@ -602,7 +612,9 @@ function renderReader(loading = false) {
       : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
     h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
     h('button', { class: 'icon-btn', title: 'Mark unread (u)', onclick: () => act('unread', [t]) }, icon('unread')),
-    h('span', { class: 'spacer' })
+    h('span', { class: 'spacer' }),
+    S.view.box === 'drafts' ? h('button', { class: 'btn small', onclick: () => editDraft(t) }, icon('draft'), 'Edit draft') : null,
+    h('button', { class: 'icon-btn', title: 'More', onclick: e => moreMenu(e.currentTarget, t) }, icon('down'))
   );
   const a = acct(t.accountId) || {};
   const fresh = lastShownThread !== S.selected;
@@ -653,8 +665,11 @@ function messageCard(m, expanded) {
         h('button', { class: 'link-btn', onclick: () => { m._allowRemote = true; card.replaceWith(messageCard(m, true)); } }, 'Show'),
         m.from?.address ? h('button', { class: 'link-btn', onclick: async () => { await api.call('trustSender', m.from.address); m.trustedSender = true; card.replaceWith(messageCard(m, true)); } }, 'Always from this sender') : null));
     }
+    if (m.offline) bodyEl.appendChild(h('div', { class: 'img-banner' }, icon('info'), h('span', { class: 'grow' }, 'Showing the copy saved on this Mac (you are offline).')));
+    if (m._showHeaders && m.headers) bodyEl.appendChild(h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '11px', color: 'var(--muted)', overflowX: 'auto' } }, m.headers));
     bodyEl.appendChild(mailFrame(m, allow));
     if (m.attachments?.length) {
+      if (m.attachments.length > 1) bodyEl.appendChild(h('button', { class: 'btn small', style: { marginBottom: '8px' }, onclick: () => api.saveAllAttachments(m.id, 50).catch(e => toast(cleanErr(e), { error: true })) }, icon('download'), `Save all ${m.attachments.length} attachments`));
       bodyEl.appendChild(h('div', { class: 'atts' }, m.attachments.map(att => h('div', { class: 'att' },
         h('div', { class: 'ext', style: { background: extColor(att.filename) } }, (att.filename.split('.').pop() || '').slice(0, 4)),
         h('div', { class: 'meta' }, h('div', { class: 'fn', title: att.filename }, att.filename), h('div', { class: 'sz' }, fmtSize(att.size))),
@@ -756,7 +771,12 @@ export async function act(kind, threads) {
   if (!threads.length) return;
   const ids = idsOf(threads);
   try {
-    if (kind === 'archive' || kind === 'trash' || kind === 'spam') {
+    if (kind === 'deleteForever') {
+      if (!(await api.confirm('Delete forever?', 'This cannot be undone.', 'Delete forever'))) return;
+      removeThreads(threads);
+      await api.call('deleteForever', ids);
+      toast('Deleted forever');
+    } else if (kind === 'archive' || kind === 'trash' || kind === 'spam') {
       removeThreads(threads);
       await api.call(kind, ids);
       toast(kind === 'archive' ? `Archived ${threads.length > 1 ? threads.length + ' conversations' : ''}`.trim() : kind === 'trash' ? 'Moved to Trash' : 'Marked as junk');
@@ -781,6 +801,51 @@ export async function act(kind, threads) {
     toast(cleanErr(err), { error: true });
     loadView({ silent: true });
   }
+}
+
+function muteKeyOf(m) {
+  const subj = String((m && m.subject) || '').replace(/^(re|fwd?)\s*:\s*/i, '').trim().toLowerCase();
+  return `${((m && m.from) || {}).address || ''}|${subj}`;
+}
+
+async function editDraft(t) {
+  const m = (S.thread || []).find(x => !x.error) || {};
+  openCompose({
+    mode: 'new', accountId: t.accountId,
+    restore: {
+      accountId: t.accountId, to: m.to || [], cc: m.cc || [], bcc: [],
+      subject: m.subject || '', bodyHtml: m.html || '', text: m.text || '',
+      serverDraftId: t.latestId
+    }
+  });
+}
+
+function moreMenu(anchor, t) {
+  const latest = S.messages[t.latestId] || {};
+  const from = (latest.from || {}).address || '';
+  const blocked = (S.settings.blockedSenders || []).includes(from);
+  const muted = (S.settings.mutedThreads || []).includes(muteKeyOf(latest));
+  const m = (S.thread || []).filter(x => !x.error).pop() || {};
+  popover(anchor, [
+    { label: blocked ? `Unblock ${from}` : `Block ${from}`, icon: 'spam', run: async () => {
+      const list = S.settings.blockedSenders || [];
+      await api.call('setSettings', { blockedSenders: blocked ? list.filter(x => x !== from) : [...list, from] });
+      toast(blocked ? `${from} unblocked` : `${from} blocked. Their mail goes to Junk.`);
+      loadView({ silent: true });
+    } },
+    { label: muted ? 'Unmute this conversation' : 'Mute this conversation', icon: 'clock', run: async () => {
+      const list = S.settings.mutedThreads || [];
+      const key = muteKeyOf(latest);
+      await api.call('setSettings', { mutedThreads: muted ? list.filter(x => x !== key) : [...list, key] });
+      toast(muted ? 'Conversation unmuted' : 'Conversation muted');
+      loadView({ silent: true });
+    } },
+    '-',
+    { label: 'Print', icon: 'external', run: () => api.printMessage(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: 'Save as PDF', icon: 'download', run: () => api.savePdf(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: 'Export .eml', icon: 'download', run: () => api.exportEml(m.id || t.latestId).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: m._showHeaders ? 'Hide headers' : 'Show headers', icon: 'info', run: () => { m._showHeaders = !m._showHeaders; renderReader(); } }
+  ], { width: 280 });
 }
 
 function snoozeMenu(anchor, threads) {

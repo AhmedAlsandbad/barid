@@ -108,6 +108,7 @@ class DemoService extends EventEmitter {
     else if (view.box === 'sent') list = list.filter(m => m.from.address.startsWith('you@'));
     else if (view.box === 'vip') list = list.filter(m => (this.settingsData.vip || []).includes(m.from.address));
     else if (view.box === 'attachments') list = list.filter(m => m.hasAttachments);
+    else if (['drafts', 'trash', 'archive'].includes(view.box)) list = list.filter(m => m.path === view.box[0].toUpperCase() + view.box.slice(1));
     const map = {};
     for (const m of list) map[m.id] = this._strip(m);
     this.emit('unread', this.msgs.filter(m => !m.flags.seen).length);
@@ -144,6 +145,13 @@ class DemoService extends EventEmitter {
   cancelScheduled(id) { const o = this.outbox[id]; delete this.outbox[id]; this.emit('outbox', this.listScheduled()); return o ? o.draft : null; }
   async sendScheduledNow(id) { delete this.outbox[id]; this.emit('outbox', this.listScheduled()); return true; }
   async unsubscribe() { await new Promise(r => setTimeout(r, 300)); return { done: 'one-click' }; }
+  deleteForever(ids) { return this._remove(ids); }
+  async emptyTrash() { const n = this.msgs.filter(m => m.path === 'Trash').length; this.msgs = this.msgs.filter(m => m.path !== 'Trash'); this.emit('changed', {}); return n; }
+  reorderAccount() { return this.listAccounts(); }
+  async saveServerDraft() { return null; }
+  queueSend(draft) { return this.scheduleSend(draft, Date.now()); }
+  exportBackup() { return { app: 'Barid', version: 1, settings: this.settingsData, accounts: [] }; }
+  importBackup() { return { settings: true, accounts: 0 }; }
   async close() {}
 }
 

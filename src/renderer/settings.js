@@ -253,10 +253,15 @@ export function openSettings(tab = 'accounts', accountId = null) {
   function accountsPane() {
     return [
       h('h3', null, 'Accounts'),
-      ...S.accounts.map(a => h('div', { class: 'acct-card', onclick: () => { accountId = a.id; draw(); } },
+      ...S.accounts.map((a, i) => h('div', { class: 'acct-card', onclick: () => { accountId = a.id; draw(); } },
         h('span', { class: 'dot', style: { background: a.color, width: '10px', height: '10px', borderRadius: '50%' } }),
-        h('div', { class: 'grow' }, h('div', null, h('b', null, a.label)), h('div', { class: 'em' }, `${a.email}${(S.status[a.id] || a.status || {}).state === 'error' ? ' · needs attention' : ''}`)),
+        h('div', { class: 'grow' }, h('div', null, h('b', null, a.label), S.settings.defaultAccountId === a.id ? h('span', { class: 'help' }, ' · default for new mail') : null), h('div', { class: 'em' }, `${a.email}${(S.status[a.id] || a.status || {}).state === 'error' ? ' · needs attention' : ''}`)),
+        h('button', { class: 'icon-btn', title: 'Move up', disabled: i === 0, onclick: async e => { e.stopPropagation(); await api.call('reorderAccount', a.id, -1); await reloadAccounts(); draw(); } }, '↑'),
+        h('button', { class: 'icon-btn', title: 'Move down', disabled: i === S.accounts.length - 1, onclick: async e => { e.stopPropagation(); await api.call('reorderAccount', a.id, 1); await reloadAccounts(); draw(); } }, '↓'),
         icon('chevron'))),
+      field('Default account for new mail', h('select', { class: 'input', style: { maxWidth: '320px' }, onchange: e => save({ defaultAccountId: e.target.value }) },
+        h('option', { value: '' }, 'First account'),
+        ...S.accounts.map(a => h('option', { value: a.id, selected: S.settings.defaultAccountId === a.id }, a.email)))),
       h('button', { class: 'btn', onclick: () => { ui.close(); openAddAccount(); } }, icon('plus'), 'Add account')
     ];
   }
@@ -585,7 +590,13 @@ export function openSettings(tab = 'accounts', accountId = null) {
         h('span', null, 'Right'), swipeSel('swipeRight', s.swipeRight ?? 'read')), 'On a trackpad or Magic Mouse, like Mail on the Mac.'),
       toggle('Dark background for emails in dark mode', s.darkMessages !== false, v => save({ darkMessages: v }), 'Turn off to always see emails on white, the way the sender designed them.'),
       toggle('Show pictures from the internet in every email', s.loadRemoteImages, v => save({ loadRemoteImages: v }), 'Off is safer: senders can tell when you open their email if pictures load.'),
-      field('Senders whose pictures always show', list)
+      field('Senders whose pictures always show', list),
+      field('Blocked senders', h('div', null,
+        ...(S.settings.blockedSenders || []).length
+          ? (S.settings.blockedSenders || []).map(addr => h('div', { class: 'acct-card', style: { cursor: 'default', padding: '6px 12px' } },
+              h('span', { class: 'grow' }, addr),
+              h('button', { class: 'btn small', onclick: async () => { await save({ blockedSenders: (S.settings.blockedSenders || []).filter(x => x !== addr) }); draw(); } }, 'Unblock')))
+          : [h('div', { class: 'help', style: { color: 'var(--muted)' } }, 'None. Block a sender from the More menu on a message.')]))
     ];
   }
 
@@ -622,6 +633,23 @@ export function openSettings(tab = 'accounts', accountId = null) {
       toggle('Only notify me about mail from VIPs', s.notifyOnlyVip, v => save({ notifyOnlyVip: v }), `${(s.vip || []).length} VIP${(s.vip || []).length === 1 ? '' : 's'}. Open a message and press the crown to add someone.`),
       window.barid.platform === 'darwin' ? toggle('Show Barid in the menu bar', s.menuBar !== false, v => save({ menuBar: v }), 'A small envelope at the top of the screen with your unread count, the newest unread email and New Message.') : null,
       h('div', { class: 'note' }, 'Barid also puts the unread count on its Dock icon, and lets you know when snoozed mail comes back.'),
+      h('h3', { style: { marginTop: '22px' } }, 'Quiet hours'),
+      (() => {
+        const q = s.quietHours || {};
+        const hourSel = (val, onchange) => h('select', { class: 'input', style: { width: 'auto' }, onchange },
+          h('option', { value: '' }, 'Off'),
+          ...Array.from({ length: 24 }, (_, i) => h('option', { value: i, selected: val === i }, `${String(i).padStart(2, '0')}:00`)));
+        let from = q.from, to = q.to;
+        const commit = () => save({ quietHours: (from == null || to == null || from === '' || to === '') ? null : { from: Number(from), to: Number(to) } });
+        return h('div', { class: 'rule-line' }, 'No notifications from ',
+          hourSel(from, e => { from = e.target.value; commit(); }), ' to ',
+          hourSel(to, e => { to = e.target.value; commit(); }));
+      })(),
+      h('h3', { style: { marginTop: '22px' } }, 'Accounts'),
+      ...S.accounts.map(a => toggle(`Notify me about ${a.email}`, !(s.mutedAccounts || []).includes(a.id), v => {
+        const list = s.mutedAccounts || [];
+        save({ mutedAccounts: v ? list.filter(x => x !== a.id) : [...list, a.id] });
+      })),
       h('h3', { style: { marginTop: '22px' } }, 'Mail links'),
       field('When you click an email link on a website', defBtn)
     ];
@@ -666,6 +694,12 @@ export function openSettings(tab = 'accounts', accountId = null) {
           } }, 'Check for updates'),
           h('button', { class: 'btn', onclick: () => { ui.close(); showShortcuts(); } }, 'Keyboard shortcuts'),
           h('button', { class: 'btn', onclick: () => { ui.close(); maybeTour(true); } }, 'Show the tour'))),
+      h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center', marginTop: '14px' } },
+        h('button', { class: 'btn', onclick: async () => { if (await window.barid.exportBackup()) toast('Backup saved (settings only, no passwords)'); } }, 'Export settings backup'),
+        h('button', { class: 'btn', onclick: async () => {
+          try { const r = await window.barid.importBackup(); if (r) toast('Settings imported. Add your accounts again to sign in.'); }
+          catch (e) { toast(cleanErr(e), { error: true }); }
+        } }, 'Import backup')),
       h('div', { style: { maxWidth: '420px', margin: '18px auto 0' } },
         toggle('Update Barid automatically', s.autoUpdate !== false, v => save({ autoUpdate: v }), 'New versions download quietly in the background. Restart Barid when you see "Restart to update".'))
     ];

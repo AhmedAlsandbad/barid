@@ -20,7 +20,8 @@ const notified = new Set();
 
 const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'reauthAccount',
-  'createFolder', 'renameFolder', 'deleteFolder', 'queueSend',
+  'createFolder', 'renameFolder', 'deleteFolder', 'queueSend', 'deleteForever', 'emptyTrash',
+  'reorderAccount', 'saveServerDraft',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
   'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow'
@@ -71,12 +72,20 @@ function useGlass() {
 
 const backdropFile = () => path.join(app.getPath('userData'), 'backdrop.jpg');
 
+function inQuietHours() {
+  const q = service.settings().quietHours;
+  if (!q || q.from == null || q.to == null || q.from === q.to) return false;
+  const hour = new Date().getHours();
+  return q.from < q.to ? (hour >= q.from && hour < q.to) : (hour >= q.from || hour < q.to);
+}
+
 async function notifyNew() {
-  if (!service.settings().notifications || !Notification.isSupported()) return;
+  if (!service.settings().notifications || !Notification.isSupported() || inQuietHours()) return;
+  const mutedAccounts = new Set(service.settings().mutedAccounts || []);
   const { threads, messages } = await service.loadView({ kind: 'unified', box: 'inbox' }, { cachedOnly: true });
   const vip = new Set(service.settings().vip || []);
   const onlyVip = service.settings().notifyOnlyVip;
-  const fresh = threads.map(t => messages[t.latestId]).filter(m => m && !m.flags.seen && !notified.has(m.id) && Date.now() - m.date < 30 * 60 * 1000 && (!onlyVip || vip.has(m.from && m.from.address)));
+  const fresh = threads.map(t => messages[t.latestId]).filter(m => m && !m.flags.seen && !notified.has(m.id) && !mutedAccounts.has(m.accountId) && Date.now() - m.date < 30 * 60 * 1000 && (!onlyVip || vip.has(m.from && m.from.address)));
   for (const m of fresh.slice(0, 3)) {
     notified.add(m.id);
     const n = new Notification({ title: m.from.name || m.from.address, subtitle: m.subject || '(no subject)', body: m.preview || '', silent: false });
@@ -196,6 +205,10 @@ function wireService() {
     }
   });
   service.on('outbox', list => send('outbox', list));
+  service.on('follow-up', f => {
+    if (Notification.isSupported()) new Notification({ title: 'No reply yet', subtitle: f.subject || '(no subject)', body: `Nobody replied in the time you set. Time to follow up with ${(f.to || []).join(', ')}.` }).show();
+    send('mail-changed', {});
+  });
   service.on('scheduled-sent', info => send('scheduled-sent', info));
   service.on('scheduled-failed', info => {
     send('outbox', service.listScheduled());
@@ -244,6 +257,60 @@ function registerIpc() {
     const err = await shell.openPath(file);
     if (err) throw new Error(err);
     return true;
+  });
+  ipcMain.handle('message:export-eml', async (_e, id) => {
+    const { source, subject } = await service.rawMessage(id);
+    const name = subject.replace(/[^\w.\- ()\u0600-\u06FF]/g, '_').slice(0, 80) || 'message';
+    const res = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), name + '.eml') });
+    if (res.canceled || !res.filePath) return false;
+    fs.writeFileSync(res.filePath, source);
+    shell.showItemInFolder(res.filePath);
+    return true;
+  });
+  ipcMain.handle('message:print', async (_e, html, subject) => {
+    const printWin = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+    await printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
+      `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px/1.55 -apple-system,sans-serif;padding:24px}img{max-width:100%}</style></head><body><h2>${String(subject || '').replace(/[<>&]/g, '')}</h2>${html || ''}</body></html>`));
+    await new Promise(resolve => printWin.webContents.print({ printBackground: true }, () => resolve()));
+    printWin.close();
+    return true;
+  });
+  ipcMain.handle('message:save-pdf', async (_e, html, subject) => {
+    const name = String(subject || 'message').replace(/[^\w.\- ()\u0600-\u06FF]/g, '_').slice(0, 80) || 'message';
+    const res = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), name + '.pdf') });
+    if (res.canceled || !res.filePath) return false;
+    const pdfWin = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+    await pdfWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
+      `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px/1.55 -apple-system,sans-serif;padding:24px}img{max-width:100%}</style></head><body><h2>${String(subject || '').replace(/[<>&]/g, '')}</h2>${html || ''}</body></html>`));
+    const pdf = await pdfWin.webContents.printToPDF({ printBackground: true });
+    pdfWin.close();
+    fs.writeFileSync(res.filePath, pdf);
+    shell.showItemInFolder(res.filePath);
+    return true;
+  });
+  ipcMain.handle('attachments:save-all', async (_e, id, count) => {
+    const res = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+    if (res.canceled || !res.filePaths[0]) return false;
+    for (let i = 0; i < count; i++) {
+      try {
+        const a = await service.attachment(id, i);
+        fs.writeFileSync(path.join(res.filePaths[0], path.basename(a.filename)), a.content);
+      } catch { /* inline or missing part */ }
+    }
+    shell.openPath(res.filePaths[0]);
+    return true;
+  });
+  ipcMain.handle('backup:export', async () => {
+    const res = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), 'barid-backup.json') });
+    if (res.canceled || !res.filePath) return false;
+    fs.writeFileSync(res.filePath, JSON.stringify(service.exportBackup(), null, 2));
+    shell.showItemInFolder(res.filePath);
+    return true;
+  });
+  ipcMain.handle('backup:import', async () => {
+    const res = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Barid backup', extensions: ['json'] }] });
+    if (res.canceled || !res.filePaths[0]) return null;
+    return service.importBackup(JSON.parse(fs.readFileSync(res.filePaths[0], 'utf8')));
   });
   ipcMain.handle('update:state', () => updater.state);
   ipcMain.handle('update:check', () => updater.check({ quiet: false }));

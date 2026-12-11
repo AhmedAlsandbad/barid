@@ -142,12 +142,14 @@ export function openCompose(opts = {}) {
   }
   closePopover();
   const startAccount = S.accounts.find(a => a.id === opts.accountId) ||
-    S.accounts.find(a => a.id === (S.view.kind === 'folder' ? S.view.accountId : S.accountFilter)) || S.accounts[0];
+    S.accounts.find(a => a.id === (S.view.kind === 'folder' ? S.view.accountId : S.accountFilter)) ||
+    S.accounts.find(a => a.id === S.settings.defaultAccountId) || S.accounts[0];
   const base = opts.message ? buildFromMessage(opts.mode, opts.message) : { to: opts.to || [], cc: opts.cc || [], subject: opts.subject || '', quoted: '' };
   const draft = {
     accountId: startAccount.id, fromAddress: startAccount.email, to: base.to, cc: base.cc || [], bcc: opts.bcc || [], subject: base.subject,
     inReplyTo: base.inReplyTo, references: base.references, replyToId: base.replyToId, attachments: [],
-    forward: base.forward ? base.forward.attachments.map(a => ({ ...a, from: base.forward.id })) : []
+    forward: base.forward ? base.forward.attachments.map(a => ({ ...a, from: base.forward.id })) : [],
+    followUpDays: 0, serverDraftId: null
   };
   const back = opts.restore;
   if (back) {
@@ -157,7 +159,8 @@ export function openCompose(opts = {}) {
       to: back.to || [], cc: back.cc || [], bcc: back.bcc || [], subject: back.subject || '',
       inReplyTo: back.inReplyTo, references: back.references, replyToId: back.replyToId,
       attachments: (back.attachments || []).map(a => ({ ...a })),
-      forward: (back.forwardAttachments || []).map(a => ({ from: a.fromMessage, index: a.index, filename: a.filename }))
+      forward: (back.forwardAttachments || []).map(a => ({ from: a.fromMessage, index: a.index, filename: a.filename })),
+      serverDraftId: back.serverDraftId || null
     });
   }
   let showCc = draft.cc.length > 0 || draft.bcc.length > 0;
@@ -241,6 +244,11 @@ export function openCompose(opts = {}) {
     errBox,
     h('div', { class: 'sheet-foot' },
       h('div', { class: 'split' }, sendBtn, laterBtn),
+      h('select', { class: 'input', style: { width: 'auto', fontSize: '12px' }, title: 'Remind me if nobody replies', onchange: e => { draft.followUpDays = Number(e.target.value); } },
+        h('option', { value: 0 }, 'No follow-up reminder'),
+        h('option', { value: 2 }, 'Remind me in 2 days if no reply'),
+        h('option', { value: 3 }, 'Remind me in 3 days if no reply'),
+        h('option', { value: 7 }, 'Remind me in a week if no reply')),
       h('span', { class: 'kbd-hint', style: { color: 'var(--muted)' } }, h('kbd', null, '⌘'), ' ', h('kbd', null, '↩'), ' to send'),
       h('span', { class: 'grow' }),
       h('button', { class: 'icon-btn', title: 'Attach files', onclick: addFiles }, icon('clip')),
@@ -305,7 +313,14 @@ export function openCompose(opts = {}) {
     const hasText = editor.innerText.trim().length > 0 && dirty;
     if (discard && hasText && !(await api.confirm('Discard this message?', 'What you wrote will be lost.', 'Discard'))) return;
     if (discard) clearDraft();
-    else if (hasText) { try { await api.call('setSettings', { composeDraft: payload() }); toast('Draft saved. It will be here when you write again.'); } catch { /* keep closing */ } }
+    else if (hasText) {
+      try {
+        const p = payload();
+        await api.call('setSettings', { composeDraft: p });
+        api.call('saveServerDraft', p, draft.serverDraftId).catch(() => {});
+        toast('Draft saved to Drafts. It will be here when you write again.');
+      } catch { /* keep closing */ }
+    }
     closePopover();
     document.removeEventListener('keydown', onKey, true);
     overlay.remove();
@@ -313,7 +328,8 @@ export function openCompose(opts = {}) {
 
   function payload() {
     return {
-      accountId: draft.accountId, fromAddress: draft.fromAddress, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
+      accountId: draft.accountId, fromAddress: draft.fromAddress, followUpDays: draft.followUpDays || 0, serverDraftId: draft.serverDraftId,
+      to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
       html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${editor.innerHTML}</div>`,
       text: editor.innerText, bodyHtml: editor.innerHTML,
       inReplyTo: draft.inReplyTo, references: draft.references, replyToId: draft.replyToId,
@@ -366,6 +382,7 @@ export function openCompose(opts = {}) {
     if (!hidden) { sendBtn.disabled = true; fill(sendBtn, h('span', { class: 'spinner' }), 'Sending…'); }
     try {
       await api.call('send', payload());
+      if (draft.serverDraftId) api.call('deleteForever', [draft.serverDraftId]).catch(() => {});
       clearDraft();
       document.removeEventListener('keydown', onKey, true);
       overlay.remove();

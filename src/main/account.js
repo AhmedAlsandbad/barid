@@ -337,6 +337,13 @@ class MailAccount extends EventEmitter {
     }
   }
 
+  async deleteMessages(path, uids) {
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try { await c.messageDelete(uids.join(','), { uid: true }); }
+    finally { lock.release(); }
+  }
+
   async append(path, raw, flags = ['\\Seen']) {
     const c = await this.client();
     return c.append(path, raw, flags);
