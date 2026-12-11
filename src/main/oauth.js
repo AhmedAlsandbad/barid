@@ -25,7 +25,7 @@ const ENDPOINTS = {
 // A client ID is not a secret: it is embedded in every copy of the app by design.
 // Until a built-in ID is set, Settings > Sign-in apps lets a person use their own.
 const BUILTIN_CLIENTS = {
-  google: { clientId: '', clientSecret: '' },
+  google: { clientId: '828870984191-0ftehc67ohoca0set9crlhm7b2o8v1oa.apps.googleusercontent.com', clientSecret: '' },
   microsoft: { clientId: '' }
 };
 

@@ -44,7 +44,7 @@ If your build does not include it yet, register a free app ID once and paste it 
 
 ### Sign in with Google (optional)
 
-App passwords are simpler. If you prefer Google's sign-in page: in Google Cloud Console create an **OAuth client ID** of type **Desktop app**, add yourself as a test user on the consent screen, enable the Gmail API, and paste the client ID and secret into **Settings › Sign-in apps**.
+Barid's Google client ID is built in (project in Testing mode, so only test users can sign in until Google verification). Paste the client secret from the Google Cloud console into **Settings › Sign-in apps** once — it is deliberately not in this public repo — and **Sign in with Google** opens your browser like Mailbird. App passwords also still work.
 
 ## Using Barid
 
