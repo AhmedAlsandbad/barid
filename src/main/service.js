@@ -226,6 +226,12 @@ class MailService extends EventEmitter {
     for (const acc of this.accounts.values()) acc.watch().catch(() => {});
   }
 
+  /** Reconnect every account at once (after sleep or a network change). */
+  async reconnect() {
+    await Promise.all([...this.accounts.values()].map(acc => acc.reconnect().catch(() => {})));
+    return true;
+  }
+
   // ---------- settings ----------
 
   settings() { return this.config.get('settings'); }

@@ -3,7 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor } = require('electron');
 
 const DEMO = process.env.BARID_DEMO === '1' || process.argv.includes('--demo');
 if (process.env.BARID_USER_DATA) app.setPath('userData', process.env.BARID_USER_DATA);
@@ -17,7 +17,7 @@ const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
-  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe'
+  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect'
 ]);
 
 function safeUrl(url) {
@@ -236,6 +236,15 @@ if (!app.requestSingleInstanceLock()) {
     menu();
     createWindow();
     service.startWatching().catch(() => {});
+    // after sleep or a screen lock the old connections are usually dead: reconnect at once
+    let lastWake = 0;
+    const wake = () => {
+      if (Date.now() - lastWake < 5000) return;
+      lastWake = Date.now();
+      service.reconnect().then(() => send('mail-changed', { fromServer: true, woke: true })).catch(() => {});
+    };
+    powerMonitor.on('resume', wake);
+    powerMonitor.on('unlock-screen', wake);
     app.on('activate', () => { if (!win) createWindow(); else win.show(); });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

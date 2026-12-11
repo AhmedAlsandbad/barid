@@ -768,7 +768,14 @@ async function boot() {
   const pending = await api.takeMailto();
   if (pending) handleMailto(pending);
 
-  setInterval(() => { if (S.accounts.length && !S.searchMode) loadView({ silent: true }); }, 3 * 60 * 1000);
+  // every minute while you're using Barid (cheap: only changes are downloaded), every 3 minutes otherwise
+  setInterval(() => {
+    if (!S.accounts.length || S.searchMode) return;
+    const busy = document.hasFocus();
+    if (busy || Date.now() - S.lastSync > 3 * 60 * 1000) loadView({ silent: true });
+  }, 60 * 1000);
+  // back online after Wi-Fi drops or changes: reconnect straight away
+  window.addEventListener('online', () => { if (S.accounts.length) api.call('reconnect').then(() => loadView({ silent: true })).catch(() => {}); });
   window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) loadView({ silent: true }); });
 }
 

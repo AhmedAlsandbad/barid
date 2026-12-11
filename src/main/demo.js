@@ -76,6 +76,7 @@ class DemoService extends EventEmitter {
   async removeAccount() { return true; }
   async oauthSignIn() { throw new Error('Demo mode.'); }
   async startWatching() {}
+  async reconnect() { return true; }
   settings() { return this.settingsData; }
   setSettings(p) { this.settingsData = { ...this.settingsData, ...p }; this.emit('settings', this.settingsData); return this.settingsData; }
   suggestContacts(q) { return [{ name: 'Sara Haddad', address: 'sara@client.ae' }, { name: 'Lina Mostafa', address: 'lina@studio.co' }].filter(c => (c.name + c.address).toLowerCase().includes(String(q).toLowerCase())); }
