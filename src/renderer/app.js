@@ -12,6 +12,7 @@ export const S = {
   settings: {},
   view: { kind: 'unified', box: 'inbox' },
   accountFilter: null,
+  listFilter: 'all', // all | unread | starred
   threads: [],
   messages: {},
   errors: [],
@@ -136,6 +137,8 @@ function applyResult(res) {
 
 function visibleThreads() {
   let list = S.threads;
+  if (S.listFilter === 'unread') list = list.filter(t => t.unread);
+  if (S.listFilter === 'starred') list = list.filter(t => t.flagged);
   if (S.accountFilter && S.view.kind === 'unified') list = list.filter(t => t.accountId === S.accountFilter);
   const q = S.query.trim().toLowerCase();
   if (q && !S.searchMode) {
@@ -513,7 +516,7 @@ function threadRow(t, multiAccount) {
       ? h('button', { class: 'icon-btn', title: 'Unsnooze', onclick: () => act('unsnooze', [t]) }, icon('inbox'))
       : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
     h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
-    h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive')),
+    h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive'), h('span', { class: 'tb-label' }, 'Archive')),
     h('button', { class: 'icon-btn', title: 'Delete (#)', onclick: () => act('trash', [t]) }, icon('trash')))
   );
   row.addEventListener('dragstart', e => {
@@ -675,14 +678,14 @@ function renderReader(loading = false) {
   const isSnoozed = S.view.box === 'snoozed';
   const tb = h('div', { class: 'toolbar drag' },
     h('button', { class: 'icon-btn back-btn', title: 'Back to list (Esc)', onclick: closeReader }, icon('back')),
-    h('button', { class: 'icon-btn', title: 'Reply (r)', onclick: () => reply('reply') }, icon('reply')),
-    h('button', { class: 'icon-btn', title: 'Reply all (a)', onclick: () => reply('replyAll') }, icon('replyAll')),
-    h('button', { class: 'icon-btn', title: 'Forward (f)', onclick: () => reply('forward') }, icon('forward')),
+    h('button', { class: 'icon-btn', title: 'Reply (r)', onclick: () => reply('reply') }, icon('reply'), h('span', { class: 'tb-label' }, 'Reply')),
+    h('button', { class: 'icon-btn', title: 'Reply all (a)', onclick: () => reply('replyAll') }, icon('replyAll'), h('span', { class: 'tb-label' }, 'Reply all')),
+    h('button', { class: 'icon-btn', title: 'Forward (f)', onclick: () => reply('forward') }, icon('forward'), h('span', { class: 'tb-label' }, 'Forward')),
     h('span', { class: 'sep' }),
     h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive')),
     h('button', { class: 'icon-btn', title: S.view.box === 'trash' ? 'Delete forever' : 'Delete (#)', onclick: () => act(S.view.box === 'trash' ? 'deleteForever' : 'trash', [t]) }, icon('trash')),
-    h('button', { class: 'icon-btn', title: 'Junk (!)', onclick: () => act('spam', [t]) }, icon('spam')),
-    h('button', { class: 'icon-btn', title: 'Move to folder (v)', onclick: e => moveMenu(e.currentTarget, [t]) }, icon('move')),
+    h('button', { class: 'icon-btn', title: 'Junk (!)', onclick: () => act('spam', [t]) }, icon('spam'), h('span', { class: 'tb-label' }, 'Junk')),
+    h('button', { class: 'icon-btn', title: 'Move to folder (v)', onclick: e => moveMenu(e.currentTarget, [t]) }, icon('move'), h('span', { class: 'tb-label' }, 'Move')),
     h('span', { class: 'sep' }),
     isSnoozed
       ? h('button', { class: 'icon-btn', title: 'Unsnooze', onclick: () => act('unsnooze', [t]) }, icon('inbox'))

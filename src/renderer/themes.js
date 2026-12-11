@@ -27,6 +27,20 @@ function accent(hex, strongLight, darkHex, strongDark) {
 // sb-* colour the sidebar; leave them out and the sidebar follows the page
 export const THEMES = [
   {
+    id: 'outlook', name: 'Outlook', note: 'New Outlook blue, clean and flat',
+    ...merge(accent('#0f6cbd', '#0b5aa0', '#479ef5', '#74b5ff'), {
+      light: { sidebar: '#f5f5f5', bg: '#ffffff', panel: '#ffffff', raised: '#ffffff', border: '#e0e0e0', 'border-strong': '#c8c8c8', text: '#242424', muted: '#616161', hover: 'rgba(15,108,189,.06)', selected: '#e5f1fb' },
+      dark: { sidebar: '#1b1b1b', bg: '#242424', panel: '#242424', raised: '#2d2d2d', border: '#333333', 'border-strong': '#454545', text: '#f3f3f3', muted: '#adadad' }
+    })
+  },
+  {
+    id: 'mailbird', name: 'Mailbird', note: 'Deep teal sidebar, bright accents',
+    ...merge(accent('#00a9ce', '#0086a8', '#35c4e8', '#6fd6f2'), {
+      light: { sidebar: '#123a4a', 'sb-text': '#e6f4f8', 'sb-muted': '#9fc6d4', 'sb-faint': '#6f9aab', 'sb-hover': 'rgba(255,255,255,.08)', 'sb-active': 'rgba(0,169,206,.28)', 'sb-active-text': '#ffffff', 'sb-border': '#1d4c60', border: '#e2e8ec', 'border-strong': '#ccd8de' },
+      dark: { sidebar: '#0b2733', bg: '#10202a', panel: '#10202a', raised: '#17303d', border: '#1e3a47', 'border-strong': '#2b4c5c' }
+    })
+  },
+  {
     id: 'barid', name: 'Barid', note: 'Warm and calm',
     ...merge(accent('#e2662f', '#c9531f', '#f0844f', '#ff9a68'), {
       light: { sidebar: '#f5f3ef', border: '#e8e5df', 'border-strong': '#d9d5cd', selected: '#fbeee6' },
