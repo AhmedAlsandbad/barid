@@ -716,10 +716,16 @@ function messageCard(m, expanded) {
   if (m.error && !m.from) return h('div', { class: 'msg' }, h('div', { class: 'error-box' }, m.error));
   const card = h('div', { class: 'msg' + (expanded ? '' : ' collapsed') });
   const recipients = [...(m.to || []), ...(m.cc || [])].map(displayName).join(', ');
+  const searchSender = e => {
+    e.stopPropagation();
+    if (!m.from?.address) return;
+    S.query = `from:${m.from.address}`;
+    runSearch(S.query);
+  };
   const head = h('div', { class: 'msg-head' },
-    avatar(m.from),
+    h('button', { class: 'sender-link', title: m.from?.address ? `Show all mail from ${m.from.address}` : '', onclick: searchSender }, avatar(m.from)),
     h('div', { class: 'who' },
-      h('div', null, h('span', { class: 'name', dir: 'auto' }, displayName(m.from)), m.from?.name ? h('span', { class: 'addr' }, m.from.address) : null),
+      h('div', null, h('button', { class: 'sender-link name', dir: 'auto', title: m.from?.address ? `Show all mail from ${m.from.address}` : '', onclick: searchSender }, displayName(m.from)), m.from?.name ? h('span', { class: 'addr' }, m.from.address) : null),
       expanded ? h('div', { class: 'to', dir: 'auto' }, recipients ? `To ${recipients}` : '') : h('div', { class: 'snip', dir: 'auto' }, (m.text || '').replace(/\s+/g, ' ').slice(0, 140))),
     expanded && m.unsubscribe ? h('button', { class: 'chip unsub', title: 'Stop getting these emails', onclick: () => unsubscribe(m) }, icon('unsubscribe'), 'Unsubscribe') : null,
     expanded && m.from?.address && !S.accounts.some(a => a.email === m.from.address)
