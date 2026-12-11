@@ -128,9 +128,39 @@ export function initials(name, address) {
   return (first + (/[؀-ۿ]/.test(first) ? '' : second)).toUpperCase();
 }
 
+const photoCache = new Map();
 export function avatar(person, size) {
   const key = (person && (person.address || person.name)) || '?';
-  return h('div', { class: 'avatar', style: { background: colorFor(key), ...(size ? { width: size + 'px', height: size + 'px', fontSize: Math.round(size * 0.38) + 'px' } : {}) } }, initials(person && person.name, person && person.address));
+  const el = h('div', { class: 'avatar', style: { background: colorFor(key), ...(size ? { width: size + 'px', height: size + 'px', fontSize: Math.round(size * 0.38) + 'px' } : {}) } }, initials(person && person.name, person && person.address));
+  const address = String((person && person.address) || '').trim().toLowerCase();
+  if (address.includes('@')) {
+    // Real sender photo from Gravatar when they have one; otherwise the
+    // sending domain's logo for company mail. Initials stay underneath.
+    const show = src => {
+      if (!src) return;
+      const img = h('img', { class: 'avatar-photo', alt: '', src });
+      img.addEventListener('error', () => img.remove());
+      el.appendChild(img);
+    };
+    if (photoCache.has(address)) show(photoCache.get(address));
+    else {
+      crypto.subtle.digest('SHA-256', new TextEncoder().encode(address)).then(buf => {
+        const hash = [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+        const domain = address.split('@')[1];
+        const generic = /^(gmail|googlemail|yahoo|hotmail|outlook|live|icloud|me|aol|protonmail|proton)\./.test(domain);
+        const src = `https://www.gravatar.com/avatar/${hash}?s=96&d=404`;
+        const probe = new Image();
+        probe.onload = () => { photoCache.set(address, src); show(src); };
+        probe.onerror = () => {
+          const fallback = generic ? '' : `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`;
+          photoCache.set(address, fallback);
+          show(fallback);
+        };
+        probe.src = src;
+      }).catch(() => {});
+    }
+  }
+  return el;
 }
 
 export function displayName(p) {

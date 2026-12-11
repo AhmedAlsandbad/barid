@@ -596,3 +596,5 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
   box-shadow: 0 6px 14px rgba(10,25,40,.18); display: flex; align-items: center; justify-content: center; }
 .smart-head { display: flex; justify-content: space-between; padding: 14px 16px 6px;
   font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.avatar { position: relative; overflow: hidden; }
+.avatar-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
