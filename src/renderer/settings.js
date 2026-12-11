@@ -1,6 +1,7 @@
 import { h, fill, icon, logo, toast, isEmail } from './util.js';
-import { S, reloadAccounts, cleanErr, loadView, applySettings } from './app.js';
-import { THEMES, palette } from './themes.js';
+import { S, reloadAccounts, cleanErr, loadView, applySettings, paintTheme, maybeTour } from './app.js';
+import { THEMES, palette, BACKDROPS, FONTS } from './themes.js';
+import { appInfo, appTile, closeApp, closeSide } from './apps.js';
 
 const api = window.barid;
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
@@ -229,6 +230,8 @@ const TABS = [
   ['appearance', 'Appearance', 'palette'],
   ['reading', 'Reading', 'mailOpen'],
   ['writing', 'Writing', 'compose'],
+  ['rules', 'Rules', 'rules'],
+  ['apps', 'Apps', 'apps'],
   ['notifications', 'Notifications', 'bell'],
   ['signin', 'Sign-in apps', 'key'],
   ['about', 'About', 'info']
@@ -240,7 +243,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
   const pane = h('div', { class: 'pane' });
   const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), onclick: () => { current = k; accountId = null; drawNav(); draw(); } }, icon(ic), h('span', { class: 'label' }, label))));
   const draw = () => {
-    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
+    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, rules: rulesPane, apps: appsPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
     fill(pane, ...[].concat(fn()));
   };
 
@@ -358,10 +361,51 @@ export function openSettings(tab = 'accounts', accountId = null) {
     }));
     drawLayouts();
 
+    // accent colour: the theme's own, a few quick picks, or any colour
+    const accents = h('div', { class: 'accent-row' });
+    const QUICK = ['#e2662f', '#0f6cbd', '#0f9d6e', '#7357ff', '#d6336c', '#c28a00', '#0aa5b8', '#3d4450'];
+    const drawAccents = () => {
+      const cur = S.settings.accentColor || '';
+      const picker = h('input', { type: 'color', title: 'Pick any colour', value: cur || palette(S.settings.palette, dark).accent });
+      picker.addEventListener('change', () => save({ accentColor: picker.value }).then(drawAccents));
+      fill(accents,
+        h('button', { class: 'btn small' + (cur ? '' : ' primary'), onclick: () => save({ accentColor: '' }).then(drawAccents) }, 'Theme colour'),
+        ...QUICK.map(c => h('button', { class: 'accent-dot' + (cur.toLowerCase() === c ? ' on' : ''), title: c, style: { background: c }, onclick: () => save({ accentColor: c }).then(drawAccents) })),
+        picker);
+    };
+    drawAccents();
+
+    // background behind the sidebar
+    const backdrops = h('div', { class: 'backdrop-grid' });
+    const drawBackdrops = () => fill(backdrops, ...BACKDROPS.map(b => {
+      const on = (S.settings.backdrop || 'none') === b.id;
+      const art = b.id === 'custom' ? (S.backdropImage ? `url("${S.backdropImage}") center / cover` : 'none') : (b.css || 'none');
+      return h('button', { class: 'backdrop-card' + (on ? ' on' : ''), onclick: async () => {
+        if (b.id === 'custom') {
+          const img = await window.barid.backdrop.pick();
+          if (!img && !S.backdropImage) return;
+          if (img) S.backdropImage = img;
+        }
+        await save({ backdrop: b.id });
+        paintTheme();
+        drawBackdrops();
+      } },
+      h('div', { class: 'swatch', style: { background: art === 'none' ? 'var(--sidebar)' : `${art}, var(--sidebar)` } }),
+      b.id === 'custom' && on ? 'Change picture…' : b.name);
+    }));
+    drawBackdrops();
+
+    const font = h('select', { class: 'input font-pick', onchange: e => save({ font: e.target.value }) },
+      ...FONTS.map(f => h('option', { value: f.id, selected: (s.font || 'system') === f.id, style: { fontFamily: f.css } }, f.name)));
+
     return [
       h('h3', null, 'Appearance'),
       field('Mode', seg([['system', 'Match Mac'], ['light', 'Light'], ['dark', 'Dark']], s.theme, v => save({ theme: v }).then(() => setTimeout(drawThemes, 60)))),
       field('Theme', grid, 'Every theme has a light and a dark version.'),
+      field('Accent colour', accents, 'Buttons, links and the selected email use this colour.'),
+      field('Sidebar background', backdrops),
+      window.barid.platform === 'darwin' ? toggle('Frosted glass sidebar', s.glass !== false, v => save({ glass: v }), 'Lets your desktop show softly through the sidebar.') : null,
+      field('Font', font),
       field('Layout', layouts),
       field('Text size', seg([['small', 'Small'], ['medium', 'Default'], ['large', 'Large'], ['xlarge', 'Larger']], s.textSize || 'medium', v => save({ textSize: v }))),
       field('List density', seg([['compact', 'Compact'], ['comfortable', 'Comfortable'], ['spacious', 'Spacious']], s.density, v => save({ density: v }))),
@@ -369,6 +413,113 @@ export function openSettings(tab = 'accounts', accountId = null) {
       toggle('Show sender pictures in the list', s.showAvatars !== false, v => save({ showAvatars: v })),
       toggle('Group messages into conversations', s.conversationView, v => save({ conversationView: v }).then(() => loadView({ silent: true })))
     ];
+  }
+
+  function appsPane() {
+    const list = h('div', { class: 'rule-list' });
+    const drawApps = async () => {
+      const catalog = await window.barid.apps.catalog();
+      const on = new Set(S.settings.apps || []);
+      fill(list, ...catalog.filter(a => a.kind === 'chat').map(a => h('div', { class: 'rule-card' },
+        appTile(a, 30),
+        h('div', { class: 'grow' }, h('div', null, h('b', null, a.name)), h('div', { class: 'help' }, a.host)),
+        h('button', { class: 'btn small', title: `Sign out of ${a.name} in Barid and forget its data`, onclick: async () => {
+          const ok = await window.barid.confirm(`Sign out of ${a.name} in Barid?`, `Barid forgets the ${a.name} sign-in and everything the page saved. Your ${a.name} account itself is not touched.`, 'Sign out');
+          if (!ok) return;
+          closeApp();
+          await window.barid.apps.forget(a.id);
+          toast(`Signed out of ${a.name} in Barid`);
+        } }, 'Sign out'),
+        h('label', { class: 'switch', title: on.has(a.id) ? 'Hide from the sidebar' : 'Show in the sidebar' },
+          h('input', { type: 'checkbox', checked: on.has(a.id), onchange: e => {
+            const next = e.target.checked ? [...on, a.id] : [...on].filter(x => x !== a.id);
+            if (!e.target.checked) closeApp();
+            save({ apps: catalog.filter(c => next.includes(c.id)).map(c => c.id) }).then(drawApps);
+          } })))));
+    };
+    drawApps();
+    const cal = h('select', { class: 'input', style: { maxWidth: '280px' }, onchange: e => { closeSide(); save({ calendarApp: e.target.value }); } },
+      h('option', { value: '' }, 'No calendar button'),
+      ...['gcal', 'outlookcal', 'outlookcal-personal'].map(id => appInfo(id)).filter(Boolean).map(a => h('option', { value: a.id, selected: S.settings.calendarApp === a.id }, a.name)));
+    return [
+      h('h3', null, 'Apps'),
+      h('p', { class: 'help', style: { marginTop: 0 } }, 'Keep your chats next to your mail. Each app runs on its own: it signs in separately, and it cannot see your email.'),
+      list,
+      field('Calendar beside your mail', cal, 'The calendar button above your email list opens it on the right, so you can check your day while you read. Work accounts on Outlook use “Outlook Calendar”; Hotmail and Outlook.com use “Outlook.com Calendar”.')
+    ];
+  }
+
+  function rulesPane() {
+    const FIELD = { from: 'From', to: 'To', subject: 'Subject' };
+    const ACTION = { archive: 'Archive it', move: 'Move it to a folder', read: 'Mark it as read', star: 'Star it', trash: 'Move it to Trash' };
+    const acctName = id => (S.accounts.find(a => a.id === id) || {}).email || 'any account';
+    const list = h('div', { class: 'rule-list' });
+    const saveRules = rules => save({ rules });
+    const drawList = () => {
+      const rules = S.settings.rules || [];
+      fill(list, ...(rules.length ? rules.map(r => h('div', { class: 'rule-card' + (r.enabled === false ? ' off' : '') },
+        h('label', { class: 'switch', title: r.enabled === false ? 'Turn on' : 'Turn off' },
+          h('input', { type: 'checkbox', checked: r.enabled !== false, onchange: e => saveRules(S.settings.rules.map(x => x.id === r.id ? { ...x, enabled: e.target.checked } : x)).then(drawList) })),
+        h('div', { class: 'grow' },
+          h('div', null, 'When ', h('b', null, FIELD[r.field] || 'From'), ' has ', h('b', null, `“${r.contains}”`)),
+          h('div', { class: 'help' }, (r.action === 'move' ? `Move it to ${r.folder}` : ACTION[r.action]) + ' · ' + acctName(r.accountId))),
+        h('button', { class: 'btn small', title: 'Do this to the matching email already in your inbox', onclick: async e => {
+          const ok = await window.barid.confirm('Run this rule on your inbox now?', 'It will also act on email that is already in your inbox, not only on new email.', 'Run now');
+          if (!ok) return;
+          spinBtn(e.currentTarget, true, 'Running');
+          try { const n = await api.call('runRuleNow', r); toast(n ? `Done: ${n} email${n === 1 ? '' : 's'}` : 'No email in your inbox matches this rule'); loadView({ silent: true }); }
+          catch (err) { toast(cleanErr(err)); }
+          spinBtn(e.currentTarget, false, 'Run now');
+        } }, 'Run now'),
+        h('button', { class: 'icon-btn', title: 'Delete rule', onclick: () => saveRules(S.settings.rules.filter(x => x.id !== r.id)).then(drawList) }, icon('trash'))))
+        : [h('div', { class: 'help', style: { color: 'var(--muted)' } }, 'No rules yet.')]));
+    };
+    drawList();
+
+    // the form for a new rule
+    const fieldSel = h('select', { class: 'input' }, ...Object.entries(FIELD).map(([k, v]) => h('option', { value: k }, v)));
+    const text = input({ placeholder: 'e.g. salla.sa or Invoice' });
+    const action = h('select', { class: 'input' }, ...Object.entries(ACTION).map(([k, v]) => h('option', { value: k }, v)));
+    const account = h('select', { class: 'input' }, h('option', { value: '' }, 'Any account'), ...S.accounts.map(a => h('option', { value: a.id }, a.email)));
+    const folder = h('select', { class: 'input hidden' });
+    const note = h('div', { class: 'help' });
+    const syncForm = async () => {
+      const move = action.value === 'move';
+      if (move && !account.value && S.accounts[0]) account.value = S.accounts[0].id;
+      folder.classList.toggle('hidden', !move);
+      note.textContent = move ? 'Folders belong to one account, so pick the account first.' : '';
+      if (move && account.value) {
+        const folders = await api.call('folders', account.value).catch(() => []);
+        fill(folder, ...folders.filter(f => !['\\Inbox', '\\Drafts', '\\Sent'].includes(f.specialUse)).map(f => h('option', { value: f.path }, f.path)));
+      }
+    };
+    action.addEventListener('change', syncForm);
+    account.addEventListener('change', syncForm);
+    const add = h('button', { class: 'btn primary', onclick: async () => {
+      if (!text.value.trim()) { text.focus(); return toast('Type what the email should contain'); }
+      if (action.value === 'move' && !folder.value) return toast('Pick a folder');
+      const rule = { id: Date.now().toString(36), field: fieldSel.value, contains: text.value.trim(), action: action.value, folder: action.value === 'move' ? folder.value : '', accountId: account.value, enabled: true };
+      await saveRules([...(S.settings.rules || []), rule]);
+      text.value = '';
+      drawList();
+      toast('Rule added. It works on new email from now on.');
+    } }, icon('plus'), 'Add rule');
+
+    return [
+      h('h3', null, 'Rules'),
+      h('p', { class: 'help', style: { marginTop: 0 } }, 'Sort new email by itself as it arrives, for example move every Salla order to a Store folder.'),
+      list,
+      h('div', { class: 'rule-form' },
+        h('div', { class: 'rule-line' }, h('span', null, 'When'), fieldSel, h('span', null, 'has'), text),
+        h('div', { class: 'rule-line' }, h('span', null, 'then'), action, account, folder),
+        note,
+        h('div', null, add))
+    ];
+  }
+
+  function swipeSel(key, value) {
+    const opts = [['archive', 'Archive'], ['trash', 'Delete'], ['read', 'Read / unread'], ['star', 'Star'], ['none', 'Nothing']];
+    return h('select', { class: 'input', onchange: e => save({ [key]: e.target.value }) }, ...opts.map(([k, l]) => h('option', { value: k, selected: k === value }, l)));
   }
 
   function readingPane() {
@@ -381,6 +532,9 @@ export function openSettings(tab = 'accounts', accountId = null) {
     return [
       h('h3', null, 'Reading'),
       toggle('Mark as read when opened', s.markReadOnOpen, v => save({ markReadOnOpen: v })),
+      field('Swipe with two fingers on an email', h('div', { class: 'rule-line' },
+        h('span', null, 'Left'), swipeSel('swipeLeft', s.swipeLeft ?? 'archive'),
+        h('span', null, 'Right'), swipeSel('swipeRight', s.swipeRight ?? 'read')), 'On a trackpad or Magic Mouse, like Mail on the Mac.'),
       toggle('Dark background for emails in dark mode', s.darkMessages !== false, v => save({ darkMessages: v }), 'Turn off to always see emails on white, the way the sender designed them.'),
       toggle('Show pictures from the internet in every email', s.loadRemoteImages, v => save({ loadRemoteImages: v }), 'Off is safer: senders can tell when you open their email if pictures load.'),
       field('Senders whose pictures always show', list)
@@ -418,6 +572,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
       h('h3', null, 'Notifications'),
       toggle('Notify me about new mail in the inbox', s.notifications, v => save({ notifications: v })),
       toggle('Only notify me about mail from VIPs', s.notifyOnlyVip, v => save({ notifyOnlyVip: v }), `${(s.vip || []).length} VIP${(s.vip || []).length === 1 ? '' : 's'}. Open a message and press the crown to add someone.`),
+      window.barid.platform === 'darwin' ? toggle('Show Barid in the menu bar', s.menuBar !== false, v => save({ menuBar: v }), 'A small envelope at the top of the screen with your unread count, the newest unread email and New Message.') : null,
       h('div', { class: 'note' }, 'Barid also puts the unread count on its Dock icon, and lets you know when snoozed mail comes back.'),
       h('h3', { style: { marginTop: '22px' } }, 'Mail links'),
       field('When you click an email link on a website', defBtn)
@@ -447,13 +602,24 @@ export function openSettings(tab = 'accounts', accountId = null) {
   }
 
   function aboutPane() {
+    const s = S.settings;
     const ver = h('span', null, '');
     api.info().then(i => { ver.textContent = `Version ${i.version}${i.demo ? ' · demo mode' : ''}`; });
     return [
       h('div', { style: { textAlign: 'center', paddingTop: '30px' } },
         logo(), h('h3', { style: { fontSize: '20px', margin: '10px 0 4px' } }, 'Barid'), h('div', { style: { color: 'var(--muted)' } }, ver),
         h('p', { style: { color: 'var(--muted)', maxWidth: '380px', margin: '16px auto' } }, 'Barid talks straight to your mail servers. Your mail and passwords stay on this Mac.'),
-        h('button', { class: 'btn', onclick: () => { ui.close(); showShortcuts(); } }, 'Keyboard shortcuts'))
+        h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center' } },
+          h('button', { class: 'btn', onclick: async e => {
+            const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…';
+            const st = await api.update.check();
+            b.disabled = false;
+            b.textContent = { current: 'Up to date', ready: 'Update ready: restart Barid', unsupported: 'Updates work in the installed app', error: 'Couldn\'t check, try again' }[st.state] || 'Check for updates';
+          } }, 'Check for updates'),
+          h('button', { class: 'btn', onclick: () => { ui.close(); showShortcuts(); } }, 'Keyboard shortcuts'),
+          h('button', { class: 'btn', onclick: () => { ui.close(); maybeTour(true); } }, 'Show the tour'))),
+      h('div', { style: { maxWidth: '420px', margin: '18px auto 0' } },
+        toggle('Update Barid automatically', s.autoUpdate !== false, v => save({ autoUpdate: v }), 'New versions download quietly in the background. Restart Barid when you see "Restart to update".'))
     ];
   }
 

@@ -76,6 +76,21 @@ class DemoService extends EventEmitter {
   async removeAccount() { return true; }
   async oauthSignIn() { throw new Error('Demo mode.'); }
   async startWatching() {}
+  async reconnect() { return true; }
+  async runRuleNow(rule) {
+    const rules = require('./rules');
+    const r = rules.clean({ ...rule, enabled: true });
+    let n = 0;
+    for (const acc of this.accountsList) {
+      const inbox = this.msgs.filter(m => m.accountId === acc.id && m.path === 'INBOX');
+      const p = rules.plan([r], inbox, acc.id);
+      if (p.read.length) await this.setFlags(p.read, { seen: true });
+      if (p.star.length) await this.setFlags(p.star, { flagged: true });
+      for (const ids of p.moves.values()) await this._remove(ids);
+      n += p.read.length + p.star.length + [...p.moves.values()].reduce((a, ids) => a + ids.length, 0);
+    }
+    return n;
+  }
   settings() { return this.settingsData; }
   setSettings(p) { this.settingsData = { ...this.settingsData, ...p }; this.emit('settings', this.settingsData); return this.settingsData; }
   suggestContacts(q) { return [{ name: 'Sara Haddad', address: 'sara@client.ae' }, { name: 'Lina Mostafa', address: 'lina@studio.co' }].filter(c => (c.name + c.address).toLowerCase().includes(String(q).toLowerCase())); }

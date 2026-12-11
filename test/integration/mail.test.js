@@ -174,10 +174,34 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.ok(Object.values(inbox.messages).some(m => m.subject === 'Meeting moved'));
   });
 
+  await t.test('reconnecting after sleep picks up new mail again', async () => {
+    await svc.reconnect();
+    await new Promise(r => setTimeout(r, 1500));
+    const seen = new Promise(resolve => svc.on('inbox-changed', function h(i) { if (i.added) { svc.off('inbox-changed', h); resolve(i); } }));
+    await seeder.append('INBOX', await build({ from: 'omar@team.test', to: srv.user, subject: 'After the nap', text: 'Hello again.' }));
+    await Promise.race([seen, new Promise((_, rej) => setTimeout(() => rej(new Error('no IDLE notice after reconnect')), 15000))]);
+    const inbox = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    assert.deepStrictEqual(inbox.errors, []);
+    assert.ok(Object.values(inbox.messages).some(m => m.subject === 'After the nap'));
+  });
+
+  await t.test('a rule sorts new mail as it arrives, and leaves older mail alone', async () => {
+    const older = Object.values((await svc.loadView({ kind: 'unified', box: 'inbox' })).messages).map(m => m.subject).sort();
+    const archived = (await seeder.status('Archive', { messages: true })).messages;
+    svc.setSettings({ rules: [{ id: 'r1', field: 'from', contains: 'orders@shop.test', action: 'archive', accountId: '', enabled: true }] });
+    await seeder.append('INBOX', await build({ from: 'orders@shop.test', to: srv.user, subject: 'Order 77 placed', text: 'Thanks for your order.' }));
+    const inbox = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    assert.deepStrictEqual(inbox.errors, []);
+    assert.deepStrictEqual(Object.values(inbox.messages).map(m => m.subject).sort(), older, 'the order left the inbox and nothing else moved');
+    assert.strictEqual((await seeder.status('Archive', { messages: true })).messages, archived + 1, 'the order is in Archive');
+    svc.setSettings({ rules: [] });
+  });
+
   await t.test('removing the account forgets it locally only', async () => {
+    const before = await seeder.status('INBOX', { messages: true });
     await svc.removeAccount(account.id);
     assert.strictEqual(svc.listAccounts().length, 0);
     const st = await seeder.status('INBOX', { messages: true });
-    assert.strictEqual(st.messages, 2, 'mail stays on the server');
+    assert.strictEqual(st.messages, before.messages, 'mail stays on the server');
   });
 });

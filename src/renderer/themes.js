@@ -113,10 +113,71 @@ export function palette(id, dark) {
   return p;
 }
 
-export function applyTheme(id, dark) {
-  const p = palette(id, dark);
+// Backgrounds drawn behind the sidebar. Plain CSS, so nothing to download.
+export const BACKDROPS = [
+  { id: 'none', name: 'None' },
+  { id: 'dunes', name: 'Dunes', css: 'linear-gradient(160deg, rgba(240,160,90,.30), rgba(214,100,60,.10) 45%, transparent 75%), radial-gradient(120% 60% at 0% 100%, rgba(226,140,70,.28), transparent 70%)' },
+  { id: 'aurora', name: 'Aurora', css: 'radial-gradient(90% 50% at 10% 0%, rgba(60,200,170,.32), transparent 70%), radial-gradient(80% 50% at 100% 40%, rgba(120,110,255,.26), transparent 70%), radial-gradient(90% 60% at 20% 100%, rgba(80,160,255,.22), transparent 70%)' },
+  { id: 'sunset', name: 'Sunset', css: 'linear-gradient(180deg, rgba(255,120,120,.26), rgba(255,170,90,.18) 45%, rgba(150,110,220,.16) 100%)' },
+  { id: 'ocean', name: 'Deep sea', css: 'linear-gradient(200deg, rgba(40,130,220,.30), rgba(20,90,170,.16) 50%, rgba(10,40,90,.20) 100%)' },
+  { id: 'meadow', name: 'Meadow', css: 'radial-gradient(100% 60% at 0% 0%, rgba(120,200,110,.30), transparent 70%), radial-gradient(100% 70% at 100% 100%, rgba(40,150,120,.24), transparent 70%)' },
+  { id: 'dots', name: 'Dots', css: 'radial-gradient(circle at 1px 1px, rgba(127,127,127,.22) 1px, transparent 1.6px) 0 0 / 14px 14px' },
+  { id: 'custom', name: 'Your picture' }
+];
+
+// Fonts that come with every Mac, plus the system default
+export const FONTS = [
+  { id: 'system', name: 'San Francisco', css: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif' },
+  { id: 'rounded', name: 'Rounded', css: 'ui-rounded, "SF Pro Rounded", -apple-system, "SF Arabic", system-ui, sans-serif' },
+  { id: 'helvetica', name: 'Helvetica Neue', css: '"Helvetica Neue", Helvetica, Arial, "Geeza Pro", sans-serif' },
+  { id: 'avenir', name: 'Avenir Next', css: '"Avenir Next", Avenir, -apple-system, "Geeza Pro", sans-serif' },
+  { id: 'serif', name: 'New York', css: 'ui-serif, "New York", Georgia, "Times New Roman", "Geeza Pro", serif' },
+  { id: 'mono', name: 'Monospace', css: 'ui-monospace, "SF Mono", Menlo, monospace' }
+];
+
+const HEX = /^#[0-9a-f]{6}$/i;
+
+/** Lighten (amount > 0) or darken (amount < 0) a #rrggbb colour. */
+export function shade(hex, amount) {
+  const n = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const out = n.map(v => Math.round(amount >= 0 ? v + (255 - v) * amount : v * (1 + amount)));
+  return '#' + out.map(v => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('');
+}
+
+/** The accent variables for a colour the person picked themselves. */
+export function customAccent(hex, dark) {
+  if (!HEX.test(hex || '')) return null;
+  const a = accent(hex, shade(hex, -0.15), shade(hex, 0.18), shade(hex, 0.32));
+  const out = a[dark ? 'dark' : 'light'];
+  // text on the accent: white unless the colour is light (yellow, mint...)
+  out['on-accent'] = luminance(out.accent) > 0.55 ? '#141416' : '#ffffff';
+  return out;
+}
+
+function luminance(hex) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/**
+ * Put a theme on the page. look: { accent: '#rrggbb' | '', backdrop: id, backdropImage: data URL, font: id }
+ */
+export function applyTheme(id, dark, look = {}) {
+  const p = { ...palette(id, dark), ...(customAccent(look.accent, dark) || {}) };
+  if (look.accent && HEX.test(look.accent)) {
+    p['sb-active'] = p['accent-soft'];
+    if (!themeById(id)[dark ? 'dark' : 'light']['sb-active-text']) p['sb-active-text'] = p['accent-strong'];
+  }
   const root = document.documentElement;
   for (const [k, v] of Object.entries(p)) root.style.setProperty(`--${k}`, v);
+  const font = FONTS.find(f => f.id === look.font) || FONTS[0];
+  root.style.setProperty('--font', font.css);
+  const bd = BACKDROPS.find(b => b.id === look.backdrop);
+  let art = 'none';
+  if (bd && bd.css) art = bd.css;
+  else if (bd && bd.id === 'custom' && /^data:image\/(png|jpeg|webp);base64,/.test(look.backdropImage || '')) art = `linear-gradient(var(--sb-veil), var(--sb-veil)), url("${look.backdropImage}") center / cover no-repeat`;
+  root.style.setProperty('--backdrop', art);
+  document.body && document.body.classList.toggle('has-backdrop', art !== 'none');
   root.style.colorScheme = dark ? 'dark' : 'light';
   root.dataset.theme = themeById(id).id;
 }

@@ -1,6 +1,8 @@
 import { h, fill, icon, logo, avatar, displayName, fmtDate, fmtSize, toast, popover, closePopover, extColor } from './util.js';
 import { openCompose, handleMailto } from './compose.js';
 import { applyTheme, palette } from './themes.js';
+import { startTour, endTour } from './tour.js';
+import { initApps, openApp, closeApp, toggleSide, appInfo, appBadge, appTile, openAppId, sideAppId, refreshAppPanes } from './apps.js';
 import { openSettings, openAddAccount, showWelcome, hideWelcome, showShortcuts } from './settings.js';
 
 const api = window.barid;
@@ -51,6 +53,19 @@ export async function reloadAccounts() {
   hideWelcome();
   renderSidebar();
   for (const a of S.accounts) loadFolders(a.id);
+  maybeTour();
+}
+
+/** The first time there's mail to show, walk through the main features once. */
+let tourTimer = null;
+export function maybeTour(force = false) {
+  if (!force && (S.settings.tourDone || !S.accounts.length)) return;
+  clearTimeout(tourTimer);
+  tourTimer = setTimeout(() => {
+    if (document.querySelector('.overlay, .welcome') && !force) return;
+    closeApp();
+    startTour(() => api.call('setSettings', { tourDone: true }).catch(() => {}));
+  }, force ? 250 : 1500);
 }
 
 async function loadFolders(accountId) {
@@ -142,6 +157,7 @@ async function runSearch(q) {
 }
 
 export function setView(view) {
+  closeApp();
   S.view = view;
   S.selected = null; S.multi.clear(); S.thread = null; S.threadFor = null;
   S.searchMode = false; S.query = '';
@@ -151,6 +167,19 @@ export function setView(view) {
 }
 
 // ---------------------------------------------------------------- sidebar
+
+function renderAppsNav() {
+  const apps = (S.settings.apps || []).map(appInfo).filter(Boolean);
+  return [
+    h('h6', null, 'Apps'),
+    apps.map(a => {
+      const b = appBadge(a.id);
+      return h('button', { class: 'nav-item app-item' + (openAppId() === a.id ? ' active' : ''), title: a.name, onclick: () => { openApp(a.id); renderSidebar(); } },
+        appTile(a, 18), h('span', { class: 'label' }, a.name), b.count ? h('span', { class: 'count' }, b.count) : b.error ? h('span', { class: 'app-warn', title: b.error }, '!') : null);
+    }),
+    h('button', { class: 'nav-item', onclick: () => openSettings('apps') }, icon('apps'), h('span', { class: 'label' }, apps.length ? 'Add or remove apps' : 'Add apps like WhatsApp'))
+  ];
+}
 
 function renderSidebar() {
   const sb = $('sidebar');
@@ -168,11 +197,28 @@ function renderSidebar() {
       }),
       h('h6', null, 'Accounts'),
       S.accounts.map(renderAccountNav),
-      h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account'))
+      h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account')),
+      renderAppsNav()
     ),
     h('div', { class: 'sidebar-foot', id: 'sidebarFoot' })
   );
   renderSidebarFoot();
+}
+
+/** What to do about an account error, as a button: the right fix for the kind of problem. */
+export function fixFor(error, accountId) {
+  const e = String(error || '');
+  if (/password|rejected|sign in|signed out|token|expired|app password/i.test(e)) return { label: 'Sign in again', run: () => openSettings('accounts', accountId) };
+  if (/connection|internet|did not answer|find that mail server|offline|refused|network/i.test(e)) {
+    return { label: 'Try again', run: async () => { toast('Trying again…'); await api.call('reconnect').catch(() => {}); refresh(); } };
+  }
+  if (/certificate/i.test(e)) return { label: 'Check server settings', run: () => openSettings('accounts', accountId) };
+  return { label: 'Fix', run: () => openSettings('accounts', accountId) };
+}
+
+function fixButton(error, accountId) {
+  const f = fixFor(error, accountId);
+  return h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); f.run(); } }, f.label);
 }
 
 function renderAccountNav(a) {
@@ -194,7 +240,7 @@ function renderAccountNav(a) {
       style: f.depth ? { paddingLeft: 32 + f.depth * 12 + 'px' } : null,
       onclick: () => setView({ kind: 'folder', accountId: a.id, path: f.path, name: f.name })
     }, icon(SPECIAL_ICON[f.specialUse] || 'folder'), h('span', { class: 'label' }, folderLabel(f)), f.unseen && f.specialUse !== '\\Sent' && f.specialUse !== '\\Trash' ? h('span', { class: 'count' }, f.unseen) : null)) : null,
-    open && st.state === 'error' ? h('div', { class: 'acct-err', style: { padding: '2px 12px 6px 32px' } }, st.error, ' ', h('button', { class: 'link-btn', onclick: () => openSettings('accounts', a.id) }, 'Fix')) : null
+    open && st.state === 'error' ? h('div', { class: 'acct-err', style: { padding: '2px 12px 6px 32px' } }, st.error, ' ', fixButton(st.error, a.id)) : null
   ];
 }
 
@@ -212,6 +258,18 @@ function renderSidebarFoot() {
     h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh')),
     h('span', { class: 'sync-note' }, S.loading ? 'Checking mail…' : (S.lastSync ? `Updated ${fmtDate(S.lastSync)}` : ''))
   );
+  const u = S.update || {};
+  if (u.state === 'ready') {
+    foot.append(h('button', { class: 'update-pill', title: 'A new version of Barid is ready', onclick: () => window.barid.update.install() }, icon('sparkle'), 'Restart to update'));
+  } else if (u.state === 'downloading') {
+    foot.append(h('span', { class: 'update-pill quiet', title: 'Downloading the new version' }, `Updating ${Math.round((u.progress || 0) * 100)}%`));
+  }
+}
+
+async function checkForUpdates() {
+  const st = await window.barid.update.check();
+  const msg = { current: 'Barid is up to date.', unsupported: 'Updates work in the installed Mac app.', ready: 'A new version is ready. Restart Barid to use it.', downloading: 'Downloading the new version…', error: `Couldn't check for updates: ${st.error || 'unknown error'}` }[st.state];
+  if (msg) toast(msg);
 }
 
 // ---------------------------------------------------------------- list
@@ -228,6 +286,7 @@ function renderListHead() {
   const sub = S.view.kind === 'folder' ? (acct(S.view.accountId) || {}).label : (S.accounts.length > 1 ? 'All accounts' : '');
   fill(head, 
     h('h1', null, viewTitle(), sub ? h('span', { class: 'sub' }, sub) : null),
+    S.settings.calendarApp && appInfo(S.settings.calendarApp) ? h('button', { class: 'icon-btn' + (sideAppId() ? ' active' : ''), title: (sideAppId() ? 'Hide ' : 'Show ') + appInfo(S.settings.calendarApp).name + ' beside your mail', onclick: () => { toggleSide(S.settings.calendarApp); renderListHead(); } }, icon('calendar')) : null,
     h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh'))
   );
   const bar = $('loadingBar');
@@ -255,10 +314,11 @@ export function renderList() {
       S.accounts.map(a => h('button', { class: 'chip' + (S.accountFilter === a.id ? ' on' : ''), onclick: () => { S.accountFilter = S.accountFilter === a.id ? null : a.id; renderList(); } },
         h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email))) : null,
     S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`)) : null,
+    !navigator.onLine ? h('div', { class: 'banner' }, icon('info'), h('span', null, 'You are offline. Your mail is still here, and Barid catches up when you are back online.'), fixButton('offline', null)) :
     S.errors.length ? h('div', { class: 'banner' }, icon('spam'),
-      h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked.`),
-      h('button', { class: 'link-btn', onclick: () => openSettings('accounts', S.errors[0].accountId) }, 'Fix')) : null,
-    h('div', { class: 'list', id: 'list', tabIndex: 0 })
+      h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked: ${S.errors.map(e => (acct(e.accountId) || {}).label || 'an account').join(', ')}.`),
+      fixButton(S.errors[0].error, S.errors[0].accountId)) : null,
+    h('div', { class: 'list', id: 'list', tabIndex: 0, onwheel: onListWheel })
   );
   renderListHead();
   renderRows();
@@ -358,6 +418,69 @@ function threadRow(t, multiAccount) {
     h('button', { class: 'icon-btn', title: 'Delete (#)', onclick: () => act('trash', [t]) }, icon('trash')))
   );
   return row;
+}
+
+// ---------------------------------------------------------------- trackpad swipes
+// Two fingers left or right on a row, like Mail on the Mac. What each way does is a setting.
+const SWIPE_ACTS = {
+  archive: { label: 'Archive', icon: 'archive', cls: 'ok' },
+  trash: { label: 'Delete', icon: 'trash', cls: 'danger' },
+  read: { label: 'Read / unread', icon: 'mailOpen', cls: 'accent' },
+  star: { label: 'Star', icon: 'star', cls: 'star' }
+};
+const swipe = { row: null, x: 0, bg: null, timer: null, done: false };
+
+function swipeAction(dir) {
+  const k = dir < 0 ? (S.settings.swipeLeft ?? 'archive') : (S.settings.swipeRight ?? 'read');
+  return SWIPE_ACTS[k] ? k : null;
+}
+
+function endSwipe(commit) {
+  const { row, x, bg } = swipe;
+  clearTimeout(swipe.timer);
+  swipe.row = null; swipe.x = 0; swipe.bg = null; swipe.done = false;
+  if (!row) return;
+  const kind = commit ? swipeAction(x) : null;
+  const t = kind && S.threads.find(th => th.id === row.dataset.id);
+  if (t && (kind === 'archive' || kind === 'trash')) {
+    row.style.transition = 'transform .16s ease-out';
+    row.classList.add('swiped');
+    row.style.transform = `translateX(${x < 0 ? -110 : 110}%)`;
+    setTimeout(() => { bg && bg.remove(); act(kind, [t]); }, 150);
+    return;
+  }
+  row.style.transition = 'transform .22s cubic-bezier(.2,.8,.2,1)';
+  row.style.transform = '';
+  setTimeout(() => { row.classList.remove('swiping'); row.style.transition = ''; bg && bg.remove(); }, 230);
+  if (t) act(kind === 'read' ? (t.unread ? 'read' : 'unread') : kind, [t]);
+}
+
+function onListWheel(e) {
+  if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2 && !swipe.row) return;
+  const row = swipe.row || e.target.closest('.row[data-id]');
+  if (!row || row.classList.contains('sched')) return;
+  if (!swipe.row) {
+    if (Math.abs(e.deltaX) < 2) return;
+    swipe.row = row;
+    row.classList.add('swiping');
+    swipe.bg = h('div', { class: 'swipe-bg' });
+    swipe.bg.style.top = row.offsetTop + 'px';
+    swipe.bg.style.height = row.offsetHeight + 'px';
+    row.parentNode.insertBefore(swipe.bg, row);
+  }
+  e.preventDefault();
+  swipe.x = Math.max(-220, Math.min(220, swipe.x - e.deltaX));
+  const kind = swipeAction(swipe.x);
+  const far = Math.abs(swipe.x) > 90;
+  const a = kind && SWIPE_ACTS[kind];
+  if (a) {
+    swipe.bg.className = 'swipe-bg ' + a.cls + (swipe.x < 0 ? ' left' : ' right') + (far ? ' armed' : '');
+    fill(swipe.bg, h('span', null, icon(a.icon), a.label));
+  } else fill(swipe.bg);
+  row.style.transform = `translateX(${a ? swipe.x : swipe.x / 4}px)`;
+  clearTimeout(swipe.timer);
+  // the gesture is over once the wheel events stop
+  swipe.timer = setTimeout(() => endSwipe(!!a && Math.abs(swipe.x) > 90), 140);
 }
 
 function onRowClick(e, t) {
@@ -465,7 +588,9 @@ function renderReader(loading = false) {
     h('span', { class: 'spacer' })
   );
   const a = acct(t.accountId) || {};
-  const body = h('div', { class: 'read-scroll', id: 'readScroll' },
+  const fresh = lastShownThread !== S.selected;
+  lastShownThread = S.selected;
+  const body = h('div', { class: 'read-scroll' + (fresh ? ' enter' : ''), id: 'readScroll' },
     h('h2', { class: 'read-subject', dir: 'auto' }, t.subject || '(no subject)'),
     h('div', { class: 'read-meta' }, h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email || '',
       t.count > 1 ? ` · ${t.count} messages` : '', latest.snoozedUntil ? ` · snoozed until ${fmtDate(latest.snoozedUntil, true)}` : ''));
@@ -584,7 +709,19 @@ function reply(mode) {
 
 function idsOf(threads) { return threads.flatMap(t => t.messageIds); }
 
+let lastShownThread = null;
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
 function removeThreads(threads) {
+  // let the rows slide away before the list closes up (skipped when the Mac asks for less motion)
+  const rows = threads.map(t => document.querySelector(`.row[data-id="${CSS.escape(t.id)}"]`)).filter(Boolean);
+  if (rows.length && rows.length <= 30 && !reduceMotion.matches) {
+    rows.forEach(r => { r.style.height = r.offsetHeight + 'px'; r.classList.add('leaving'); });
+    setTimeout(() => dropThreads(threads), 190);
+  } else dropThreads(threads);
+}
+
+function dropThreads(threads) {
   const gone = new Set(threads.map(t => t.id));
   const list = visibleThreads();
   const idx = list.findIndex(t => t.id === S.selected);
@@ -689,8 +826,10 @@ function typing(e) {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closePopover(); if (document.querySelector('.overlay')) return; if (S.multi.size) { S.multi.clear(); renderRows(); renderReader(); } else if (S.settings.readingPane === 'off' && S.selected) closeReader(); return; }
-  if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay, .welcome:not(.hidden)')) return;
+  if (e.key === 'Escape') { closePopover(); if (document.querySelector('.overlay')) return; if (document.querySelector('.tour')) { endTour(); api.call('setSettings', { tourDone: true }).catch(() => {}); return; } if (closeApp()) { renderSidebar(); return; } if (S.multi.size) { S.multi.clear(); renderRows(); renderReader(); } else if (S.settings.readingPane === 'off' && S.selected) closeReader(); return; }
+  if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay, .welcome:not(.hidden), .tour')) return;
+  // with an app open the email list is hidden, so mail keys would act on mail you can't see
+  if (openAppId()) return;
   const sel = selectedThreads();
   const k = e.key;
   const map = {
@@ -714,10 +853,11 @@ const isDark = () => S.settings.theme === 'dark' || (S.settings.theme !== 'light
 export function applySettings(s) {
   const prev = S.settings;
   const paneChanged = prev.readingPane && prev.readingPane !== s.readingPane;
-  const lookChanged = ['theme', 'palette', 'darkMessages'].some(k => prev[k] !== undefined && prev[k] !== s[k]);
+  const lookChanged = ['theme', 'palette', 'darkMessages', 'accentColor'].some(k => prev[k] !== undefined && prev[k] !== s[k]);
   S.settings = s;
-  applyTheme(s.palette, isDark());
+  paintTheme();
   const b = document.body.classList;
+  b.toggle('glass', window.barid.platform === 'darwin' && s.glass !== false);
   b.toggle('compact', s.density === 'compact');
   b.toggle('spacious', s.density === 'spacious');
   for (const p of ['right', 'bottom', 'off']) b.toggle('pane-' + p, (s.readingPane || 'right') === p);
@@ -727,12 +867,20 @@ export function applySettings(s) {
   if ((paneChanged || (lookChanged && S.thread)) && document.getElementById('reader')) renderReader();
 }
 // Match Mac: follow the system when it switches between light and dark
-darkQuery.addEventListener('change', () => { applyTheme(S.settings.palette, isDark()); if (S.thread) renderReader(); });
+darkQuery.addEventListener('change', () => { paintTheme(); if (S.thread) renderReader(); });
+
+export function paintTheme() {
+  const s = S.settings;
+  applyTheme(s.palette, isDark(), { accent: s.accentColor, backdrop: s.backdrop, font: s.font, backdropImage: S.backdropImage });
+}
 
 function renderAll() { renderSidebar(); renderList(); renderReader(); }
 
 async function boot() {
-  applySettings(await api.call('settings'));
+  const first = await api.call('settings');
+  if (first.backdrop === 'custom') S.backdropImage = await window.barid.backdrop.get().catch(() => '');
+  applySettings(first);
+  await initApps(() => { renderSidebar(); refreshAppPanes(); }).catch(() => {});
   renderAll();
   await reloadAccounts();
   if (S.accounts.length) loadView({ cachedFirst: true });
@@ -761,14 +909,24 @@ async function boot() {
       search: () => $('searchInput')?.focus(), refresh: () => refresh(),
       reply: () => reply('reply'), 'reply-all': () => reply('replyAll'), forward: () => reply('forward'),
       archive: () => act('archive', sel), trash: () => act('trash', sel), 'toggle-read': () => act(sel[0] && sel[0].unread ? 'read' : 'unread', sel),
-      'toggle-star': () => act('star', sel), snooze: () => sel.length && snoozeMenu($('listHead'), sel), shortcuts: () => showShortcuts()
+      'toggle-star': () => act('star', sel), 'check-updates': () => checkForUpdates(), snooze: () => sel.length && snoozeMenu($('listHead'), sel), shortcuts: () => showShortcuts()
     };
     if (cmds[cmd]) cmds[cmd]();
   });
+  S.update = await window.barid.update.state();
+  api.on('update', st => { S.update = st; renderSidebarFoot(); });
   const pending = await api.takeMailto();
   if (pending) handleMailto(pending);
 
-  setInterval(() => { if (S.accounts.length && !S.searchMode) loadView({ silent: true }); }, 3 * 60 * 1000);
+  // every minute while you're using Barid (cheap: only changes are downloaded), every 3 minutes otherwise
+  setInterval(() => {
+    if (!S.accounts.length || S.searchMode) return;
+    const busy = document.hasFocus();
+    if (busy || Date.now() - S.lastSync > 3 * 60 * 1000) loadView({ silent: true });
+  }, 60 * 1000);
+  // back online after Wi-Fi drops or changes: reconnect straight away
+  window.addEventListener('online', () => { renderList(); if (S.accounts.length) api.call('reconnect').then(() => loadView({ silent: true })).catch(() => {}); });
+  window.addEventListener('offline', () => renderList());
   window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) loadView({ silent: true }); });
 }
 

@@ -108,7 +108,7 @@ class MailAccount extends EventEmitter {
     this.emit('status', this.status);
   }
 
-  async _connect() {
+  async _connect(extra = {}) {
     const auth = await this.getAuth();
     const client = new ImapFlow({
       host: this.cfg.imap.host,
@@ -120,7 +120,8 @@ class MailAccount extends EventEmitter {
       connectionTimeout: 30000,
       greetingTimeout: 20000,
       socketTimeout: 5 * 60 * 1000,
-      tls: this.cfg.imap.allowSelfSigned ? { rejectUnauthorized: false } : undefined
+      tls: this.cfg.imap.allowSelfSigned ? { rejectUnauthorized: false } : undefined,
+      ...extra
     });
     client.on('error', err => this._setStatus('error', err));
     await client.connect();
@@ -372,10 +373,14 @@ class MailAccount extends EventEmitter {
     const start = async () => {
       if (this.closed) return;
       try {
-        const w = await this._connect();
+        // restart IDLE every 4 minutes so a dead connection is noticed quickly
+        const w = await this._connect({ maxIdleTime: 4 * 60 * 1000 });
         this.watcher = w;
         retry = 5000;
         w.on('exists', info => { if (info.count > info.prevCount) this.emit('inbox-changed', { added: info.count - info.prevCount }); });
+        // read, starred or deleted on another device (phone, webmail) shows up here right away
+        w.on('flags', () => this.emit('inbox-changed', { added: 0, flags: true }));
+        w.on('expunge', () => this.emit('inbox-changed', { added: 0, removed: true }));
         w.on('close', () => {
           if (this.watcher === w) this.watcher = null;
           if (!this.closed) setTimeout(start, retry);
@@ -390,6 +395,18 @@ class MailAccount extends EventEmitter {
       }
     };
     await start();
+  }
+
+  /**
+   * Drop both connections and start fresh. Used after the Mac wakes from sleep or the
+   * network changes, when the old sockets are usually dead but haven't noticed yet.
+   */
+  async reconnect() {
+    if (this.closed) return;
+    const old = [this.work, this.watcher];
+    this.work = this.watcher = null;
+    for (const c of old) if (c) { try { c.close(); } catch { /* already gone */ } }
+    await this.watch();
   }
 
   async close() {

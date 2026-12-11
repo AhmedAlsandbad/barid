@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const EVENTS = ['account-status', 'mail-changed', 'settings', 'command', 'open-message', 'mailto', 'outbox', 'scheduled-sent'];
+const EVENTS = ['account-status', 'mail-changed', 'settings', 'command', 'open-message', 'mailto', 'outbox', 'scheduled-sent', 'update', 'app-badge'];
 
 contextBridge.exposeInMainWorld('barid', {
   call: (method, ...args) => ipcRenderer.invoke('api', method, args),
@@ -16,6 +16,18 @@ contextBridge.exposeInMainWorld('barid', {
   takeMailto: () => ipcRenderer.invoke('app:take-mailto'),
   makeDefaultMail: () => ipcRenderer.invoke('app:default-mail'),
   isDefaultMail: () => ipcRenderer.invoke('app:is-default-mail'),
+  update: { state: () => ipcRenderer.invoke('update:state'), check: () => ipcRenderer.invoke('update:check'), install: () => ipcRenderer.invoke('update:install') },
+  backdrop: { pick: () => ipcRenderer.invoke('backdrop:pick'), get: () => ipcRenderer.invoke('backdrop:get') },
+  platform: process.platform,
+  apps: {
+    catalog: () => ipcRenderer.invoke('apps:catalog'),
+    show: (id, bounds) => ipcRenderer.invoke('apps:show', id, bounds),
+    hide: id => ipcRenderer.invoke('apps:hide', id),
+    reload: id => ipcRenderer.invoke('apps:reload', id),
+    home: id => ipcRenderer.invoke('apps:home', id),
+    browser: id => ipcRenderer.invoke('apps:browser', id),
+    forget: id => ipcRenderer.invoke('apps:forget', id)
+  },
   confirm: (message, detail, okLabel) => ipcRenderer.invoke('dialog:confirm', message, detail, okLabel),
   on: (event, cb) => {
     if (!EVENTS.includes(event)) return () => {};

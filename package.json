@@ -1,7 +1,7 @@
 {
   "name": "barid",
   "productName": "Barid",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "All your inboxes in one calm Mac app.",
   "main": "src/main/main.js",
   "author": "Ahmed Gamal",

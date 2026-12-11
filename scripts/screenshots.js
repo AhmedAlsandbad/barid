@@ -38,7 +38,21 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
   {
     const { app, win, errors } = await launch({ BARID_DEMO: '1' });
     await win.waitForSelector('.row', { timeout: 15000 });
-    await pause(600);
+    // the first-run tour comes up once
+    await win.waitForSelector('.tour', { timeout: 8000 }).catch(() => errors.push('The first-run tour did not show'));
+    await pause(300);
+    await win.screenshot({ path: path.join(out, '25-tour.png') });
+    let steps = 0;
+    while (await win.locator('.tour').count() && steps < 10) {
+      steps++;
+      if (steps === 4) await win.screenshot({ path: path.join(out, '26-tour-calendar.png') });
+      await win.locator('.tour .btn.primary').click();
+      await pause(150);
+    }
+    if (steps < 5) errors.push(`The tour had only ${steps} steps`);
+    if (await win.locator('.tour-target').count()) errors.push('The tour left a highlight behind');
+    await pause(300);
+    if (!(await win.evaluate(() => window.barid.call('settings').then(s => s.tourDone)))) errors.push('Finishing the tour was not remembered');
     await win.screenshot({ path: path.join(out, '1-inbox.png') });
     await win.locator('.row', { hasText: 'Q1 renewal' }).first().click();
     await win.waitForSelector('.mail-frame', { timeout: 10000 });
@@ -90,9 +104,64 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await win.locator('.theme-card', { hasText: 'Violet' }).click();
     await pause(300);
     if ((await win.evaluate(() => document.documentElement.dataset.theme)) !== 'violet') errors.push('Picking a theme did not apply it');
+    await win.locator('.accent-dot').nth(6).click();
+    await win.locator('.backdrop-card', { hasText: 'Aurora' }).click();
+    await win.locator('.font-pick').selectOption('rounded');
+    await pause(400);
+    const look = await win.evaluate(() => { const st = getComputedStyle(document.documentElement); return { accent: st.getPropertyValue('--accent').trim(), backdrop: st.getPropertyValue('--backdrop'), font: st.getPropertyValue('--font') }; });
+    if (look.accent.toLowerCase() !== '#0aa5b8') errors.push('Custom accent colour did not apply: ' + look.accent);
+    if (!look.backdrop.includes('gradient')) errors.push('Sidebar background did not apply');
+    if (!look.font.includes('rounded')) errors.push('Font did not apply');
+    await shot('19-your-look.png');
     await win.keyboard.press('Escape');
-    await set({ palette: 'ocean' });
     await pause(300);
+    await shot('20-your-look-inbox.png');
+    await win.evaluate(() => document.querySelector('[title^="Settings"]').click());
+    await win.waitForSelector('.settings', { timeout: 5000 });
+    await win.locator('.settings .nav-item', { hasText: 'Rules' }).click();
+    await win.locator('.rule-form input').fill('salla.sa');
+    await win.locator('.rule-form select').nth(1).selectOption('move');
+    await pause(500);
+    if (await win.locator('.rule-form select').nth(3).isHidden()) errors.push('Moving to a folder did not show the folder list');
+    await win.locator('.rule-form button', { hasText: 'Add rule' }).click();
+    await pause(400);
+    if (!(await win.locator('.rule-card').count())) errors.push('Adding a rule did not show it');
+    await shot('21-rules.png');
+    await win.keyboard.press('Escape');
+    await set({ palette: 'ocean', accentColor: '', backdrop: 'none', font: 'system', rules: [] });
+    await pause(300);
+
+    // two-finger swipe left on a row archives it
+    {
+      const before = await win.locator('.row').count();
+      const row = win.locator('.row', { hasText: 'Zoho' }).first();
+      const box = await row.boundingBox();
+      await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      for (let i = 0; i < 6; i++) { await win.mouse.wheel(30, 0); await pause(16); }
+      await pause(60);
+      await win.screenshot({ path: path.join(out, '22-swipe.png') });
+      await pause(900);
+      if (await win.locator('.row', { hasText: 'Zoho' }).count()) errors.push('Swiping left did not archive the email');
+      if ((await win.locator('.row').count()) !== before - 1) errors.push('Swiping changed more than one email');
+    }
+
+    // apps beside your mail, and the calendar on the right
+    await win.locator('.nav-item.app-item', { hasText: 'WhatsApp' }).click();
+    await win.waitForSelector('#appPane:not(.hidden) .app-host', { timeout: 5000 });
+    if (await win.locator('.list-pane').isVisible()) errors.push('Opening an app did not take the mail area');
+    await pause(900);
+    await win.screenshot({ path: path.join(out, '23-whatsapp.png') });
+    await win.keyboard.press('Escape');
+    await pause(300);
+    if (!(await win.locator('.list-pane').isVisible())) errors.push('Esc did not go back to mail from an app');
+    await win.locator('.list-head [title*="Google Calendar"]').click();
+    await win.waitForSelector('#sidePane:not(.hidden)', { timeout: 5000 });
+    await win.locator('.row').first().click();
+    await pause(900);
+    await win.screenshot({ path: path.join(out, '24-calendar-beside-mail.png') });
+    await win.locator('#sidePane [title="Close the calendar"]').click();
+    await pause(300);
+    if (await win.locator('#sidePane').isVisible()) errors.push('Closing the calendar did not close it');
 
     // Mailbird-style extras: VIPs, unsubscribe, templates, send later, undo send
     await win.locator('.nav-item', { hasText: 'VIP' }).click();

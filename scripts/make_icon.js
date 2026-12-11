@@ -1,6 +1,8 @@
 'use strict';
 // Renders src/renderer/logo.svg to build/icon.png (1024 px) with Electron's own Chromium.
-// Usage: npx electron scripts/make_icon.js   (on Linux: xvfb-run npx electron scripts/make_icon.js)
+// Usage: npm run icon   (on Linux: xvfb-run npx electron --no-sandbox scripts/make_icon.js)
+// Then make build/icon.icns from it, for example with Pillow:
+//   python3 -c "from PIL import Image; Image.open('build/icon.png').save('build/icon.icns')"
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');

@@ -1,6 +1,6 @@
 # Barid
 
-All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, three layouts, fast sync, send later, undo send, templates, one-click unsubscribe, VIP senders, snooze, search and keyboard shortcuts.
+All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, your own accent colour, sidebar background and font, three layouts, fast sync that reconnects after sleep, mail rules, trackpad swipes, a menu bar icon, WhatsApp, Telegram, Slack and Teams beside your mail, your calendar in a side panel, send later, undo send, templates, one-click unsubscribe, VIP senders, snooze, search and keyboard shortcuts. Barid updates itself.
 
 ![Barid inbox](docs/inbox.png)
 
@@ -12,6 +12,8 @@ All your email accounts in one good-looking Mac app: one inbox for everything, 9
    If macOS still blocks it, open **System Settings › Privacy & Security**, scroll down and click **Open Anyway** next to Barid.
 
 Barid isn't signed with a paid Apple developer certificate, which is why macOS asks once. It works on Apple Silicon and Intel Macs.
+
+**Updates:** from version 0.2 on, Barid checks this repository for a new build, downloads it in the background and shows **Restart to update**. Builds before 0.2 can't update themselves, so install 0.2 once by hand the same way. You can turn automatic updates off in **Settings › About**.
 
 ## Add your accounts
 
@@ -52,8 +54,17 @@ App passwords are simpler. If you prefer Google's sign-in page: in Google Cloud 
 - **Unsubscribe**: newsletters show an **Unsubscribe** button that unsubscribes in one click when the sender supports it.
 - **VIP senders**: click the crown on a message to mark the sender as a VIP. The **VIP** box shows only their mail, and you can choose to be notified only about VIPs.
 - **Attachments** lists every message with a file, across all accounts.
-- **Fast sync**: Barid only downloads what changed since last time and reads the top messages ahead, so opening them is instant.
+- **Fast sync**: Barid only downloads what changed since last time and reads the top messages ahead, so opening them is instant. After your Mac wakes or the network changes it reconnects by itself, and a banner tells you when you're offline.
+- **Your look** (Settings › Appearance): pick any accent colour, a sidebar background (or your own picture), a font, and the frosted glass sidebar.
+- **Rules** (Settings › Rules): move, archive, star, mark read or delete new mail by sender, recipient or subject. **Run now** applies a rule to mail that's already in the inbox.
+- **Trackpad swipes**: swipe a message left or right with two fingers. Choose what each direction does in Settings › Reading (archive and mark read by default).
+- **Menu bar**: the envelope in the menu bar shows your unread count, your latest unread mail, and New Message / Check Mail Now.
+- **Apps**: WhatsApp, Telegram, Slack and Teams open in the sidebar under **Apps**, each signed in separately and kept on your Mac. The calendar button above the list opens Google or Outlook calendar beside your mail. Some sign-ins (Google's especially) may refuse embedded windows; use **Open in your browser** then.
+- **Tour**: a short tour shows the main parts the first time; replay it from Settings › About.
 
+![Your look](docs/your-look.png)
+![Rules](docs/rules.png)
+![Calendar beside mail](docs/calendar.png)
 ![Themes](docs/themes.png)
 ![Send later](docs/send-later.png)
 
