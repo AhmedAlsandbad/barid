@@ -34,6 +34,10 @@ function append(el, children) {
 }
 
 const ICONS = {
+  crown: '<path d="m3.5 8 4.5 4 4-6.5 4 6.5 4.5-4-1.8 10H5.3z"/>',
+  sendLater: '<path d="M21 4 10 15"/><path d="M21 4 14.5 21 10 15 3 11.5z" /><circle cx="6" cy="18" r="4" fill="var(--raised, #fff)"/><path d="M6 16.2V18l1.2 1"/>',
+  template: '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  unsubscribe: '<path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/><path d="m15 15 5 5M20 15l-5 5"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   layout: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
@@ -152,7 +156,9 @@ export function toast(text, { error = false, action, onAction, ms = 4000 } = {})
   const el = h('div', { class: 'toast' + (error ? ' err' : '') }, h('span', null, text),
     action ? h('button', { onclick: () => { onAction && onAction(); el.remove(); } }, action) : null);
   box.appendChild(el);
-  setTimeout(() => el.remove(), error ? Math.max(ms, 7000) : ms);
+  el.timer = setTimeout(() => el.remove(), error ? Math.max(ms, 7000) : ms);
+  el.setText = t => { el.firstChild.textContent = t; };
+  return el;
 }
 
 let openPop = null;

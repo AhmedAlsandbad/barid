@@ -10,6 +10,7 @@ const { sanitizeEmail, textToHtml } = require('./sanitize');
 const smtp = require('./smtp');
 const oauth = require('./oauth');
 const { JsonStore, SecretStore } = require('./store');
+const { unsubscribeInfo, parseMailto } = require('./unsubscribe');
 const { detectProvider, guessCustom, PROVIDERS } = require('./presets');
 
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
@@ -22,6 +23,13 @@ const DEFAULT_SETTINGS = {
   previewLines: 2,
   showAvatars: true,
   darkMessages: true,
+  undoSeconds: 10,
+  vip: [],
+  notifyOnlyVip: false,
+  templates: [
+    { id: 't1', name: 'Thanks, got it', html: 'Thanks, I got this and will get back to you shortly.' },
+    { id: 't2', name: 'Call me', html: 'Could you give me a call when you have a moment? It will be quicker to go over this by phone.' }
+  ],
   markReadOnOpen: true,
   loadRemoteImages: false,
   trustedSenders: [],
@@ -56,7 +64,7 @@ class MailService extends EventEmitter {
     super();
     this.dataDir = dataDir;
     this.openExternal = openExternal || (async () => {});
-    this.config = new JsonStore(path.join(dataDir, 'config.json'), { accounts: [], settings: DEFAULT_SETTINGS, snoozed: {}, contacts: {} });
+    this.config = new JsonStore(path.join(dataDir, 'config.json'), { accounts: [], settings: DEFAULT_SETTINGS, snoozed: {}, contacts: {}, outbox: {} });
     this.config.data.settings = { ...DEFAULT_SETTINGS, ...this.config.data.settings, oauth: { ...DEFAULT_SETTINGS.oauth, ...(this.config.data.settings || {}).oauth } };
     this.secrets = new SecretStore(path.join(dataDir, 'secrets.json'), secretCrypto);
     this.accounts = new Map();
@@ -64,7 +72,9 @@ class MailService extends EventEmitter {
     this.parsedCache = new Map(); // message id -> { parsed, at }
     this._cacheTimers = new Map();
     for (const cfg of this.config.get('accounts')) this._mount(cfg);
-    this._snoozeTimer = setInterval(() => this._wakeSnoozed().catch(() => {}), 30 * 1000);
+    this._snoozeTimer = setInterval(() => { this._wakeSnoozed().catch(() => {}); this._runOutbox().catch(() => {}); }, 30 * 1000);
+    this._outboxBusy = new Set();
+    setTimeout(() => this._runOutbox().catch(() => {}), 5000).unref?.();
     if (this._snoozeTimer.unref) this._snoozeTimer.unref();
   }
 
@@ -345,12 +355,19 @@ class MailService extends EventEmitter {
         try {
           let folder = 'INBOX';
           if (view.box === 'sent') folder = cachedOnly ? (acc.folders ? await acc.folderFor('\\Sent') : null) : await acc.folderFor('\\Sent');
+          if (view.box === 'attachments') {
+            // files people sent you and files you sent
+            const sent = acc.folders || !cachedOnly ? await acc.folderFor('\\Sent').catch(() => null) : null;
+            const inbox = cachedOnly ? this._cachedFolder(accountId, 'INBOX') : await this._syncFolder(accountId, 'INBOX', 150);
+            const out = sent ? (cachedOnly ? this._cachedFolder(accountId, sent) : await this._syncFolder(accountId, sent, 100)) : [];
+            return [...inbox, ...out];
+          }
           if (view.box === 'flagged') {
             const f = cachedOnly ? null : await acc.folderFor('\\Flagged');
             if (f) folder = f;
           }
           if (!folder) return [];
-          const list = cachedOnly ? this._cachedFolder(accountId, folder) : await this._syncFolder(accountId, folder, view.box === 'inbox' || view.box === 'unread' ? 150 : 100);
+          const list = cachedOnly ? this._cachedFolder(accountId, folder) : await this._syncFolder(accountId, folder, view.box === 'inbox' || view.box === 'unread' || view.box === 'vip' ? 150 : 100);
           return list;
         } catch (err) {
           errors.push({ accountId, error: friendlyError(err) });
@@ -360,6 +377,11 @@ class MailService extends EventEmitter {
       messages = results.flat();
       if (view.box === 'inbox' || view.box === 'unread') messages = this._visible(messages);
       if (view.box === 'unread') messages = messages.filter(m => !m.flags.seen);
+      if (view.box === 'vip') {
+        const vip = new Set(this.settings().vip || []);
+        messages = this._visible(messages).filter(m => vip.has((m.from && m.from.address) || ''));
+      }
+      if (view.box === 'attachments') messages = messages.filter(m => m.hasAttachments);
       if (view.box === 'flagged') messages = messages.filter(m => m.flags.flagged);
     }
 
@@ -443,7 +465,7 @@ class MailService extends EventEmitter {
       messageId: parsed.messageId || summary.messageId || null,
       references: refs,
       flags: summary.flags || { seen: true },
-      unsubscribe: parsed.headers && parsed.headers.get('list-unsubscribe') ? true : false
+      unsubscribe: (() => { const u = unsubscribeInfo(parsed.headerLines); return u ? { oneClick: u.oneClick, mail: !!u.mailto, web: !!u.http } : null; })()
     };
   }
 
@@ -607,12 +629,118 @@ class MailService extends EventEmitter {
       } catch { /* sent fine; saving a copy failed */ }
     }
     if (draft.replyToId) this.setFlags([draft.replyToId], { answered: true }).catch(() => {});
-    this._learnContacts([{ to, cc, from: null, date: Date.now() }]);
+    if (!draft.noLearn) this._learnContacts([{ to, cc, from: null, date: Date.now() }]);
     return { ok: true, messageId: result.info && result.info.messageId };
+  }
+
+  // ---------- unsubscribe ----------
+
+  /**
+   * Stop a newsletter. One-click senders are told directly; senders that take an email get one
+   * from your account; the rest open their page in the browser.
+   */
+  async unsubscribe(id) {
+    const parsed = await this._parsed(id);
+    const info = unsubscribeInfo(parsed.headerLines);
+    if (!info) throw new Error('This email has no unsubscribe link.');
+    if (info.oneClick) {
+      const res = await fetch(info.http, {
+        method: 'POST', redirect: 'follow', signal: AbortSignal.timeout(15000),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click'
+      });
+      if (res.ok) return { done: 'one-click' };
+    }
+    if (info.mailto) {
+      const m = parseMailto(info.mailto);
+      if (/^[^@\s]+@[^@\s]+$/.test(m.address)) {
+        const { accountId } = splitId(id);
+        await this.send({ accountId, to: [{ address: m.address }], subject: m.subject, text: m.body, html: `<p>${m.body.replace(/[<>&]/g, '')}</p>`, noLearn: true });
+        return { done: 'email' };
+      }
+    }
+    if (info.http) { await this.openExternal(info.http); return { done: 'browser' }; }
+    throw new Error('The sender did not accept the request. Try the link at the bottom of the email.');
+  }
+
+  // ---------- send later ----------
+
+  _outbox() { return this.config.get('outbox') || {}; }
+
+  listScheduled() {
+    return Object.values(this._outbox()).sort((a, b) => a.at - b.at).map(o => ({
+      id: o.id, at: o.at, accountId: o.draft.accountId, to: o.draft.to || [], cc: o.draft.cc || [], subject: o.draft.subject || '', error: o.error || null
+    }));
+  }
+
+  scheduleSend(draft, at) {
+    const when = Number(at);
+    if (!Number.isFinite(when) || when < Date.now() - 60e3 || when > Date.now() + 366 * 864e5) throw new Error('Pick a time in the future.');
+    if (!this.config.get('accounts').some(a => a.id === draft.accountId)) throw new Error('Choose an account to send from.');
+    const id = crypto.randomBytes(6).toString('hex');
+    const outbox = { ...this._outbox(), [id]: { id, at: when, draft, created: Date.now() } };
+    this.config.set('outbox', outbox);
+    this.config.flush();
+    this.emit('outbox', this.listScheduled());
+    this._armOutbox();
+    return { id, at: when };
+  }
+
+  /** Take a scheduled message back; returns it so it can be edited. */
+  cancelScheduled(id) {
+    const outbox = { ...this._outbox() };
+    const item = outbox[id];
+    if (!item || this._outboxBusy.has(id)) return null;
+    delete outbox[id];
+    this.config.set('outbox', outbox);
+    this.config.flush();
+    this.emit('outbox', this.listScheduled());
+    return item.draft;
+  }
+
+  async sendScheduledNow(id) {
+    const item = this._outbox()[id];
+    if (!item) return false;
+    item.at = Date.now();
+    item.error = null;
+    await this._runOutbox();
+    return true;
+  }
+
+  _armOutbox() {
+    clearTimeout(this._outboxTimer);
+    const next = Math.min(...Object.values(this._outbox()).filter(o => !o.error).map(o => o.at));
+    if (!Number.isFinite(next)) return;
+    this._outboxTimer = setTimeout(() => this._runOutbox().catch(() => {}), Math.max(0, Math.min(next - Date.now(), 30 * 1000)));
+    if (this._outboxTimer.unref) this._outboxTimer.unref();
+  }
+
+  async _runOutbox() {
+    const due = Object.values(this._outbox()).filter(o => o.at <= Date.now() && !o.error && !this._outboxBusy.has(o.id));
+    for (const o of due) {
+      this._outboxBusy.add(o.id);
+      try {
+        await this.send(o.draft);
+        const outbox = { ...this._outbox() };
+        delete outbox[o.id];
+        this.config.set('outbox', outbox);
+        this.emit('scheduled-sent', { id: o.id, to: o.draft.to || [], subject: o.draft.subject || '' });
+      } catch (err) {
+        const outbox = { ...this._outbox() };
+        if (outbox[o.id]) outbox[o.id] = { ...outbox[o.id], error: err.message || String(err) };
+        this.config.set('outbox', outbox);
+        this.emit('scheduled-failed', { id: o.id, subject: o.draft.subject || '', error: err.message || String(err) });
+      } finally {
+        this._outboxBusy.delete(o.id);
+        this.config.flush();
+        this.emit('outbox', this.listScheduled());
+      }
+    }
+    this._armOutbox();
   }
 
   async close() {
     clearInterval(this._snoozeTimer);
+    clearTimeout(this._outboxTimer);
     this.config.flush();
     await Promise.all([...this.accounts.values()].map(a => a.close()));
   }

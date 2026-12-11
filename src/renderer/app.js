@@ -24,15 +24,19 @@ export const S = {
   searchMode: false,
   status: {},
   lastSync: 0,
-  inboxUnread: 0
+  inboxUnread: 0,
+  scheduled: []
 };
 
 const BOXES = [
   { box: 'inbox', label: 'Inbox', icon: 'inbox' },
   { box: 'unread', label: 'Unread', icon: 'unread' },
+  { box: 'vip', label: 'VIP', icon: 'crown' },
   { box: 'flagged', label: 'Starred', icon: 'star' },
   { box: 'snoozed', label: 'Snoozed', icon: 'clock' },
-  { box: 'sent', label: 'Sent', icon: 'send' }
+  { box: 'scheduled', label: 'Scheduled', icon: 'sendLater' },
+  { box: 'sent', label: 'Sent', icon: 'send' },
+  { box: 'attachments', label: 'Attachments', icon: 'clip' }
 ];
 const SPECIAL_ICON = { '\\Inbox': 'inbox', '\\Sent': 'send', '\\Drafts': 'draft', '\\Trash': 'trash', '\\Junk': 'spam', '\\Archive': 'archive', '\\All': 'archive', '\\Flagged': 'star' };
 
@@ -67,6 +71,12 @@ let loadSeq = 0;
 export async function loadView({ silent = false, cachedFirst = false } = {}) {
   const seq = ++loadSeq;
   if (S.searchMode && S.query) return runSearch(S.query);
+  if (S.view.kind === 'unified' && S.view.box === 'scheduled') {
+    S.scheduled = await api.call('listScheduled');
+    S.threads = []; S.errors = [];
+    renderList(); renderSidebar();
+    return;
+  }
   if (!silent) { S.loading = true; renderListHead(); }
   try {
     if (cachedFirst) {
@@ -151,7 +161,8 @@ function renderSidebar() {
       h('h6', null, 'All inboxes'),
       BOXES.map(b => {
         const active = S.view.kind === 'unified' && S.view.box === b.box;
-        const count = b.box === 'inbox' ? S.inboxUnread : null;
+        const count = b.box === 'inbox' ? S.inboxUnread : b.box === 'scheduled' ? S.scheduled.length : null;
+        if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
         return h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
           icon(b.icon), h('span', { class: 'label' }, b.label), count ? h('span', { class: 'count' }, count) : null);
       }),
@@ -259,21 +270,58 @@ function clearSearch() {
   loadView({ silent: true });
 }
 
+function renderScheduled(list) {
+  if (!S.scheduled.length) {
+    fill(list, h('div', { class: 'empty' }, icon('sendLater'), h('b', null, 'Nothing scheduled'), 'Use the arrow next to Send to send a message later.'));
+    return;
+  }
+  fill(list, ...S.scheduled.map(o => {
+    const a = acct(o.accountId) || {};
+    const first = o.to[0] || o.cc[0];
+    return h('div', { class: 'row sched' },
+      avatar(first),
+      h('div', { class: 'main' },
+        h('div', { class: 'top' }, h('span', { class: 'who', dir: 'auto' }, o.to.map(displayName).join(', ') || '(no recipient)'),
+          h('span', { class: 'when' + (o.error ? ' bad' : '') }, o.error ? 'Not sent' : fmtDate(o.at, true))),
+        h('div', { class: 'subj', dir: 'auto' }, o.subject || '(no subject)'),
+        h('div', { class: 'prev' }, o.error ? h('span', { class: 'err-inline' }, o.error) : `From ${a.label || a.email || ''}`),
+        h('div', { class: 'sched-actions' },
+          h('button', { class: 'btn', onclick: () => api.call('sendScheduledNow', o.id).then(() => toast('Sending now')).catch(err => toast(cleanErr(err), { error: true })) }, icon('send'), 'Send now'),
+          h('button', { class: 'btn', onclick: async () => { const d = await api.call('cancelScheduled', o.id); if (d) openCompose(draftToCompose(d)); } }, icon('compose'), 'Edit'),
+          h('button', { class: 'btn danger', onclick: async () => { if (await api.confirm('Cancel this scheduled email?', 'It will not be sent.', 'Cancel email')) api.call('cancelScheduled', o.id); } }, icon('trash'), 'Cancel'))));
+  }));
+}
+
+/** A message taken back from the outbox, ready to edit again. */
+export function draftToCompose(d) {
+  return { mode: 'new', restore: d, accountId: d.accountId };
+}
+
 function renderRows() {
   const list = $('list');
+  if (S.view.kind === 'unified' && S.view.box === 'scheduled' && !S.searchMode) { if (list) renderScheduled(list); return; }
   if (!list) return;
   const threads = visibleThreads();
   if (!threads.length) {
     fill(list, S.loading && !S.threads.length ? h('div', { class: 'empty' }, 'Loading your mail…') : h('div', { class: 'empty' },
       icon(S.searchMode ? 'search' : 'mailOpen'),
-      h('b', null, S.searchMode || S.query ? 'Nothing found' : (S.view.box === 'snoozed' ? 'Nothing snoozed' : 'All caught up')),
-      S.searchMode || S.query ? 'Try other words, or press Enter to search the server.' : (S.view.box === 'snoozed' ? 'Snooze a message and it comes back when you choose.' : 'No messages here.')));
+      h('b', null, S.searchMode || S.query ? 'Nothing found' : ({ snoozed: 'Nothing snoozed', vip: 'No mail from VIPs', attachments: 'No attachments' }[S.view.box] || 'All caught up')),
+      S.searchMode || S.query ? 'Try other words, or press Enter to search the server.' : ({ snoozed: 'Snooze a message and it comes back when you choose.', vip: 'Open a message and press the crown to make the sender a VIP.', attachments: 'Files in your recent mail show up here.' }[S.view.box] || 'No messages here.')));
     return;
   }
   const multiAccount = S.accounts.length > 1 && S.view.kind === 'unified';
   const frag = document.createDocumentFragment();
   for (const t of threads) frag.appendChild(threadRow(t, multiAccount));
   fill(list, frag);
+}
+
+const isVip = p => !!(p && p.address && (S.settings.vip || []).includes(p.address));
+
+async function toggleVip(person) {
+  const vip = S.settings.vip || [];
+  const on = vip.includes(person.address);
+  await api.call('setSettings', { vip: on ? vip.filter(x => x !== person.address) : [...vip, person.address] });
+  toast(on ? `${displayName(person)} is no longer a VIP` : `${displayName(person)} is now a VIP`);
 }
 
 function threadRow(t, multiAccount) {
@@ -293,7 +341,7 @@ function threadRow(t, multiAccount) {
   avatar(person),
   h('div', { class: 'main' },
     h('div', { class: 'top' },
-      h('span', { class: 'who', dir: 'auto' }, who || '(unknown)'),
+      h('span', { class: 'who', dir: 'auto' }, isVip(latest.from) && !isSent ? icon('crown', 'vip-mark') : null, who || '(unknown)'),
       t.count > 1 ? h('span', { class: 'count-pill' }, t.count) : null,
       h('span', { class: 'badges' }, t.hasAttachments ? icon('clip') : null, t.flagged ? icon('starFill', 'star') : null),
       h('span', { class: 'when' }, latest.snoozedUntil ? '' : fmtDate(t.date))),
@@ -442,6 +490,10 @@ function messageCard(m, expanded) {
     h('div', { class: 'who' },
       h('div', null, h('span', { class: 'name', dir: 'auto' }, displayName(m.from)), m.from?.name ? h('span', { class: 'addr' }, m.from.address) : null),
       expanded ? h('div', { class: 'to', dir: 'auto' }, recipients ? `To ${recipients}` : '') : h('div', { class: 'snip', dir: 'auto' }, (m.text || '').replace(/\s+/g, ' ').slice(0, 140))),
+    expanded && m.unsubscribe ? h('button', { class: 'chip unsub', title: 'Stop getting these emails', onclick: () => unsubscribe(m) }, icon('unsubscribe'), 'Unsubscribe') : null,
+    expanded && m.from?.address && !S.accounts.some(a => a.email === m.from.address)
+      ? h('button', { class: 'icon-btn vip-btn' + (isVip(m.from) ? ' on' : ''), title: isVip(m.from) ? 'Remove from VIPs' : 'Make a VIP: their mail gets its own list and can notify you on its own', onclick: () => toggleVip(m.from).then(() => { card.replaceWith(messageCard(m, true)); }) }, icon('crown'))
+      : null,
     h('div', { class: 'date' }, fmtDate(m.date, expanded)));
   card.appendChild(head);
   if (!expanded) {
@@ -470,6 +522,20 @@ function messageCard(m, expanded) {
   }
   card.appendChild(bodyEl);
   return card;
+}
+
+async function unsubscribe(m) {
+  const who = displayName(m.from);
+  const how = m.unsubscribe.oneClick ? `Barid will ask ${who} to stop emailing you.`
+    : m.unsubscribe.mail ? `Barid will send a short unsubscribe email from your account to ${who}.`
+      : `${who}'s unsubscribe page will open in your browser.`;
+  if (!(await api.confirm(`Unsubscribe from ${who}?`, how, 'Unsubscribe'))) return;
+  try {
+    const res = await api.call('unsubscribe', m.id);
+    const t = currentThread();
+    if (res.done === 'browser') toast('Finish on the page that opened in your browser.');
+    else toast(`Unsubscribed from ${who}`, t ? { action: 'Archive', onAction: () => act('archive', [t]) } : {});
+  } catch (err) { toast(cleanErr(err), { error: true }); }
 }
 
 function mailFrame(m, allowRemote) {
@@ -683,6 +749,9 @@ async function boot() {
     if (t) openThread(t);
   });
   api.on('mailto', url => handleMailto(url));
+  api.on('outbox', list => { S.scheduled = list; renderSidebar(); if (S.view.box === 'scheduled') renderRows(); });
+  api.on('scheduled-sent', info => toast(`Scheduled email sent: ${info.subject || '(no subject)'}`));
+  api.call('listScheduled').then(list => { S.scheduled = list; renderSidebar(); }).catch(() => {});
   api.on('command', cmd => {
     const sel = selectedThreads();
     const go = box => setView({ kind: 'unified', box });

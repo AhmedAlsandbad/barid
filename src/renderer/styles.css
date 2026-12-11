@@ -233,7 +233,7 @@ kbd { font: 11px var(--font); border: 1px solid var(--border-strong); border-bot
 }
 .popover button { display: flex; width: 100%; align-items: center; gap: 10px; border: 0; background: none; padding: 7px 10px; border-radius: 7px; text-align: left; cursor: pointer; }
 .popover button:hover, .popover button.hl { background: var(--accent-soft); }
-.popover .hint { color: var(--muted); margin-left: auto; font-size: 12px; }
+.popover .hint { color: var(--muted); margin-left: auto; font-size: 12px; white-space: nowrap; }
 .popover hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 .popover .pop-title { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; padding: 6px 10px 4px; font-weight: 600; }
 .popover input[type=datetime-local] { margin: 4px 10px 8px; width: calc(100% - 20px); padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--panel); }
@@ -396,3 +396,21 @@ body.pane-off .back-btn { display: inline-flex; }
 .layout-card .lp { height: 46px; border-radius: 6px; border: 1px solid var(--border-strong); display: grid; gap: 3px; padding: 3px; margin-bottom: 6px; }
 .layout-card .lp i { background: var(--hover); border-radius: 3px; }
 .layout-card .lp i.a { background: var(--accent-soft); }
+
+/* VIPs, unsubscribe, scheduled, templates */
+.vip-mark { width: 13px !important; height: 13px !important; color: var(--star); margin-right: 4px; vertical-align: -2px; }
+.vip-btn.on { color: var(--star); }
+.chip.unsub { align-self: center; margin-right: 4px; }
+.chip.unsub svg { width: 14px; height: 14px; }
+.row.sched { cursor: default; }
+.sched-actions { display: flex; gap: 6px; margin-top: 8px; }
+.sched-actions .btn { height: 28px; padding: 0 10px; font-size: 12px; }
+.row .when.bad { color: var(--danger); font-weight: 600; }
+.err-inline { color: var(--danger); }
+.fmt .sep { width: 1px; height: 18px; background: var(--border-strong); margin: 5px 6px; }
+.split { display: inline-flex; }
+.split .split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split .split-more { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 8px; border-left: 1px solid color-mix(in srgb, var(--on-accent) 30%, transparent); }
+.tpl-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 8px; }
+.tpl-head { display: flex; gap: 8px; align-items: center; }
+.tpl-card textarea.input { resize: vertical; }

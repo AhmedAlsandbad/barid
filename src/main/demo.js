@@ -66,6 +66,8 @@ class DemoService extends EventEmitter {
     this.msgs = msgs;
     this.settingsData = { ...DEFAULT_SETTINGS };
     this.snoozed = {};
+    this.settingsData.vip = ['sara@client.ae'];
+    this.outbox = {};
   }
   listAccounts() { return this.accountsList; }
   guessSettings() { return { provider: 'gmail', name: 'Gmail', imap: { host: 'imap.gmail.com', port: 993, secure: true }, smtp: { host: 'smtp.gmail.com', port: 465, secure: true }, auth: ['oauth-google', 'password'], help: 'Use a Google app password (needs 2-Step Verification), or Sign in with Google.', appPasswordUrl: 'https://myaccount.google.com/apppasswords' }; }
@@ -89,6 +91,8 @@ class DemoService extends EventEmitter {
     else if (view.box === 'unread') list = list.filter(m => !m.flags.seen);
     else if (view.box === 'snoozed') list = this.msgs.filter(m => this.snoozed[m.id]).map(m => ({ ...m, snoozedUntil: this.snoozed[m.id] }));
     else if (view.box === 'sent') list = list.filter(m => m.from.address.startsWith('you@'));
+    else if (view.box === 'vip') list = list.filter(m => (this.settingsData.vip || []).includes(m.from.address));
+    else if (view.box === 'attachments') list = list.filter(m => m.hasAttachments);
     const map = {};
     for (const m of list) map[m.id] = this._strip(m);
     this.emit('unread', this.msgs.filter(m => !m.flags.seen).length);
@@ -105,7 +109,7 @@ class DemoService extends EventEmitter {
     if (!m) throw new Error('Not found');
     if (this.settingsData.markReadOnOpen) m.flags.seen = true;
     const body = /<[a-z]/i.test(m._body) ? sanitizeEmail(m._body) : { html: textToHtml(m._body), remoteCount: 0 };
-    return { id, accountId: m.accountId, subject: m.subject, from: m.from, to: m.to, cc: [], replyTo: [], date: m.date, html: body.html, remoteCount: body.remoteCount, trustedSender: false, text: m.preview, attachments: m._attach.map((a, index) => ({ index, ...a, inline: false })), messageId: m.messageId, references: m.references, flags: m.flags };
+    return { id, accountId: m.accountId, subject: m.subject, from: m.from, to: m.to, cc: [], replyTo: [], date: m.date, html: body.html, remoteCount: body.remoteCount, trustedSender: false, text: m.preview, attachments: m._attach.map((a, index) => ({ index, ...a, inline: false })), messageId: m.messageId, references: m.references, flags: m.flags, unsubscribe: /linkedin|emirates/.test(m.from.address) ? { oneClick: true, mail: false, web: true } : null };
   }
   async openThread(ids) { const list = ids.map(id => this.msgs.find(m => m.id === id)).filter(Boolean).sort((a, b) => a.date - b.date); return Promise.all(list.map(m => this.openMessage(m.id))); }
   trustSender() { return true; }
@@ -120,6 +124,11 @@ class DemoService extends EventEmitter {
   unsnooze(ids) { for (const id of ids) delete this.snoozed[id]; this.emit('changed', {}); return true; }
   async send() { await new Promise(r => setTimeout(r, 400)); return { ok: true }; }
   async prefetch() { return true; }
+  listScheduled() { return Object.values(this.outbox).sort((a, b) => a.at - b.at).map(o => ({ id: o.id, at: o.at, accountId: o.draft.accountId, to: o.draft.to || [], cc: [], subject: o.draft.subject || '', error: null })); }
+  scheduleSend(draft, at) { const id = 'o' + Date.now(); this.outbox[id] = { id, at, draft }; this.emit('outbox', this.listScheduled()); return { id, at }; }
+  cancelScheduled(id) { const o = this.outbox[id]; delete this.outbox[id]; this.emit('outbox', this.listScheduled()); return o ? o.draft : null; }
+  async sendScheduledNow(id) { delete this.outbox[id]; this.emit('outbox', this.listScheduled()); return true; }
+  async unsubscribe() { await new Promise(r => setTimeout(r, 300)); return { done: 'one-click' }; }
   async close() {}
 }
 

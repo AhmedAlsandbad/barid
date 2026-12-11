@@ -1,6 +1,6 @@
 # Barid
 
-All your email accounts in one calm Mac app: one inbox for everything, conversations, snooze, search, dark mode and keyboard shortcuts.
+All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, three layouts, fast sync, send later, undo send, templates, one-click unsubscribe, VIP senders, snooze, search and keyboard shortcuts.
 
 ![Barid inbox](docs/inbox.png)
 
@@ -45,6 +45,17 @@ App passwords are simpler. If you prefer Google's sign-in page: in Google Cloud 
 - **Snooze** (clock button or `B`) hides a conversation until the time you pick, then brings it back unread with a notification.
 - Pictures from the internet are blocked until you click **Show pictures** (senders can't track when you open their mail). **Always from this sender** remembers your choice.
 - **Settings › Notifications** can make Barid your default mail app for email links.
+- **Themes and layouts** (Settings › Appearance): pick one of 9 themes, light or dark, the reading pane on the right, below or full width, text size, density and how many preview lines show.
+- **Send later**: click the arrow beside **Send** and pick a time. Scheduled mail waits under **Scheduled**, where you can send it now, edit it or cancel it. Barid must be open at that time to send it.
+- **Undo send**: after you press Send you get a few seconds to take it back (set 0 to 30 seconds in Settings › Writing).
+- **Templates**: save replies you type often in Settings › Writing, then insert them with the template button while writing.
+- **Unsubscribe**: newsletters show an **Unsubscribe** button that unsubscribes in one click when the sender supports it.
+- **VIP senders**: click the crown on a message to mark the sender as a VIP. The **VIP** box shows only their mail, and you can choose to be notified only about VIPs.
+- **Attachments** lists every message with a file, across all accounts.
+- **Fast sync**: Barid only downloads what changed since last time and reads the top messages ahead, so opening them is instant.
+
+![Themes](docs/themes.png)
+![Send later](docs/send-later.png)
 
 ### Keyboard shortcuts
 

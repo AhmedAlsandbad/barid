@@ -16,6 +16,12 @@ async function launch(env) {
     env: { ...process.env, BARID_USER_DATA: userData, ...env }
   });
   const win = await app.firstWindow();
+  // The window starts hidden and shows itself once painted; a hidden window can't be captured.
+  await win.waitForLoadState('load');
+  for (let i = 0; i < 100; i++) {
+    if (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(w => w.isVisible()))) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
   const errors = [];
   win.on('pageerror', e => errors.push(String(e)));
   win.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
@@ -85,6 +91,51 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await pause(300);
     if ((await win.evaluate(() => document.documentElement.dataset.theme)) !== 'violet') errors.push('Picking a theme did not apply it');
     await win.keyboard.press('Escape');
+    await set({ palette: 'ocean' });
+    await pause(300);
+
+    // Mailbird-style extras: VIPs, unsubscribe, templates, send later, undo send
+    await win.locator('.nav-item', { hasText: 'VIP' }).click();
+    await win.waitForSelector('.row', { timeout: 5000 });
+    await win.locator('.row').first().click();
+    await win.waitForSelector('.vip-btn.on', { timeout: 5000 });
+    await shot('13-vip.png');
+    await win.locator('.nav-item', { hasText: 'Inbox' }).first().click();
+    await win.locator('.row', { hasText: 'LinkedIn' }).first().click();
+    await win.waitForSelector('.chip.unsub', { timeout: 5000 });
+    await shot('14-unsubscribe.png');
+
+    const newMessage = async () => {
+      await win.locator('.compose-btn').click();
+      await win.waitForSelector('.compose', { timeout: 5000 });
+      await win.locator('.compose .recips input').first().fill('sara@client.ae');
+      await win.keyboard.press('Enter');
+      await win.locator('.compose input[placeholder="Subject"]').fill('Revised quote');
+      await win.locator('.compose .editor').click();
+      await win.keyboard.type('Hi Sara, ');
+    };
+    await newMessage();
+    await win.locator('.compose [title="Templates"]').click();
+    await shot('15-templates.png');
+    await win.locator('.popover button', { hasText: 'Call me' }).click();
+    if (!(await win.locator('.compose .editor').innerText()).includes('give me a call')) errors.push('Template was not inserted');
+    await win.locator('.compose .split-more').click();
+    await shot('16-send-later.png');
+    await win.locator('.popover button', { hasText: 'Tomorrow morning' }).click();
+    await pause(500);
+    if (await win.locator('.compose').count()) errors.push('Scheduling did not close the message');
+    await win.locator('.nav-item', { hasText: 'Scheduled' }).click();
+    await win.waitForSelector('.row.sched', { timeout: 5000 });
+    await shot('17-scheduled.png');
+
+    await newMessage();
+    await win.locator('.compose .split-main').click();
+    await pause(300);
+    if (!(await win.locator('.compose').isHidden())) errors.push('Send did not hide the message for undo');
+    await shot('18-undo-send.png');
+    await win.locator('.toast button', { hasText: 'Undo' }).last().click();
+    await pause(300);
+    if (!(await win.locator('.compose').isVisible())) errors.push('Undo did not bring the message back');
     allErrors.push(...errors);
     await app.close();
   }

@@ -60,6 +60,17 @@ function spinBtn(btn, busy, label) {
   fill(btn, ...(busy ? [h('span', { class: 'spinner' }), label] : [label]));
 }
 
+function htmlToText(html) {
+  const d = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+  d.querySelectorAll('br').forEach(b => b.replaceWith('\n'));
+  d.querySelectorAll('div, p').forEach(b => b.append('\n'));
+  return d.body.textContent.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function textToHtmlLite(text) {
+  return String(text || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/\n/g, '<br>');
+}
+
 async function save(patch) {
   const next = await api.call('setSettings', patch);
   applySettings(next);
@@ -217,6 +228,7 @@ const TABS = [
   ['accounts', 'Accounts', 'user'],
   ['appearance', 'Appearance', 'palette'],
   ['reading', 'Reading', 'mailOpen'],
+  ['writing', 'Writing', 'compose'],
   ['notifications', 'Notifications', 'bell'],
   ['signin', 'Sign-in apps', 'key'],
   ['about', 'About', 'info']
@@ -228,7 +240,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
   const pane = h('div', { class: 'pane' });
   const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), onclick: () => { current = k; accountId = null; drawNav(); draw(); } }, icon(ic), h('span', { class: 'label' }, label))));
   const draw = () => {
-    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
+    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
     fill(pane, ...[].concat(fn()));
   };
 
@@ -375,6 +387,28 @@ export function openSettings(tab = 'accounts', accountId = null) {
     ];
   }
 
+  function writingPane() {
+    const s = S.settings;
+    const list = h('div');
+    const drawTemplates = () => fill(list, ...(S.settings.templates || []).map(t => {
+      const name = input({ value: t.name, placeholder: 'Template name' });
+      const body = h('textarea', { class: 'input', placeholder: 'What the template says', style: { height: '74px', padding: '8px 10px' } });
+      body.value = htmlToText(t.html);
+      const commit = () => save({ templates: S.settings.templates.map(x => x.id === t.id ? { ...x, name: name.value.trim() || 'Untitled', html: textToHtmlLite(body.value) } : x) });
+      name.addEventListener('change', commit);
+      body.addEventListener('change', commit);
+      return h('div', { class: 'tpl-card' },
+        h('div', { class: 'tpl-head' }, name, h('button', { class: 'icon-btn', title: 'Delete template', onclick: async () => { await save({ templates: S.settings.templates.filter(x => x.id !== t.id) }); drawTemplates(); } }, icon('trash'))),
+        body);
+    }), h('button', { class: 'btn', onclick: async () => { await save({ templates: [...(S.settings.templates || []), { id: 't' + Date.now(), name: 'New template', html: '' }] }); drawTemplates(); } }, icon('plus'), 'Add template'));
+    drawTemplates();
+    return [
+      h('h3', null, 'Writing'),
+      field('Undo send', seg([['0', 'Off'], ['5', '5 seconds'], ['10', '10 seconds'], ['20', '20 seconds'], ['30', '30 seconds']], String(s.undoSeconds ?? 10), v => save({ undoSeconds: Number(v) })), 'How long you have to take a message back after pressing Send.'),
+      field('Templates', list, 'Insert one from the template button while writing. Saving a message as a template adds it here.')
+    ];
+  }
+
   function notificationsPane() {
     const s = S.settings;
     const defBtn = h('button', { class: 'btn' }, 'Make Barid my default mail app');
@@ -383,6 +417,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
     return [
       h('h3', null, 'Notifications'),
       toggle('Notify me about new mail in the inbox', s.notifications, v => save({ notifications: v })),
+      toggle('Only notify me about mail from VIPs', s.notifyOnlyVip, v => save({ notifyOnlyVip: v }), `${(s.vip || []).length} VIP${(s.vip || []).length === 1 ? '' : 's'}. Open a message and press the crown to add someone.`),
       h('div', { class: 'note' }, 'Barid also puts the unread count on its Dock icon, and lets you know when snoozed mail comes back.'),
       h('h3', { style: { marginTop: '22px' } }, 'Mail links'),
       field('When you click an email link on a website', defBtn)

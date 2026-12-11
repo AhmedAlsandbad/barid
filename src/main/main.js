@@ -16,7 +16,8 @@ const notified = new Set();
 const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
-  'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send'
+  'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
+  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe'
 ]);
 
 function safeUrl(url) {
@@ -53,7 +54,9 @@ function applyTheme() {
 async function notifyNew() {
   if (!service.settings().notifications || !Notification.isSupported()) return;
   const { threads, messages } = await service.loadView({ kind: 'unified', box: 'inbox' }, { cachedOnly: true });
-  const fresh = threads.map(t => messages[t.latestId]).filter(m => m && !m.flags.seen && !notified.has(m.id) && Date.now() - m.date < 30 * 60 * 1000);
+  const vip = new Set(service.settings().vip || []);
+  const onlyVip = service.settings().notifyOnlyVip;
+  const fresh = threads.map(t => messages[t.latestId]).filter(m => m && !m.flags.seen && !notified.has(m.id) && Date.now() - m.date < 30 * 60 * 1000 && (!onlyVip || vip.has(m.from && m.from.address)));
   for (const m of fresh.slice(0, 3)) {
     notified.add(m.id);
     const n = new Notification({ title: m.from.name || m.from.address, subtitle: m.subject || '(no subject)', body: m.preview || '', silent: false });
@@ -73,6 +76,12 @@ function wireService() {
       for (const m of list.slice(0, 3)) new Notification({ title: 'Back from snooze', subtitle: m.subject || '', body: m.from ? (m.from.name || m.from.address) : '' }).show();
     }
   });
+  service.on('outbox', list => send('outbox', list));
+  service.on('scheduled-sent', info => send('scheduled-sent', info));
+  service.on('scheduled-failed', info => {
+    send('outbox', service.listScheduled());
+    if (Notification.isSupported()) new Notification({ title: 'A scheduled email was not sent', subtitle: info.subject || '(no subject)', body: info.error }).show();
+  });
   let t = null;
   service.on('inbox-changed', () => {
     clearTimeout(t);
@@ -87,7 +96,7 @@ function registerIpc() {
   const allowedFiles = new Set();
   ipcMain.handle('api', async (_e, method, args) => {
     if (!API_METHODS.has(method)) throw new Error(`Unknown method ${method}`);
-    if (method === 'send') {
+    if (method === 'send' || method === 'scheduleSend') {
       // only files the person picked or dropped in this session can be attached
       const draft = (args && args[0]) || {};
       for (const a of draft.attachments || []) {

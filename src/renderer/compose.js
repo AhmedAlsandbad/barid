@@ -145,13 +145,23 @@ export function openCompose(opts = {}) {
     inReplyTo: base.inReplyTo, references: base.references, replyToId: base.replyToId, attachments: [],
     forward: base.forward ? base.forward.attachments.map(a => ({ ...a, from: base.forward.id })) : []
   };
+  const back = opts.restore;
+  if (back) {
+    Object.assign(draft, {
+      accountId: S.accounts.some(a => a.id === back.accountId) ? back.accountId : draft.accountId,
+      to: back.to || [], cc: back.cc || [], bcc: back.bcc || [], subject: back.subject || '',
+      inReplyTo: back.inReplyTo, references: back.references, replyToId: back.replyToId,
+      attachments: (back.attachments || []).map(a => ({ ...a })),
+      forward: (back.forwardAttachments || []).map(a => ({ from: a.fromMessage, index: a.index, filename: a.filename }))
+    });
+  }
   let showCc = draft.cc.length > 0 || draft.bcc.length > 0;
   let sending = false;
   let dirty = false;
 
   const editor = h('div', { class: 'editor', contentEditable: 'true', 'data-placeholder': 'Write your message…', spellcheck: true });
   const bodyText = opts.body ? escapeHtml(opts.body).replace(/\n/g, '<br>') : '';
-  editor.innerHTML = `<div>${bodyText || '<br>'}</div>${sigHtml(startAccount)}${base.quoted || ''}`;
+  editor.innerHTML = back ? (back.bodyHtml || escapeHtml(back.text || '').replace(/\n/g, '<br>')) : `<div>${bodyText || '<br>'}</div>${sigHtml(startAccount)}${base.quoted || ''}`;
   editor.addEventListener('input', () => { dirty = true; });
 
   const fromSel = h('select', {
@@ -165,6 +175,7 @@ export function openCompose(opts = {}) {
       else if (html && old) editor.firstChild.insertAdjacentHTML('afterend', html);
     }
   }, S.accounts.map(a => h('option', { value: a.id, selected: a.id === draft.accountId }, `${a.name} <${a.email}>`)));
+  if (back) dirty = true;
 
   const toRow = recipientField('To', draft.to, l => { draft.to = l; dirty = true; });
   const ccRow = recipientField('Cc', draft.cc, l => { draft.cc = l; });
@@ -172,7 +183,8 @@ export function openCompose(opts = {}) {
   const subject = h('input', { value: draft.subject, placeholder: 'Subject', oninput: e => { draft.subject = e.target.value; dirty = true; }, dir: 'auto' });
   const attBox = h('div', { class: 'c-atts' });
   const errBox = h('div', { class: 'err-text', style: { padding: '0 20px' } });
-  const sendBtn = h('button', { class: 'btn primary', onclick: () => doSend() }, icon('send'), 'Send');
+  const sendBtn = h('button', { class: 'btn primary split-main', onclick: () => doSend() }, icon('send'), 'Send');
+  const laterBtn = h('button', { class: 'btn primary split-more', title: 'Send later', onclick: () => laterMenu() }, icon('down'));
 
   function drawAtts() {
     const all = [...draft.forward.map((a, i) => ({ ...a, kind: 'fwd', i })), ...draft.attachments.map((a, i) => ({ ...a, kind: 'new', i }))];
@@ -205,12 +217,14 @@ export function openCompose(opts = {}) {
       h('button', { class: 'icon-btn', title: 'Bulleted list', onclick: fmt('insertUnorderedList') }, icon('list')),
       h('button', { class: 'icon-btn', title: 'Quote', onclick: fmt('formatBlock', 'blockquote') }, icon('quote')),
       h('button', { class: 'icon-btn', title: 'Link' }, icon('link')),
-      h('button', { class: 'icon-btn', title: 'Attach files', onclick: addFiles }, icon('clip'))),
+      h('button', { class: 'icon-btn', title: 'Attach files', onclick: addFiles }, icon('clip')),
+      h('span', { class: 'sep' }),
+      h('button', { class: 'icon-btn', title: 'Templates', onclick: e => templatesMenu(e.currentTarget) }, icon('template'))),
     editor,
     attBox,
     errBox,
     h('div', { class: 'sheet-foot' },
-      sendBtn,
+      h('div', { class: 'split' }, sendBtn, laterBtn),
       h('span', { class: 'kbd-hint', style: { color: 'var(--muted)' } }, h('kbd', null, '⌘'), ' ', h('kbd', null, '↩'), ' to send'),
       h('span', { class: 'grow' }),
       h('button', { class: 'icon-btn', title: 'Attach files', onclick: addFiles }, icon('clip')),
@@ -279,39 +293,123 @@ export function openCompose(opts = {}) {
     overlay.remove();
   }
 
-  async function doSend() {
-    if (sending) return;
+  function payload() {
+    return {
+      accountId: draft.accountId, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
+      html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${editor.innerHTML}</div>`,
+      text: editor.innerText, bodyHtml: editor.innerHTML,
+      inReplyTo: draft.inReplyTo, references: draft.references, replyToId: draft.replyToId,
+      attachments: draft.attachments.map(a => ({ path: a.path, filename: a.filename, size: a.size })),
+      forwardAttachments: draft.forward.map(a => ({ fromMessage: a.from, index: a.index, filename: a.filename }))
+    };
+  }
+
+  /** Checks before anything goes out. Returns false when the person wants to fix something. */
+  async function ready() {
     draft.to = toRow.flush(); draft.cc = ccRow.flush(); draft.bcc = bccRow.flush();
     const bad = [...draft.to, ...draft.cc, ...draft.bcc].filter(a => !isEmail(a.address));
-    if (bad.length) { errBox.textContent = `Check these addresses: ${bad.map(a => a.address).join(', ')}`; return; }
-    if (!draft.to.length && !draft.cc.length && !draft.bcc.length) { errBox.textContent = 'Add at least one recipient.'; toRow.focusInput(); return; }
-    if (!draft.subject.trim() && !(await api.confirm('Send without a subject?', '', 'Send'))) return;
+    if (bad.length) { errBox.textContent = `Check these addresses: ${bad.map(a => a.address).join(', ')}`; return false; }
+    if (!draft.to.length && !draft.cc.length && !draft.bcc.length) { errBox.textContent = 'Add at least one recipient.'; toRow.focusInput(); return false; }
+    if (!draft.subject.trim() && !(await api.confirm('Send without a subject?', '', 'Send'))) return false;
     const wordsAttach = /\b(attach(ed|ment|ing)?|enclosed)\b|مرفق|مرفقات/i.test(editor.innerText.split(/On .* wrote:|---------- Forwarded/)[0]);
-    if (wordsAttach && !draft.attachments.length && !draft.forward.length && !(await api.confirm('Send without an attachment?', 'Your message mentions an attachment, but nothing is attached.', 'Send anyway'))) return;
-    sending = true;
+    if (wordsAttach && !draft.attachments.length && !draft.forward.length && !(await api.confirm('Send without an attachment?', 'Your message mentions an attachment, but nothing is attached.', 'Send anyway'))) return false;
     errBox.textContent = '';
-    sendBtn.disabled = true;
-    fill(sendBtn, h('span', { class: 'spinner' }), 'Sending…');
+    return true;
+  }
+
+  const recipientText = () => {
+    const first = draft.to[0] || draft.cc[0] || draft.bcc[0];
+    return `${displayName(first)}${draft.to.length + draft.cc.length + draft.bcc.length > 1 ? ' and others' : ''}`;
+  };
+  const hide = () => { closePopover(); document.removeEventListener('keydown', onKey, true); overlay.style.display = 'none'; };
+  const show = () => { overlay.style.display = ''; document.addEventListener('keydown', onKey, true); sending = false; sendBtn.disabled = false; fill(sendBtn, icon('send'), 'Send'); };
+
+  async function doSend() {
+    if (sending || !(await ready())) return;
+    sending = true;
+    const wait = Number(S.settings.undoSeconds ?? 10);
+    if (wait > 0) {
+      // Undo send: hold the message for a few seconds before it leaves
+      hide();
+      let left = wait;
+      const t = toast(`Sending in ${left}s…`, { action: 'Undo', ms: (wait + 1) * 1000, onAction: () => { clearInterval(tick); show(); editor.focus(); } });
+      const tick = setInterval(() => {
+        left -= 1;
+        if (left > 0) { t.setText(`Sending in ${left}s…`); return; }
+        clearInterval(tick); t.remove(); clearTimeout(t.timer);
+        reallySend(true);
+      }, 1000);
+      return;
+    }
+    reallySend(false);
+  }
+
+  async function reallySend(hidden) {
+    if (!hidden) { sendBtn.disabled = true; fill(sendBtn, h('span', { class: 'spinner' }), 'Sending…'); }
     try {
-      const forwarded = [];
-      for (const a of draft.forward) forwarded.push({ fromMessage: a.from, index: a.index, filename: a.filename });
-      await api.call('send', {
-        accountId: draft.accountId, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
-        html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${editor.innerHTML}</div>`,
-        text: editor.innerText,
-        inReplyTo: draft.inReplyTo, references: draft.references, replyToId: draft.replyToId,
-        attachments: draft.attachments.map(a => ({ path: a.path, filename: a.filename })),
-        forwardAttachments: forwarded
-      });
+      await api.call('send', payload());
       document.removeEventListener('keydown', onKey, true);
       overlay.remove();
-      const first = draft.to[0] || draft.cc[0] || draft.bcc[0];
-      toast(`Sent to ${displayName(first)}${draft.to.length + draft.cc.length + draft.bcc.length > 1 ? ' and others' : ''}`);
+      toast(`Sent to ${recipientText()}`);
+    } catch (err) {
+      show();
+      errBox.textContent = cleanErr(err);
+      if (hidden) toast('Your message was not sent. It\'s open again so you can try once more.', { error: true });
+    }
+  }
+
+  function laterMenu() {
+    const at = (days, hour) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(hour, 0, 0, 0); return d.getTime(); };
+    const now = new Date();
+    const nextMonday = (() => { const d = new Date(); d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7)); d.setHours(8, 0, 0, 0); return d.getTime(); })();
+    const options = [];
+    if (now.getHours() < 17) options.push({ label: 'This evening', hint: '6:00 PM', when: at(0, 18) });
+    options.push({ label: 'Tomorrow morning', hint: fmtDate(at(1, 8), true), when: at(1, 8) });
+    options.push({ label: 'Tomorrow afternoon', hint: fmtDate(at(1, 13), true), when: at(1, 13) });
+    options.push({ label: 'Monday morning', hint: fmtDate(nextMonday, true), when: nextMonday });
+    const pick = h('input', { type: 'datetime-local', min: new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 16) });
+    const go = h('button', { class: 'btn primary', style: { margin: '0 10px 8px', width: 'calc(100% - 20px)', justifyContent: 'center' }, onclick: () => { if (pick.value) { closePopover(); schedule(new Date(pick.value).getTime()); } } }, 'Schedule');
+    popover(laterBtn, [{ title: 'Send later' }, ...options.map(o => ({ label: o.label, hint: o.hint, icon: 'clock', run: () => schedule(o.when) })), '-', { title: 'Pick a date and time' }, { el: pick }, { el: go }], { width: 340 });
+  }
+
+  async function schedule(when) {
+    if (sending || !(await ready())) return;
+    if (when < Date.now() + 30e3) { errBox.textContent = 'Pick a time in the future.'; return; }
+    sending = true;
+    try {
+      const res = await api.call('scheduleSend', payload(), when);
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      toast(`Scheduled for ${fmtDate(res.at, true)}`, { action: 'Undo', ms: 8000, onAction: async () => { const d = await api.call('cancelScheduled', res.id); if (d) openCompose({ mode: 'new', restore: d, accountId: d.accountId }); } });
     } catch (err) {
       sending = false;
-      sendBtn.disabled = false;
-      fill(sendBtn, icon('send'), 'Send');
       errBox.textContent = cleanErr(err);
     }
+  }
+
+  function templatesMenu(anchor) {
+    const list = S.settings.templates || [];
+    const insert = html => {
+      editor.focus();
+      const sel = window.getSelection();
+      if (!sel.rangeCount || !editor.contains(sel.anchorNode)) { const r = document.createRange(); r.setStart(editor.firstChild || editor, 0); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); }
+      document.execCommand('insertHTML', false, html);
+      dirty = true;
+    };
+    const saveCurrent = async () => {
+      const body = editor.cloneNode(true);
+      body.querySelectorAll('[data-sig], blockquote').forEach(n => n.remove());
+      const html = body.innerHTML.split(/<div>On .* wrote:<\/div>|---------- Forwarded/)[0].trim();
+      if (!body.innerText.trim()) { toast('Write something first, then save it as a template.'); return; }
+      const name = (draft.subject || body.innerText.trim().split('\n')[0]).slice(0, 40);
+      await api.call('setSettings', { templates: [...list, { id: 't' + Date.now(), name, html }] });
+      toast(`Saved “${name}” as a template. Rename it in Settings › Writing.`);
+    };
+    popover(anchor, [
+      { title: 'Templates' },
+      ...(list.length ? list.map(t => ({ label: t.name, icon: 'template', run: () => insert(t.html) })) : [{ el: h('div', { class: 'hint', style: { padding: '4px 10px 8px', color: 'var(--muted)' } }, 'No templates yet.') }]),
+      '-',
+      { label: 'Save this message as a template', icon: 'plus', run: saveCurrent }
+    ], { width: 300 });
   }
 }
