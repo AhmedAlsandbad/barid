@@ -1,0 +1,749 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { EventEmitter } = require('events');
+const { MailAccount } = require('./account');
+const { groupThreads } = require('./threads');
+const { sanitizeEmail, textToHtml } = require('./sanitize');
+const smtp = require('./smtp');
+const oauth = require('./oauth');
+const { JsonStore, SecretStore } = require('./store');
+const { unsubscribeInfo, parseMailto } = require('./unsubscribe');
+const { detectProvider, guessCustom, PROVIDERS } = require('./presets');
+
+const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
+const DEFAULT_SETTINGS = {
+  theme: 'system',
+  palette: 'barid',
+  density: 'comfortable',
+  readingPane: 'right',
+  textSize: 'medium',
+  previewLines: 2,
+  showAvatars: true,
+  darkMessages: true,
+  undoSeconds: 10,
+  vip: [],
+  notifyOnlyVip: false,
+  templates: [
+    { id: 't1', name: 'Thanks, got it', html: 'Thanks, I got this and will get back to you shortly.' },
+    { id: 't2', name: 'Call me', html: 'Could you give me a call when you have a moment? It will be quicker to go over this by phone.' }
+  ],
+  markReadOnOpen: true,
+  loadRemoteImages: false,
+  trustedSenders: [],
+  notifications: true,
+  conversationView: true,
+  oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' } }
+};
+
+function splitId(id) {
+  const [accountId, ...rest] = String(id).split('|');
+  const uid = Number(rest.pop());
+  return { accountId, path: rest.join('|'), uid };
+}
+
+function friendlyError(err) {
+  const msg = String((err && (err.responseText || err.message)) || err || 'Something went wrong');
+  if (err && err.authenticationFailed || /AUTHENTICATIONFAILED|Invalid credentials|authentication failed|535|534-5\.7/i.test(msg)) {
+    return 'The server rejected the email or password. For Gmail, iCloud and Yahoo use an app password, not your normal password.';
+  }
+  if (/ENOTFOUND|EAI_AGAIN/.test(msg)) return 'Could not find that mail server. Check the server name or your internet connection.';
+  if (/ETIMEDOUT|timeout/i.test(msg)) return 'The mail server did not answer in time. Check your connection and try again.';
+  if (/ECONNREFUSED/.test(msg)) return 'The mail server refused the connection. Check the server name and port.';
+  if (/self.signed|certificate/i.test(msg)) return 'The server\'s security certificate could not be verified.';
+  return msg;
+}
+
+class MailService extends EventEmitter {
+  /**
+   * @param {{dataDir:string, crypto:{encrypt,decrypt}, openExternal:(url)=>Promise}} opts
+   */
+  constructor({ dataDir, crypto: secretCrypto, openExternal }) {
+    super();
+    this.dataDir = dataDir;
+    this.openExternal = openExternal || (async () => {});
+    this.config = new JsonStore(path.join(dataDir, 'config.json'), { accounts: [], settings: DEFAULT_SETTINGS, snoozed: {}, contacts: {}, outbox: {} });
+    this.config.data.settings = { ...DEFAULT_SETTINGS, ...this.config.data.settings, oauth: { ...DEFAULT_SETTINGS.oauth, ...(this.config.data.settings || {}).oauth } };
+    this.secrets = new SecretStore(path.join(dataDir, 'secrets.json'), secretCrypto);
+    this.accounts = new Map();
+    this.cache = new Map(); // accountId -> { [path]: { uidValidity, messages: {uid: summary} } }
+    this.parsedCache = new Map(); // message id -> { parsed, at }
+    this._cacheTimers = new Map();
+    for (const cfg of this.config.get('accounts')) this._mount(cfg);
+    this._snoozeTimer = setInterval(() => { this._wakeSnoozed().catch(() => {}); this._runOutbox().catch(() => {}); }, 30 * 1000);
+    this._outboxBusy = new Set();
+    setTimeout(() => this._runOutbox().catch(() => {}), 5000).unref?.();
+    if (this._snoozeTimer.unref) this._snoozeTimer.unref();
+  }
+
+  // ---------- accounts ----------
+
+  _mount(cfg) {
+    const acc = new MailAccount(cfg, () => this._auth(cfg));
+    acc.on('status', st => this.emit('account-status', { accountId: cfg.id, ...st }));
+    acc.on('inbox-changed', info => this.emit('inbox-changed', { accountId: cfg.id, ...info }));
+    this.accounts.set(cfg.id, acc);
+    this.cache.set(cfg.id, this._loadCache(cfg.id));
+    return acc;
+  }
+
+  async _auth(cfg) {
+    const secret = this.secrets.get(cfg.id);
+    if (!secret) throw Object.assign(new Error('No password saved for this account.'), { authenticationFailed: true });
+    const user = cfg.username || cfg.email;
+    if (secret.type === 'oauth') {
+      let token = secret;
+      if (!token.expiresAt || token.expiresAt < Date.now() + 60 * 1000) {
+        const app = this.settings().oauth[token.provider] || {};
+        token = { ...secret, ...(await oauth.refresh(token.provider, app, secret)) };
+        this.secrets.set(cfg.id, token);
+      }
+      return { user, accessToken: token.accessToken };
+    }
+    return { user, pass: secret.pass };
+  }
+
+  publicAccount(cfg) {
+    const acc = this.accounts.get(cfg.id);
+    const secret = this.secrets.get(cfg.id);
+    return {
+      id: cfg.id, email: cfg.email, name: cfg.name, label: cfg.label || cfg.email, color: cfg.color,
+      provider: cfg.provider, signature: cfg.signature || '', authType: secret ? secret.type : 'none',
+      imap: cfg.imap, smtp: cfg.smtp, username: cfg.username || '',
+      status: acc ? acc.status : { state: 'idle' }
+    };
+  }
+
+  listAccounts() { return this.config.get('accounts').map(c => this.publicAccount(c)); }
+
+  guessSettings(email) {
+    const p = detectProvider(email) || guessCustom(email);
+    return { provider: p.key, name: p.name, imap: p.imap, smtp: p.smtp, auth: p.auth, help: p.help, appPasswordUrl: p.appPasswordUrl || null };
+  }
+
+  /** Try IMAP + SMTP with the given settings before saving anything. */
+  async _test(cfg, secret) {
+    const user = cfg.username || cfg.email;
+    const auth = secret.type === 'oauth' ? { user, accessToken: secret.accessToken } : { user, pass: secret.pass };
+    const probe = new MailAccount(cfg, async () => auth);
+    try {
+      await probe.client();
+      await probe.listFolders();
+    } catch (err) {
+      throw new Error(`Incoming mail (IMAP): ${friendlyError(err)}`);
+    } finally {
+      await probe.close();
+    }
+    try {
+      await smtp.verify(cfg, auth);
+    } catch (err) {
+      throw new Error(`Outgoing mail (SMTP): ${friendlyError(err)}`);
+    }
+  }
+
+  /**
+   * @param form { email, name, password?, oauthToken?, provider, imap, smtp, username?, label?, skipTest? }
+   */
+  async addAccount(form) {
+    const email = String(form.email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Enter a valid email address.');
+    if (this.config.get('accounts').some(a => a.email === email && (a.username || '') === (form.username || ''))) throw new Error('That account is already added.');
+    const guess = this.guessSettings(email);
+    const existing = this.config.get('accounts');
+    const cfg = {
+      id: crypto.randomBytes(6).toString('hex'),
+      email,
+      name: (form.name || '').trim() || email.split('@')[0],
+      label: (form.label || '').trim() || email,
+      color: COLORS[existing.length % COLORS.length],
+      provider: form.provider || guess.provider,
+      imap: { ...guess.imap, ...(form.imap || {}) },
+      smtp: { ...guess.smtp, ...(form.smtp || {}) },
+      username: (form.username || '').trim(),
+      signature: ''
+    };
+    const secret = form.oauthToken ? { type: 'oauth', ...form.oauthToken } : { type: 'password', pass: String(form.password || '') };
+    if (secret.type === 'password' && !secret.pass) throw new Error('Enter the password or app password.');
+    if (!form.skipTest) await this._test(cfg, secret);
+    this.secrets.set(cfg.id, secret);
+    this.config.set('accounts', [...existing, cfg]);
+    this.config.flush();
+    const acc = this._mount(cfg);
+    acc.watch().catch(() => {});
+    return this.publicAccount(cfg);
+  }
+
+  async updateAccount(id, patch) {
+    const list = this.config.get('accounts');
+    const i = list.findIndex(a => a.id === id);
+    if (i === -1) throw new Error('Account not found.');
+    const allowed = ['name', 'label', 'color', 'signature'];
+    const next = { ...list[i] };
+    for (const k of allowed) if (k in patch) next[k] = patch[k];
+    const serverChange = patch.imap || patch.smtp || patch.username !== undefined || patch.password;
+    if (serverChange) {
+      if (patch.imap) next.imap = { ...next.imap, ...patch.imap };
+      if (patch.smtp) next.smtp = { ...next.smtp, ...patch.smtp };
+      if (patch.username !== undefined) next.username = patch.username;
+      const secret = patch.password ? { type: 'password', pass: patch.password } : this.secrets.get(id);
+      await this._test(next, secret);
+      if (patch.password) this.secrets.set(id, secret);
+      const old = this.accounts.get(id);
+      if (old) await old.close();
+    }
+    list[i] = next;
+    this.config.set('accounts', list);
+    this.config.flush();
+    if (serverChange) this._mount(next).watch().catch(() => {});
+    else if (this.accounts.get(id)) this.accounts.get(id).cfg = next;
+    return this.publicAccount(next);
+  }
+
+  async removeAccount(id) {
+    const acc = this.accounts.get(id);
+    if (acc) await acc.close();
+    this.accounts.delete(id);
+    this.cache.delete(id);
+    this.secrets.set(id, null);
+    this.config.set('accounts', this.config.get('accounts').filter(a => a.id !== id));
+    const snoozed = this.config.get('snoozed');
+    for (const k of Object.keys(snoozed)) if (k.startsWith(`${id}|`)) delete snoozed[k];
+    this.config.set('snoozed', snoozed);
+    this.config.flush();
+    try { fs.rmSync(this._cacheFile(id), { force: true }); } catch { /* ignore */ }
+    return true;
+  }
+
+  async oauthSignIn(provider, loginHint) {
+    const app = this.settings().oauth[provider] || {};
+    const token = await oauth.signIn(provider, { ...app, loginHint }, this.openExternal);
+    return { email: token.email || loginHint || '', token: { provider, ...token } };
+  }
+
+  async startWatching() {
+    for (const acc of this.accounts.values()) acc.watch().catch(() => {});
+  }
+
+  // ---------- settings ----------
+
+  settings() { return this.config.get('settings'); }
+  setSettings(patch) {
+    const next = { ...this.settings(), ...patch };
+    if (patch.oauth) next.oauth = { ...this.settings().oauth, ...patch.oauth };
+    this.config.set('settings', next);
+    this.config.flush();
+    this.emit('settings', next);
+    return next;
+  }
+
+  // ---------- cache ----------
+
+  _cacheFile(accountId) { return path.join(this.dataDir, 'cache', `${accountId}.json`); }
+  _loadCache(accountId) {
+    try { return JSON.parse(fs.readFileSync(this._cacheFile(accountId), 'utf8')); } catch { return {}; }
+  }
+  _saveCache(accountId) {
+    clearTimeout(this._cacheTimers.get(accountId));
+    this._cacheTimers.set(accountId, setTimeout(() => {
+      const file = this._cacheFile(accountId);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(this.cache.get(accountId) || {}), { mode: 0o600 });
+    }, 500));
+  }
+  _cachedFolder(accountId, folder) {
+    const c = this.cache.get(accountId) || {};
+    return c[folder] ? Object.values(c[folder].messages) : [];
+  }
+  _patchCached(id, fn) {
+    const { accountId, path: folder, uid } = splitId(id);
+    const c = this.cache.get(accountId);
+    const m = c && c[folder] && c[folder].messages[uid];
+    if (m) { fn(m); this._saveCache(accountId); }
+    return m;
+  }
+  _dropCached(id) {
+    const { accountId, path: folder, uid } = splitId(id);
+    const c = this.cache.get(accountId);
+    if (c && c[folder]) { delete c[folder].messages[uid]; this._saveCache(accountId); }
+  }
+  _findSummary(id) {
+    const { accountId, path: folder, uid } = splitId(id);
+    const c = this.cache.get(accountId);
+    return (c && c[folder] && c[folder].messages[uid]) || (this.config.get('snoozed')[id] || {}).summary || null;
+  }
+
+  async _syncFolder(accountId, folder, limit) {
+    const acc = this.accounts.get(accountId);
+    const c = this.cache.get(accountId) || {};
+    const res = await acc.fetchSummaries(folder, { limit, known: c[folder] });
+    const messages = {};
+    for (const m of res.messages) messages[m.uid] = m;
+    c[folder] = { uidValidity: res.uidValidity, messages, syncedAt: Date.now() };
+    this.cache.set(accountId, c);
+    this._saveCache(accountId);
+    if (res.fetched) this._learnContacts(res.messages.slice(-res.fetched));
+    return res.messages;
+  }
+
+  _learnContacts(messages) {
+    const contacts = this.config.get('contacts');
+    const mine = new Set(this.config.get('accounts').map(a => a.email));
+    for (const m of messages) {
+      for (const a of [m.from, ...(m.to || []), ...(m.cc || [])]) {
+        if (!a || !a.address || mine.has(a.address) || /no-?reply|mailer-daemon|notifications?@/i.test(a.address)) continue;
+        const cur = contacts[a.address] || { name: '', count: 0 };
+        contacts[a.address] = { name: a.name || cur.name, count: cur.count + 1, last: Math.max(cur.last || 0, m.date || 0) };
+      }
+    }
+    const entries = Object.entries(contacts);
+    if (entries.length > 2000) {
+      entries.sort((x, y) => (y[1].count - x[1].count) || (y[1].last - x[1].last));
+      this.config.set('contacts', Object.fromEntries(entries.slice(0, 1500)));
+    } else {
+      this.config.set('contacts', contacts);
+    }
+  }
+
+  suggestContacts(prefix) {
+    const q = String(prefix || '').toLowerCase().trim();
+    if (!q) return [];
+    const out = [];
+    for (const [address, c] of Object.entries(this.config.get('contacts'))) {
+      if (address.includes(q) || (c.name || '').toLowerCase().includes(q)) out.push({ address, name: c.name, score: c.count + (address.startsWith(q) ? 50 : 0) });
+    }
+    return out.sort((a, b) => b.score - a.score).slice(0, 8).map(({ address, name }) => ({ address, name }));
+  }
+
+  // ---------- views ----------
+
+  /** Folders for every account, for the sidebar. */
+  async folders(accountId) {
+    const acc = this.accounts.get(accountId);
+    if (!acc) return [];
+    try { return await acc.listFolders(); } catch (err) { throw new Error(friendlyError(err)); }
+  }
+
+  _visible(messages) {
+    const snoozed = this.config.get('snoozed');
+    return messages.filter(m => !snoozed[m.id]);
+  }
+
+  /**
+   * view: { kind: 'unified', box: 'inbox'|'flagged'|'sent'|'snoozed'|'unread' } or { kind: 'folder', accountId, path }
+   * cachedOnly: return what's on disk right away (for instant start), without hitting the network.
+   */
+  async loadView(view, { cachedOnly = false } = {}) {
+    const errors = [];
+    let messages = [];
+    const ids = [...this.accounts.keys()];
+
+    if (view.kind === 'folder') {
+      const folder = view.path;
+      if (cachedOnly) messages = this._cachedFolder(view.accountId, folder);
+      else {
+        try { messages = await this._syncFolder(view.accountId, folder, 200); }
+        catch (err) { errors.push({ accountId: view.accountId, error: friendlyError(err) }); messages = this._cachedFolder(view.accountId, folder); }
+      }
+      if (folder.toUpperCase() === 'INBOX') messages = this._visible(messages);
+    } else if (view.box === 'snoozed') {
+      messages = Object.entries(this.config.get('snoozed')).map(([, s]) => ({ ...s.summary, snoozedUntil: s.until }));
+    } else {
+      const results = await Promise.all(ids.map(async accountId => {
+        const acc = this.accounts.get(accountId);
+        try {
+          let folder = 'INBOX';
+          if (view.box === 'sent') folder = cachedOnly ? (acc.folders ? await acc.folderFor('\\Sent') : null) : await acc.folderFor('\\Sent');
+          if (view.box === 'attachments') {
+            // files people sent you and files you sent
+            const sent = acc.folders || !cachedOnly ? await acc.folderFor('\\Sent').catch(() => null) : null;
+            const inbox = cachedOnly ? this._cachedFolder(accountId, 'INBOX') : await this._syncFolder(accountId, 'INBOX', 150);
+            const out = sent ? (cachedOnly ? this._cachedFolder(accountId, sent) : await this._syncFolder(accountId, sent, 100)) : [];
+            return [...inbox, ...out];
+          }
+          if (view.box === 'flagged') {
+            const f = cachedOnly ? null : await acc.folderFor('\\Flagged');
+            if (f) folder = f;
+          }
+          if (!folder) return [];
+          const list = cachedOnly ? this._cachedFolder(accountId, folder) : await this._syncFolder(accountId, folder, view.box === 'inbox' || view.box === 'unread' || view.box === 'vip' ? 150 : 100);
+          return list;
+        } catch (err) {
+          errors.push({ accountId, error: friendlyError(err) });
+          return this._cachedFolder(accountId, 'INBOX');
+        }
+      }));
+      messages = results.flat();
+      if (view.box === 'inbox' || view.box === 'unread') messages = this._visible(messages);
+      if (view.box === 'unread') messages = messages.filter(m => !m.flags.seen);
+      if (view.box === 'vip') {
+        const vip = new Set(this.settings().vip || []);
+        messages = this._visible(messages).filter(m => vip.has((m.from && m.from.address) || ''));
+      }
+      if (view.box === 'attachments') messages = messages.filter(m => m.hasAttachments);
+      if (view.box === 'flagged') messages = messages.filter(m => m.flags.flagged);
+    }
+
+    const threads = this.settings().conversationView ? groupThreads(messages) : messages.map(m => groupThreads([m])[0]);
+    if (view.kind === 'unified' && view.box === 'inbox' && !cachedOnly) this.emit('unread', messages.filter(m => !m.flags.seen).length);
+    const map = {};
+    for (const m of messages) map[m.id] = m;
+    return { threads, messages: map, errors };
+  }
+
+  async search(text, accountId) {
+    const q = String(text || '').trim();
+    if (!q) return { threads: [], messages: {}, errors: [] };
+    const errors = [];
+    const targets = accountId ? [accountId] : [...this.accounts.keys()];
+    const lists = await Promise.all(targets.map(async id => {
+      const acc = this.accounts.get(id);
+      try {
+        const folder = (await acc.folderFor('\\All')) || 'INBOX';
+        const found = await acc.search(folder, q);
+        if (folder === 'INBOX') {
+          const sent = await acc.folderFor('\\Sent');
+          if (sent) found.push(...(await acc.search(sent, q)));
+        }
+        return found;
+      } catch (err) {
+        errors.push({ accountId: id, error: friendlyError(err) });
+        return [];
+      }
+    }));
+    const messages = lists.flat();
+    const map = {};
+    for (const m of messages) map[m.id] = m;
+    return { threads: groupThreads(messages), messages: map, errors };
+  }
+
+  // ---------- reading ----------
+
+  async _parsed(id) {
+    const hit = this.parsedCache.get(id);
+    if (hit) return hit.parsed;
+    const { accountId, path: folder, uid } = splitId(id);
+    const acc = this.accounts.get(accountId);
+    if (!acc) throw new Error('Account not found.');
+    const { parsed } = await acc.fetchMessage(folder, uid);
+    this.parsedCache.set(id, { parsed, at: Date.now() });
+    if (this.parsedCache.size > 60) {
+      const oldest = [...this.parsedCache.entries()].sort((a, b) => a[1].at - b[1].at)[0][0];
+      this.parsedCache.delete(oldest);
+    }
+    return parsed;
+  }
+
+  async openMessage(id) {
+    const parsed = await this._parsed(id);
+    const summary = this._findSummary(id) || {};
+    const attachments = (parsed.attachments || []).map((a, index) => ({
+      index, filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType, size: a.size || (a.content ? a.content.length : 0),
+      inline: !!(a.cid && a.contentDisposition !== 'attachment' && /^image\//.test(a.contentType || ''))
+    }));
+    let body;
+    if (parsed.html) body = sanitizeEmail(parsed.html, parsed.attachments || []);
+    else body = { html: textToHtml(parsed.text || ''), remoteCount: 0 };
+    const from = (parsed.from && parsed.from.value && parsed.from.value[0]) || summary.from || {};
+    const list = v => (v && v.value ? v.value : []).map(a => ({ name: a.name || '', address: (a.address || '').toLowerCase() }));
+    const settings = this.settings();
+    if (settings.markReadOnOpen && summary.flags && !summary.flags.seen) this.setFlags([id], { seen: true }).catch(() => {});
+    const refs = parsed.references ? (Array.isArray(parsed.references) ? parsed.references : [parsed.references]) : [];
+    return {
+      id,
+      accountId: summary.accountId || splitId(id).accountId,
+      subject: parsed.subject || summary.subject || '',
+      from: { name: from.name || '', address: (from.address || '').toLowerCase() },
+      to: list(parsed.to), cc: list(parsed.cc), replyTo: list(parsed.replyTo),
+      date: parsed.date ? parsed.date.getTime() : summary.date,
+      html: body.html,
+      remoteCount: body.remoteCount,
+      trustedSender: settings.loadRemoteImages || settings.trustedSenders.includes((from.address || '').toLowerCase()),
+      text: (parsed.text || '').slice(0, 20000),
+      attachments: attachments.filter(a => !a.inline),
+      messageId: parsed.messageId || summary.messageId || null,
+      references: refs,
+      flags: summary.flags || { seen: true },
+      unsubscribe: (() => { const u = unsubscribeInfo(parsed.headerLines); return u ? { oneClick: u.oneClick, mail: !!u.mailto, web: !!u.http } : null; })()
+    };
+  }
+
+  /**
+   * Read the newest messages ahead of time so they open instantly. Runs one at a time so it
+   * never holds up what you're doing.
+   */
+  async prefetch(ids) {
+    for (const id of (ids || []).slice(0, 8)) {
+      if (this.parsedCache.has(id) || !this._findSummary(id)) continue;
+      try { await this._parsed(id); } catch { /* it'll load when opened */ }
+    }
+    return true;
+  }
+
+  /** Every message in a conversation, oldest first. Gmail also pulls your own replies from All Mail. */
+  async openThread(messageIds) {
+    const summaries = messageIds.map(id => this._findSummary(id)).filter(Boolean);
+    let extra = [];
+    const first = summaries[0];
+    if (first && first.gmThreadId) {
+      const acc = this.accounts.get(first.accountId);
+      try {
+        const all = await acc.gmailThread(first.gmThreadId);
+        const have = new Set(summaries.map(s => s.messageId));
+        extra = all.filter(m => !have.has(m.messageId));
+        const c = this.cache.get(first.accountId);
+        for (const m of extra) {
+          c[m.path] = c[m.path] || { uidValidity: '', messages: {} };
+          c[m.path].messages[m.uid] = m;
+        }
+      } catch { /* show what we have */ }
+    }
+    const all = [...summaries, ...extra].sort((a, b) => a.date - b.date);
+    return Promise.all(all.map(async s => {
+      try { return await this.openMessage(s.id); }
+      catch (err) { return { id: s.id, error: friendlyError(err), subject: s.subject, from: s.from, date: s.date, to: s.to || [], cc: [], html: '', attachments: [] }; }
+    }));
+  }
+
+  trustSender(address) {
+    const s = this.settings();
+    const a = String(address || '').toLowerCase();
+    if (a && !s.trustedSenders.includes(a)) this.setSettings({ trustedSenders: [...s.trustedSenders, a] });
+    return true;
+  }
+
+  async attachment(id, index) {
+    const parsed = await this._parsed(id);
+    const a = (parsed.attachments || [])[index];
+    if (!a) throw new Error('Attachment not found.');
+    return { filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType, content: a.content };
+  }
+
+  // ---------- actions ----------
+
+  _byFolder(ids) {
+    const groups = new Map();
+    for (const id of ids) {
+      const { accountId, path: folder, uid } = splitId(id);
+      const k = `${accountId}|${folder}`;
+      if (!groups.has(k)) groups.set(k, { accountId, folder, uids: [], ids: [] });
+      groups.get(k).uids.push(uid);
+      groups.get(k).ids.push(id);
+    }
+    return [...groups.values()];
+  }
+
+  async setFlags(ids, changes) {
+    for (const g of this._byFolder(ids)) {
+      await this.accounts.get(g.accountId).setFlags(g.folder, g.uids, changes);
+      for (const id of g.ids) this._patchCached(id, m => { m.flags = { ...m.flags, ...changes }; });
+    }
+    this.emit('changed', {});
+    return true;
+  }
+
+  async _moveTo(ids, use) {
+    const moved = [];
+    for (const g of this._byFolder(ids)) {
+      const acc = this.accounts.get(g.accountId);
+      let dest = use.startsWith('\\') ? await acc.folderFor(use) : use;
+      if (!dest && use === '\\Archive') dest = await acc.folderFor('\\All');
+      if (!dest) throw new Error(use === '\\Archive' ? 'This account has no Archive folder.' : `This account has no ${use.slice(1)} folder.`);
+      if (dest === g.folder) continue;
+      await acc.move(g.folder, g.uids, dest);
+      for (const id of g.ids) { this._dropCached(id); moved.push(id); }
+    }
+    this.emit('changed', {});
+    return moved;
+  }
+
+  archive(ids) { return this._moveTo(ids, '\\Archive'); }
+  trash(ids) { return this._moveTo(ids, '\\Trash'); }
+  spam(ids) { return this._moveTo(ids, '\\Junk'); }
+  moveTo(ids, folder) { return this._moveTo(ids, folder); }
+
+  snooze(ids, until) {
+    const snoozed = this.config.get('snoozed');
+    for (const id of ids) {
+      const summary = this._findSummary(id);
+      if (summary) snoozed[id] = { until: Number(until), summary };
+    }
+    this.config.set('snoozed', snoozed);
+    this.config.flush();
+    this.emit('changed', {});
+    return true;
+  }
+
+  unsnooze(ids) {
+    const snoozed = this.config.get('snoozed');
+    for (const id of ids) delete snoozed[id];
+    this.config.set('snoozed', snoozed);
+    this.config.flush();
+    this.emit('changed', {});
+    return true;
+  }
+
+  async _wakeSnoozed() {
+    const snoozed = this.config.get('snoozed');
+    const due = Object.entries(snoozed).filter(([, s]) => s.until <= Date.now());
+    if (!due.length) return;
+    for (const [id] of due) delete snoozed[id];
+    this.config.set('snoozed', snoozed);
+    this.config.flush();
+    try { await this.setFlags(due.map(([id]) => id), { seen: false }); } catch { /* the message may be gone */ }
+    this.emit('snooze-woke', due.map(([, s]) => s.summary));
+    this.emit('changed', {});
+  }
+
+  // ---------- sending ----------
+
+  async send(draft) {
+    const cfg = this.config.get('accounts').find(a => a.id === draft.accountId);
+    if (!cfg) throw new Error('Choose an account to send from.');
+    const clean = list => (list || []).filter(a => a && /^[^@\s]+@[^@\s]+$/.test(a.address));
+    const to = clean(draft.to), cc = clean(draft.cc), bcc = clean(draft.bcc);
+    if (!to.length && !cc.length && !bcc.length) throw new Error('Add at least one recipient.');
+    const attachments = (draft.attachments || []).filter(a => a.path).map(a => ({ filename: a.filename, path: a.path }));
+    for (const f of draft.forwardAttachments || []) {
+      const a = await this.attachment(f.fromMessage, f.index);
+      attachments.push({ filename: a.filename, content: a.content, contentType: a.contentType });
+    }
+    const auth = await this._auth(cfg);
+    let result;
+    try {
+      result = await smtp.send(cfg, auth, {
+        from: { name: cfg.name, address: cfg.email }, to, cc, bcc,
+        subject: draft.subject, html: draft.html, text: draft.text,
+        inReplyTo: draft.inReplyTo, references: draft.references, attachments
+      });
+    } catch (err) {
+      throw new Error(friendlyError(err));
+    }
+    const preset = PROVIDERS[cfg.provider];
+    const acc = this.accounts.get(cfg.id);
+    if (!(preset && preset.sentIsAutomatic)) {
+      try {
+        const sent = await acc.folderFor('\\Sent');
+        if (sent) await acc.append(sent, result.raw, ['\\Seen']);
+      } catch { /* sent fine; saving a copy failed */ }
+    }
+    if (draft.replyToId) this.setFlags([draft.replyToId], { answered: true }).catch(() => {});
+    if (!draft.noLearn) this._learnContacts([{ to, cc, from: null, date: Date.now() }]);
+    return { ok: true, messageId: result.info && result.info.messageId };
+  }
+
+  // ---------- unsubscribe ----------
+
+  /**
+   * Stop a newsletter. One-click senders are told directly; senders that take an email get one
+   * from your account; the rest open their page in the browser.
+   */
+  async unsubscribe(id) {
+    const parsed = await this._parsed(id);
+    const info = unsubscribeInfo(parsed.headerLines);
+    if (!info) throw new Error('This email has no unsubscribe link.');
+    if (info.oneClick) {
+      const res = await fetch(info.http, {
+        method: 'POST', redirect: 'follow', signal: AbortSignal.timeout(15000),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click'
+      });
+      if (res.ok) return { done: 'one-click' };
+    }
+    if (info.mailto) {
+      const m = parseMailto(info.mailto);
+      if (/^[^@\s]+@[^@\s]+$/.test(m.address)) {
+        const { accountId } = splitId(id);
+        await this.send({ accountId, to: [{ address: m.address }], subject: m.subject, text: m.body, html: `<p>${m.body.replace(/[<>&]/g, '')}</p>`, noLearn: true });
+        return { done: 'email' };
+      }
+    }
+    if (info.http) { await this.openExternal(info.http); return { done: 'browser' }; }
+    throw new Error('The sender did not accept the request. Try the link at the bottom of the email.');
+  }
+
+  // ---------- send later ----------
+
+  _outbox() { return this.config.get('outbox') || {}; }
+
+  listScheduled() {
+    return Object.values(this._outbox()).sort((a, b) => a.at - b.at).map(o => ({
+      id: o.id, at: o.at, accountId: o.draft.accountId, to: o.draft.to || [], cc: o.draft.cc || [], subject: o.draft.subject || '', error: o.error || null
+    }));
+  }
+
+  scheduleSend(draft, at) {
+    const when = Number(at);
+    if (!Number.isFinite(when) || when < Date.now() - 60e3 || when > Date.now() + 366 * 864e5) throw new Error('Pick a time in the future.');
+    if (!this.config.get('accounts').some(a => a.id === draft.accountId)) throw new Error('Choose an account to send from.');
+    const id = crypto.randomBytes(6).toString('hex');
+    const outbox = { ...this._outbox(), [id]: { id, at: when, draft, created: Date.now() } };
+    this.config.set('outbox', outbox);
+    this.config.flush();
+    this.emit('outbox', this.listScheduled());
+    this._armOutbox();
+    return { id, at: when };
+  }
+
+  /** Take a scheduled message back; returns it so it can be edited. */
+  cancelScheduled(id) {
+    const outbox = { ...this._outbox() };
+    const item = outbox[id];
+    if (!item || this._outboxBusy.has(id)) return null;
+    delete outbox[id];
+    this.config.set('outbox', outbox);
+    this.config.flush();
+    this.emit('outbox', this.listScheduled());
+    return item.draft;
+  }
+
+  async sendScheduledNow(id) {
+    const item = this._outbox()[id];
+    if (!item) return false;
+    item.at = Date.now();
+    item.error = null;
+    await this._runOutbox();
+    return true;
+  }
+
+  _armOutbox() {
+    clearTimeout(this._outboxTimer);
+    const next = Math.min(...Object.values(this._outbox()).filter(o => !o.error).map(o => o.at));
+    if (!Number.isFinite(next)) return;
+    this._outboxTimer = setTimeout(() => this._runOutbox().catch(() => {}), Math.max(0, Math.min(next - Date.now(), 30 * 1000)));
+    if (this._outboxTimer.unref) this._outboxTimer.unref();
+  }
+
+  async _runOutbox() {
+    const due = Object.values(this._outbox()).filter(o => o.at <= Date.now() && !o.error && !this._outboxBusy.has(o.id));
+    for (const o of due) {
+      this._outboxBusy.add(o.id);
+      try {
+        await this.send(o.draft);
+        const outbox = { ...this._outbox() };
+        delete outbox[o.id];
+        this.config.set('outbox', outbox);
+        this.emit('scheduled-sent', { id: o.id, to: o.draft.to || [], subject: o.draft.subject || '' });
+      } catch (err) {
+        const outbox = { ...this._outbox() };
+        if (outbox[o.id]) outbox[o.id] = { ...outbox[o.id], error: err.message || String(err) };
+        this.config.set('outbox', outbox);
+        this.emit('scheduled-failed', { id: o.id, subject: o.draft.subject || '', error: err.message || String(err) });
+      } finally {
+        this._outboxBusy.delete(o.id);
+        this.config.flush();
+        this.emit('outbox', this.listScheduled());
+      }
+    }
+    this._armOutbox();
+  }
+
+  async close() {
+    clearInterval(this._snoozeTimer);
+    clearTimeout(this._outboxTimer);
+    this.config.flush();
+    await Promise.all([...this.accounts.values()].map(a => a.close()));
+  }
+}
+
+module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS };

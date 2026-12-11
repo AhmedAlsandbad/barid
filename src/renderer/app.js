@@ -1,0 +1,775 @@
+import { h, fill, icon, logo, avatar, displayName, fmtDate, fmtSize, toast, popover, closePopover, extColor } from './util.js';
+import { openCompose, handleMailto } from './compose.js';
+import { applyTheme, palette } from './themes.js';
+import { openSettings, openAddAccount, showWelcome, hideWelcome, showShortcuts } from './settings.js';
+
+const api = window.barid;
+
+export const S = {
+  accounts: [],
+  settings: {},
+  view: { kind: 'unified', box: 'inbox' },
+  accountFilter: null,
+  threads: [],
+  messages: {},
+  errors: [],
+  selected: null,          // thread id
+  multi: new Set(),        // thread ids (cmd-click)
+  thread: null,            // opened messages (details)
+  threadFor: null,
+  loading: false,
+  folders: {},
+  expanded: new Set(),
+  query: '',
+  searchMode: false,
+  status: {},
+  lastSync: 0,
+  inboxUnread: 0,
+  scheduled: []
+};
+
+const BOXES = [
+  { box: 'inbox', label: 'Inbox', icon: 'inbox' },
+  { box: 'unread', label: 'Unread', icon: 'unread' },
+  { box: 'vip', label: 'VIP', icon: 'crown' },
+  { box: 'flagged', label: 'Starred', icon: 'star' },
+  { box: 'snoozed', label: 'Snoozed', icon: 'clock' },
+  { box: 'scheduled', label: 'Scheduled', icon: 'sendLater' },
+  { box: 'sent', label: 'Sent', icon: 'send' },
+  { box: 'attachments', label: 'Attachments', icon: 'clip' }
+];
+const SPECIAL_ICON = { '\\Inbox': 'inbox', '\\Sent': 'send', '\\Drafts': 'draft', '\\Trash': 'trash', '\\Junk': 'spam', '\\Archive': 'archive', '\\All': 'archive', '\\Flagged': 'star' };
+
+const $ = id => document.getElementById(id);
+const acct = id => S.accounts.find(a => a.id === id);
+
+// ---------------------------------------------------------------- data
+
+export async function reloadAccounts() {
+  S.accounts = await api.call('listAccounts');
+  if (!S.accounts.length) { showWelcome(); renderAll(); return; }
+  hideWelcome();
+  renderSidebar();
+  for (const a of S.accounts) loadFolders(a.id);
+}
+
+async function loadFolders(accountId) {
+  try {
+    S.folders[accountId] = await api.call('folders', accountId);
+    S.status[accountId] = { state: 'online' };
+  } catch (err) {
+    S.status[accountId] = { state: 'error', error: cleanErr(err) };
+  }
+  renderSidebar();
+}
+
+export function cleanErr(err) {
+  return String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
+let loadSeq = 0;
+export async function loadView({ silent = false, cachedFirst = false } = {}) {
+  const seq = ++loadSeq;
+  if (S.searchMode && S.query) return runSearch(S.query);
+  if (S.view.kind === 'unified' && S.view.box === 'scheduled') {
+    S.scheduled = await api.call('listScheduled');
+    S.threads = []; S.errors = [];
+    renderList(); renderSidebar();
+    return;
+  }
+  if (!silent) { S.loading = true; renderListHead(); }
+  try {
+    if (cachedFirst) {
+      const cached = await api.call('loadView', S.view, { cachedOnly: true });
+      if (seq === loadSeq && Object.keys(cached.messages).length) applyResult(cached);
+    }
+    const res = await api.call('loadView', S.view);
+    if (seq !== loadSeq) return;
+    applyResult(res);
+    S.lastSync = Date.now();
+    // read the newest conversations ahead of time so they open instantly
+    api.call('prefetch', visibleThreads().slice(0, 6).map(t => t.latestId)).catch(() => {});
+  } catch (err) {
+    toast(cleanErr(err), { error: true });
+  } finally {
+    if (seq === loadSeq) { S.loading = false; renderListHead(); renderSidebarFoot(); }
+  }
+}
+
+function applyResult(res) {
+  S.threads = res.threads;
+  S.messages = res.messages;
+  S.errors = res.errors || [];
+  for (const e of S.errors) S.status[e.accountId] = { state: 'error', error: e.error };
+  if (S.view.kind === 'unified' && S.view.box === 'inbox') S.inboxUnread = S.threads.reduce((n, t) => n + (t.unread ? 1 : 0), 0);
+  if (S.selected && !S.threads.find(t => t.id === S.selected)) {
+    // the conversation got a new id (new reply) — follow it by its messages
+    const prev = S.threadFor;
+    const again = prev && S.threads.find(t => t.messageIds.some(id => prev.includes(id)));
+    S.selected = again ? again.id : null;
+    if (!again) { S.thread = null; S.threadFor = null; renderReader(); }
+  }
+  renderList();
+  renderSidebar();
+}
+
+function visibleThreads() {
+  let list = S.threads;
+  if (S.accountFilter && S.view.kind === 'unified') list = list.filter(t => t.accountId === S.accountFilter);
+  const q = S.query.trim().toLowerCase();
+  if (q && !S.searchMode) {
+    list = list.filter(t => t.messageIds.some(id => {
+      const m = S.messages[id];
+      return m && `${m.subject} ${m.from.name} ${m.from.address} ${m.preview}`.toLowerCase().includes(q);
+    }));
+  }
+  return list;
+}
+
+async function runSearch(q) {
+  S.searchMode = true;
+  S.loading = true;
+  renderListHead();
+  try {
+    const res = await api.call('search', q, S.view.kind === 'folder' ? S.view.accountId : S.accountFilter);
+    applyResult(res);
+  } catch (err) {
+    toast(cleanErr(err), { error: true });
+  } finally {
+    S.loading = false;
+    renderListHead();
+  }
+}
+
+export function setView(view) {
+  S.view = view;
+  S.selected = null; S.multi.clear(); S.thread = null; S.threadFor = null;
+  S.searchMode = false; S.query = '';
+  S.threads = []; S.messages = {};
+  renderAll();
+  loadView({ cachedFirst: true });
+}
+
+// ---------------------------------------------------------------- sidebar
+
+function renderSidebar() {
+  const sb = $('sidebar');
+  fill(sb, 
+    h('div', { class: 'sidebar-top drag' }),
+    h('button', { class: 'compose-btn', onclick: () => openCompose({ mode: 'new' }) }, icon('compose'), 'New message'),
+    h('nav', { class: 'nav' },
+      h('h6', null, 'All inboxes'),
+      BOXES.map(b => {
+        const active = S.view.kind === 'unified' && S.view.box === b.box;
+        const count = b.box === 'inbox' ? S.inboxUnread : b.box === 'scheduled' ? S.scheduled.length : null;
+        if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
+        return h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
+          icon(b.icon), h('span', { class: 'label' }, b.label), count ? h('span', { class: 'count' }, count) : null);
+      }),
+      h('h6', null, 'Accounts'),
+      S.accounts.map(renderAccountNav),
+      h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account'))
+    ),
+    h('div', { class: 'sidebar-foot', id: 'sidebarFoot' })
+  );
+  renderSidebarFoot();
+}
+
+function renderAccountNav(a) {
+  const open = S.expanded.has(a.id);
+  const st = S.status[a.id] || a.status || {};
+  const folders = S.folders[a.id] || [];
+  const inbox = folders.find(f => f.specialUse === '\\Inbox');
+  const isActive = p => S.view.kind === 'folder' && S.view.accountId === a.id && S.view.path === p;
+  return [
+    h('button', {
+      class: 'nav-item' + (open ? ' open' : ''), title: a.email,
+      onclick: () => { open ? S.expanded.delete(a.id) : S.expanded.add(a.id); if (!open && !S.folders[a.id]) loadFolders(a.id); renderSidebar(); }
+    },
+    icon('chevron', 'chev'), h('span', { class: 'dot', style: { background: a.color } }),
+    h('span', { class: 'label' }, a.label || a.email),
+    st.state === 'error' ? h('span', { class: 'acct-err', title: st.error }, '!') : (inbox && inbox.unseen ? h('span', { class: 'count' }, inbox.unseen) : null)),
+    open ? folders.map(f => h('button', {
+      class: 'nav-item sub' + (isActive(f.path) ? ' active' : ''),
+      style: f.depth ? { paddingLeft: 32 + f.depth * 12 + 'px' } : null,
+      onclick: () => setView({ kind: 'folder', accountId: a.id, path: f.path, name: f.name })
+    }, icon(SPECIAL_ICON[f.specialUse] || 'folder'), h('span', { class: 'label' }, folderLabel(f)), f.unseen && f.specialUse !== '\\Sent' && f.specialUse !== '\\Trash' ? h('span', { class: 'count' }, f.unseen) : null)) : null,
+    open && st.state === 'error' ? h('div', { class: 'acct-err', style: { padding: '2px 12px 6px 32px' } }, st.error, ' ', h('button', { class: 'link-btn', onclick: () => openSettings('accounts', a.id) }, 'Fix')) : null
+  ];
+}
+
+function folderLabel(f) {
+  if (f.specialUse === '\\Inbox') return 'Inbox';
+  if (f.specialUse === '\\All') return 'All Mail';
+  return f.name;
+}
+
+function renderSidebarFoot() {
+  const foot = $('sidebarFoot');
+  if (!foot) return;
+  fill(foot, 
+    h('button', { class: 'icon-btn', title: 'Settings (⌘,)', onclick: () => openSettings() }, icon('settings')),
+    h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh')),
+    h('span', { class: 'sync-note' }, S.loading ? 'Checking mail…' : (S.lastSync ? `Updated ${fmtDate(S.lastSync)}` : ''))
+  );
+}
+
+// ---------------------------------------------------------------- list
+
+function viewTitle() {
+  if (S.searchMode) return 'Search';
+  if (S.view.kind === 'folder') return S.view.name === 'INBOX' ? 'Inbox' : (S.view.name || S.view.path);
+  return (BOXES.find(b => b.box === S.view.box) || {}).label || 'Inbox';
+}
+
+function renderListHead() {
+  const head = $('listHead');
+  if (!head) return renderList();
+  const sub = S.view.kind === 'folder' ? (acct(S.view.accountId) || {}).label : (S.accounts.length > 1 ? 'All accounts' : '');
+  fill(head, 
+    h('h1', null, viewTitle(), sub ? h('span', { class: 'sub' }, sub) : null),
+    h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh'))
+  );
+  const bar = $('loadingBar');
+  if (bar) bar.classList.toggle('hidden', !S.loading);
+}
+
+export function renderList() {
+  const pane = $('listPane');
+  const threads = visibleThreads();
+  const searchInput = h('input', {
+    id: 'searchInput', placeholder: S.accounts.length > 1 ? 'Search all mail' : 'Search mail', value: S.query, spellcheck: false,
+    oninput: e => { S.query = e.target.value; if (!S.query) { S.searchMode = false; loadView({ silent: true }); } else renderRows(); },
+    onkeydown: e => {
+      if (e.key === 'Enter' && S.query.trim()) runSearch(S.query.trim());
+      if (e.key === 'Escape') { clearSearch(); e.target.blur(); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); e.target.blur(); move(1); }
+    }
+  });
+  fill(pane, 
+    h('div', { class: 'loading-bar' + (S.loading ? '' : ' hidden'), id: 'loadingBar' }),
+    h('div', { class: 'list-head drag', id: 'listHead' }),
+    h('div', { class: 'search' }, icon('search'), searchInput, S.query ? h('button', { class: 'icon-btn clear', title: 'Clear', onclick: clearSearch }, icon('x')) : null),
+    S.view.kind === 'unified' && S.accounts.length > 1 && !S.searchMode ? h('div', { class: 'filters' },
+      h('button', { class: 'chip' + (!S.accountFilter ? ' on' : ''), onclick: () => { S.accountFilter = null; renderList(); } }, 'All'),
+      S.accounts.map(a => h('button', { class: 'chip' + (S.accountFilter === a.id ? ' on' : ''), onclick: () => { S.accountFilter = S.accountFilter === a.id ? null : a.id; renderList(); } },
+        h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email))) : null,
+    S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`)) : null,
+    S.errors.length ? h('div', { class: 'banner' }, icon('spam'),
+      h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked.`),
+      h('button', { class: 'link-btn', onclick: () => openSettings('accounts', S.errors[0].accountId) }, 'Fix')) : null,
+    h('div', { class: 'list', id: 'list', tabIndex: 0 })
+  );
+  renderListHead();
+  renderRows();
+}
+
+function clearSearch() {
+  S.query = ''; S.searchMode = false;
+  renderList();
+  loadView({ silent: true });
+}
+
+function renderScheduled(list) {
+  if (!S.scheduled.length) {
+    fill(list, h('div', { class: 'empty' }, icon('sendLater'), h('b', null, 'Nothing scheduled'), 'Use the arrow next to Send to send a message later.'));
+    return;
+  }
+  fill(list, ...S.scheduled.map(o => {
+    const a = acct(o.accountId) || {};
+    const first = o.to[0] || o.cc[0];
+    return h('div', { class: 'row sched' },
+      avatar(first),
+      h('div', { class: 'main' },
+        h('div', { class: 'top' }, h('span', { class: 'who', dir: 'auto' }, o.to.map(displayName).join(', ') || '(no recipient)'),
+          h('span', { class: 'when' + (o.error ? ' bad' : '') }, o.error ? 'Not sent' : fmtDate(o.at, true))),
+        h('div', { class: 'subj', dir: 'auto' }, o.subject || '(no subject)'),
+        h('div', { class: 'prev' }, o.error ? h('span', { class: 'err-inline' }, o.error) : `From ${a.label || a.email || ''}`),
+        h('div', { class: 'sched-actions' },
+          h('button', { class: 'btn', onclick: () => api.call('sendScheduledNow', o.id).then(() => toast('Sending now')).catch(err => toast(cleanErr(err), { error: true })) }, icon('send'), 'Send now'),
+          h('button', { class: 'btn', onclick: async () => { const d = await api.call('cancelScheduled', o.id); if (d) openCompose(draftToCompose(d)); } }, icon('compose'), 'Edit'),
+          h('button', { class: 'btn danger', onclick: async () => { if (await api.confirm('Cancel this scheduled email?', 'It will not be sent.', 'Cancel email')) api.call('cancelScheduled', o.id); } }, icon('trash'), 'Cancel'))));
+  }));
+}
+
+/** A message taken back from the outbox, ready to edit again. */
+export function draftToCompose(d) {
+  return { mode: 'new', restore: d, accountId: d.accountId };
+}
+
+function renderRows() {
+  const list = $('list');
+  if (S.view.kind === 'unified' && S.view.box === 'scheduled' && !S.searchMode) { if (list) renderScheduled(list); return; }
+  if (!list) return;
+  const threads = visibleThreads();
+  if (!threads.length) {
+    fill(list, S.loading && !S.threads.length ? h('div', { class: 'empty' }, 'Loading your mail…') : h('div', { class: 'empty' },
+      icon(S.searchMode ? 'search' : 'mailOpen'),
+      h('b', null, S.searchMode || S.query ? 'Nothing found' : ({ snoozed: 'Nothing snoozed', vip: 'No mail from VIPs', attachments: 'No attachments' }[S.view.box] || 'All caught up')),
+      S.searchMode || S.query ? 'Try other words, or press Enter to search the server.' : ({ snoozed: 'Snooze a message and it comes back when you choose.', vip: 'Open a message and press the crown to make the sender a VIP.', attachments: 'Files in your recent mail show up here.' }[S.view.box] || 'No messages here.')));
+    return;
+  }
+  const multiAccount = S.accounts.length > 1 && S.view.kind === 'unified';
+  const frag = document.createDocumentFragment();
+  for (const t of threads) frag.appendChild(threadRow(t, multiAccount));
+  fill(list, frag);
+}
+
+const isVip = p => !!(p && p.address && (S.settings.vip || []).includes(p.address));
+
+async function toggleVip(person) {
+  const vip = S.settings.vip || [];
+  const on = vip.includes(person.address);
+  await api.call('setSettings', { vip: on ? vip.filter(x => x !== person.address) : [...vip, person.address] });
+  toast(on ? `${displayName(person)} is no longer a VIP` : `${displayName(person)} is now a VIP`);
+}
+
+function threadRow(t, multiAccount) {
+  const latest = S.messages[t.latestId] || {};
+  const a = acct(t.accountId) || {};
+  const isSent = S.view.box === 'sent' || (S.view.kind === 'folder' && /sent/i.test(S.view.path));
+  const people = isSent ? (latest.to || []).map(displayName) : t.senders;
+  const who = people.length > 2 ? `${people[0]}, ${people[1]} +${people.length - 2}` : people.join(', ');
+  const person = isSent ? (latest.to || [])[0] : latest.from;
+  const sel = S.selected === t.id || S.multi.has(t.id);
+  const row = h('div', {
+    class: 'row' + (t.unread ? ' unread' : '') + (sel ? ' sel' : ''), dataset: { id: t.id },
+    onclick: e => onRowClick(e, t)
+  },
+  multiAccount ? h('span', { class: 'acct-bar', style: { background: a.color } }) : null,
+  t.unread ? h('span', { class: 'unread-dot' }) : null,
+  avatar(person),
+  h('div', { class: 'main' },
+    h('div', { class: 'top' },
+      h('span', { class: 'who', dir: 'auto' }, isVip(latest.from) && !isSent ? icon('crown', 'vip-mark') : null, who || '(unknown)'),
+      t.count > 1 ? h('span', { class: 'count-pill' }, t.count) : null,
+      h('span', { class: 'badges' }, t.hasAttachments ? icon('clip') : null, t.flagged ? icon('starFill', 'star') : null),
+      h('span', { class: 'when' }, latest.snoozedUntil ? '' : fmtDate(t.date))),
+    h('div', { class: 'subj', dir: 'auto' }, t.subject || '(no subject)'),
+    h('div', { class: 'prev', dir: 'auto' },
+      latest.snoozedUntil ? h('span', { class: 'snz' }, `Back ${fmtDate(latest.snoozedUntil, true)} · `) : null,
+      latest.preview || '')),
+  h('div', { class: 'hover-actions', onclick: e => e.stopPropagation() },
+    S.view.box === 'snoozed'
+      ? h('button', { class: 'icon-btn', title: 'Unsnooze', onclick: () => act('unsnooze', [t]) }, icon('inbox'))
+      : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
+    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
+    h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive')),
+    h('button', { class: 'icon-btn', title: 'Delete (#)', onclick: () => act('trash', [t]) }, icon('trash')))
+  );
+  return row;
+}
+
+function onRowClick(e, t) {
+  if (e.metaKey || e.ctrlKey) {
+    if (S.selected && !S.multi.size) S.multi.add(S.selected);
+    S.multi.has(t.id) ? S.multi.delete(t.id) : S.multi.add(t.id);
+    S.selected = null;
+    renderRows(); renderReader();
+    return;
+  }
+  if (e.shiftKey && (S.selected || S.multi.size)) {
+    const list = visibleThreads();
+    const anchor = S.selected || [...S.multi].pop();
+    const i = list.findIndex(x => x.id === anchor), j = list.findIndex(x => x.id === t.id);
+    S.multi = new Set(list.slice(Math.min(i, j), Math.max(i, j) + 1).map(x => x.id));
+    S.selected = null;
+    renderRows(); renderReader();
+    return;
+  }
+  S.multi.clear();
+  openThread(t);
+}
+
+// ---------------------------------------------------------------- reading
+
+export async function openThread(t) {
+  S.selected = t.id;
+  S.threadFor = t.messageIds;
+  S.thread = null;
+  renderRows();
+  renderReader(true);
+  document.querySelector(`.row[data-id="${CSS.escape(t.id)}"]`)?.scrollIntoView({ block: 'nearest' });
+  try {
+    const msgs = await api.call('openThread', t.messageIds);
+    if (S.selected !== t.id) return;
+    S.thread = msgs;
+    if (S.settings.markReadOnOpen && t.unread) {
+      t.unread = 0;
+      for (const id of t.messageIds) if (S.messages[id]) S.messages[id].flags.seen = true;
+      if (S.view.kind === 'unified' && S.view.box === 'inbox') S.inboxUnread = Math.max(0, S.inboxUnread - 1);
+      renderRows(); renderSidebar();
+    }
+    renderReader();
+    const list = visibleThreads();
+    const i = list.findIndex(x => x.id === t.id);
+    const near = [list[i + 1], list[i - 1]].filter(Boolean).map(x => x.latestId);
+    if (near.length) api.call('prefetch', near).catch(() => {});
+  } catch (err) {
+    if (S.selected === t.id) { S.thread = [{ error: cleanErr(err) }]; renderReader(); }
+  }
+}
+
+function currentThread() { return S.threads.find(t => t.id === S.selected); }
+function selectedThreads() {
+  if (S.multi.size) return S.threads.filter(t => S.multi.has(t.id));
+  const t = currentThread();
+  return t ? [t] : [];
+}
+
+function closeReader() {
+  S.selected = null; S.thread = null;
+  renderRows(); renderReader();
+  $('list')?.focus();
+}
+
+function renderReader(loading = false) {
+  const r = $('reader');
+  document.body.classList.toggle('reading', !!currentThread() || S.multi.size > 1);
+  const sel = selectedThreads();
+  if (S.multi.size > 1) {
+    fill(r, h('div', { class: 'toolbar drag' }), h('div', { class: 'reader-empty' },
+      h('b', null, `${S.multi.size} conversations selected`),
+      h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } },
+        h('button', { class: 'btn', onclick: () => act('archive', sel) }, icon('archive'), 'Archive'),
+        h('button', { class: 'btn', onclick: () => act('read', sel) }, icon('mailOpen'), 'Mark read'),
+        h('button', { class: 'btn', onclick: e => snoozeMenu(e.currentTarget, sel) }, icon('clock'), 'Snooze'),
+        h('button', { class: 'btn danger', onclick: () => act('trash', sel) }, icon('trash'), 'Delete'))));
+    return;
+  }
+  const t = currentThread();
+  if (!t) {
+    fill(r, h('div', { class: 'toolbar drag' }), h('div', { class: 'reader-empty' }, logo(),
+      h('b', null, S.accounts.length ? 'No message selected' : 'Welcome to Barid'),
+      h('span', { class: 'kbd-hint' }, 'Press ', h('kbd', null, 'C'), ' to write, ', h('kbd', null, 'J'), ' ', h('kbd', null, 'K'), ' to move, ', h('kbd', null, '?'), ' for all shortcuts')));
+    return;
+  }
+  const latest = S.messages[t.latestId] || {};
+  const isSnoozed = S.view.box === 'snoozed';
+  const tb = h('div', { class: 'toolbar drag' },
+    h('button', { class: 'icon-btn back-btn', title: 'Back to list (Esc)', onclick: closeReader }, icon('back')),
+    h('button', { class: 'icon-btn', title: 'Reply (r)', onclick: () => reply('reply') }, icon('reply')),
+    h('button', { class: 'icon-btn', title: 'Reply all (a)', onclick: () => reply('replyAll') }, icon('replyAll')),
+    h('button', { class: 'icon-btn', title: 'Forward (f)', onclick: () => reply('forward') }, icon('forward')),
+    h('span', { class: 'sep' }),
+    h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive')),
+    h('button', { class: 'icon-btn', title: 'Delete (#)', onclick: () => act('trash', [t]) }, icon('trash')),
+    h('button', { class: 'icon-btn', title: 'Junk (!)', onclick: () => act('spam', [t]) }, icon('spam')),
+    h('button', { class: 'icon-btn', title: 'Move to folder (v)', onclick: e => moveMenu(e.currentTarget, [t]) }, icon('move')),
+    h('span', { class: 'sep' }),
+    isSnoozed
+      ? h('button', { class: 'icon-btn', title: 'Unsnooze', onclick: () => act('unsnooze', [t]) }, icon('inbox'))
+      : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
+    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
+    h('button', { class: 'icon-btn', title: 'Mark unread (u)', onclick: () => act('unread', [t]) }, icon('unread')),
+    h('span', { class: 'spacer' })
+  );
+  const a = acct(t.accountId) || {};
+  const body = h('div', { class: 'read-scroll', id: 'readScroll' },
+    h('h2', { class: 'read-subject', dir: 'auto' }, t.subject || '(no subject)'),
+    h('div', { class: 'read-meta' }, h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email || '',
+      t.count > 1 ? ` · ${t.count} messages` : '', latest.snoozedUntil ? ` · snoozed until ${fmtDate(latest.snoozedUntil, true)}` : ''));
+  if (loading || !S.thread) body.appendChild(h('div', { class: 'empty' }, 'Opening…'));
+  else {
+    const n = S.thread.length;
+    S.thread.forEach((m, i) => body.appendChild(messageCard(m, i === n - 1 || (!m.flags?.seen && i >= n - 3))));
+    body.appendChild(h('div', { class: 'quick-reply', onclick: () => reply('reply') }, icon('reply'),
+      h('span', { class: 'grow' }, `Reply to ${displayName(S.thread[n - 1]?.from) || 'sender'}…`),
+      h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); reply('replyAll'); } }, 'Reply all'),
+      h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); reply('forward'); } }, 'Forward')));
+  }
+  fill(r, tb, body);
+}
+
+function messageCard(m, expanded) {
+  if (m.error && !m.from) return h('div', { class: 'msg' }, h('div', { class: 'error-box' }, m.error));
+  const card = h('div', { class: 'msg' + (expanded ? '' : ' collapsed') });
+  const recipients = [...(m.to || []), ...(m.cc || [])].map(displayName).join(', ');
+  const head = h('div', { class: 'msg-head' },
+    avatar(m.from),
+    h('div', { class: 'who' },
+      h('div', null, h('span', { class: 'name', dir: 'auto' }, displayName(m.from)), m.from?.name ? h('span', { class: 'addr' }, m.from.address) : null),
+      expanded ? h('div', { class: 'to', dir: 'auto' }, recipients ? `To ${recipients}` : '') : h('div', { class: 'snip', dir: 'auto' }, (m.text || '').replace(/\s+/g, ' ').slice(0, 140))),
+    expanded && m.unsubscribe ? h('button', { class: 'chip unsub', title: 'Stop getting these emails', onclick: () => unsubscribe(m) }, icon('unsubscribe'), 'Unsubscribe') : null,
+    expanded && m.from?.address && !S.accounts.some(a => a.email === m.from.address)
+      ? h('button', { class: 'icon-btn vip-btn' + (isVip(m.from) ? ' on' : ''), title: isVip(m.from) ? 'Remove from VIPs' : 'Make a VIP: their mail gets its own list and can notify you on its own', onclick: () => toggleVip(m.from).then(() => { card.replaceWith(messageCard(m, true)); }) }, icon('crown'))
+      : null,
+    h('div', { class: 'date' }, fmtDate(m.date, expanded)));
+  card.appendChild(head);
+  if (!expanded) {
+    card.addEventListener('click', () => card.replaceWith(messageCard(m, true)));
+    return card;
+  }
+  head.style.cursor = 'pointer';
+  head.addEventListener('click', e => { if (!e.target.closest('button')) card.replaceWith(messageCard(m, false)); });
+  const bodyEl = h('div', { class: 'msg-body' });
+  if (m.error) bodyEl.appendChild(h('div', { class: 'error-box' }, m.error));
+  else {
+    let allow = m.trustedSender || m._allowRemote;
+    if (m.remoteCount && !allow) {
+      bodyEl.appendChild(h('div', { class: 'img-banner' }, icon('image'), h('span', { class: 'grow' }, 'Pictures from the internet are blocked to protect your privacy.'),
+        h('button', { class: 'link-btn', onclick: () => { m._allowRemote = true; card.replaceWith(messageCard(m, true)); } }, 'Show'),
+        m.from?.address ? h('button', { class: 'link-btn', onclick: async () => { await api.call('trustSender', m.from.address); m.trustedSender = true; card.replaceWith(messageCard(m, true)); } }, 'Always from this sender') : null));
+    }
+    bodyEl.appendChild(mailFrame(m, allow));
+    if (m.attachments?.length) {
+      bodyEl.appendChild(h('div', { class: 'atts' }, m.attachments.map(att => h('div', { class: 'att' },
+        h('div', { class: 'ext', style: { background: extColor(att.filename) } }, (att.filename.split('.').pop() || '').slice(0, 4)),
+        h('div', { class: 'meta' }, h('div', { class: 'fn', title: att.filename }, att.filename), h('div', { class: 'sz' }, fmtSize(att.size))),
+        h('button', { class: 'icon-btn', title: 'Open', onclick: () => api.openAttachment(m.id, att.index).catch(err => toast(cleanErr(err), { error: true })) }, icon('external')),
+        h('button', { class: 'icon-btn', title: 'Save', onclick: () => api.saveAttachment(m.id, att.index).catch(err => toast(cleanErr(err), { error: true })) }, icon('download'))))));
+    }
+  }
+  card.appendChild(bodyEl);
+  return card;
+}
+
+async function unsubscribe(m) {
+  const who = displayName(m.from);
+  const how = m.unsubscribe.oneClick ? `Barid will ask ${who} to stop emailing you.`
+    : m.unsubscribe.mail ? `Barid will send a short unsubscribe email from your account to ${who}.`
+      : `${who}'s unsubscribe page will open in your browser.`;
+  if (!(await api.confirm(`Unsubscribe from ${who}?`, how, 'Unsubscribe'))) return;
+  try {
+    const res = await api.call('unsubscribe', m.id);
+    const t = currentThread();
+    if (res.done === 'browser') toast('Finish on the page that opened in your browser.');
+    else toast(`Unsubscribed from ${who}`, t ? { action: 'Archive', onAction: () => act('archive', [t]) } : {});
+  } catch (err) { toast(cleanErr(err), { error: true }); }
+}
+
+function mailFrame(m, allowRemote) {
+  const css = getComputedStyle(document.documentElement);
+  const v = name => css.getPropertyValue(name).trim();
+  const isPlain = /^<div style="white-space:pre-wrap/.test(m.html || '');
+  const paper = !isPlain; // HTML mail is designed for white paper; plain text follows the theme
+  // in dark mode, turn the white paper dark the way Outlook does (pictures keep their real colours)
+  const invert = paper && isDark() && S.settings.darkMessages !== false;
+  const remote = allowRemote ? ' https: http:' : '';
+  const fg = paper ? '#1b1c1f' : v('--text') || '#1b1c1f';
+  const link = paper ? palette(S.settings.palette, false)['accent-strong'] : v('--accent-strong') || '#c9531f';
+  const doc = `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${remote}; style-src 'unsafe-inline'${remote}; font-src data:${remote}">
+<style>html,body{margin:0;background:transparent}body{padding:${paper ? '16px' : '2px 0'};font:14px/1.55 -apple-system,BlinkMacSystemFont,'SF Pro Text','SF Arabic','Geeza Pro','Segoe UI',sans-serif;color:${fg};word-wrap:break-word;overflow-wrap:anywhere;overflow-x:auto}
+img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg,[style*=background-image],[background]{filter:invert(1) hue-rotate(180deg)}' : ''}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d9d5cd;color:#6b6f76}</style></head>
+<body dir="auto">${m.html || ''}</body></html>`;
+  const frame = h('iframe', { class: 'mail-frame' + (paper ? ' paper' : '') + (invert ? ' invert' : ''), sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox', srcdoc: doc, title: 'Message' });
+  frame.addEventListener('load', () => {
+    const d = frame.contentDocument;
+    if (!d) return;
+    const fit = () => { frame.style.height = Math.min(Math.max(d.documentElement.scrollHeight, 40), 20000) + 'px'; };
+    fit();
+    new ResizeObserver(fit).observe(d.body);
+    setTimeout(fit, 300);
+    d.addEventListener('click', e => {
+      const aEl = e.target.closest && e.target.closest('a[href]');
+      if (!aEl) return;
+      e.preventDefault();
+      const href = aEl.getAttribute('href');
+      if (/^mailto:/i.test(href)) handleMailto(href);
+      else if (/^https?:/i.test(href)) api.openExternal(href);
+    });
+    d.addEventListener('keydown', e => document.dispatchEvent(new KeyboardEvent('keydown', e)));
+  });
+  return frame;
+}
+
+function reply(mode) {
+  if (!S.thread || !S.thread.length) return;
+  const target = [...S.thread].reverse().find(m => !m.error) || S.thread[S.thread.length - 1];
+  openCompose({ mode, message: target, accountId: target.accountId });
+}
+
+// ---------------------------------------------------------------- actions
+
+function idsOf(threads) { return threads.flatMap(t => t.messageIds); }
+
+function removeThreads(threads) {
+  const gone = new Set(threads.map(t => t.id));
+  const list = visibleThreads();
+  const idx = list.findIndex(t => t.id === S.selected);
+  S.threads = S.threads.filter(t => !gone.has(t.id));
+  S.multi.clear();
+  if (S.selected && gone.has(S.selected)) {
+    const after = list.slice(idx + 1).find(t => !gone.has(t.id)) || list.slice(0, idx).reverse().find(t => !gone.has(t.id));
+    S.selected = null; S.thread = null;
+    renderRows();
+    if (after) openThread(after); else renderReader();
+  } else { renderRows(); renderReader(); }
+}
+
+export async function act(kind, threads) {
+  if (!threads.length) return;
+  const ids = idsOf(threads);
+  try {
+    if (kind === 'archive' || kind === 'trash' || kind === 'spam') {
+      removeThreads(threads);
+      await api.call(kind, ids);
+      toast(kind === 'archive' ? `Archived ${threads.length > 1 ? threads.length + ' conversations' : ''}`.trim() : kind === 'trash' ? 'Moved to Trash' : 'Marked as junk');
+    } else if (kind === 'star') {
+      const on = !threads.every(t => t.flagged);
+      threads.forEach(t => { t.flagged = on; });
+      renderRows(); renderReader();
+      const targets = on ? threads.map(t => t.latestId) : ids;
+      await api.call('setFlags', targets, { flagged: on });
+    } else if (kind === 'unread' || kind === 'read') {
+      const seen = kind === 'read';
+      threads.forEach(t => { t.unread = seen ? 0 : 1; t.messageIds.forEach(id => { if (S.messages[id]) S.messages[id].flags.seen = seen; }); });
+      if (!seen) { S.selected = null; S.thread = null; }
+      renderRows(); renderReader();
+      await api.call('setFlags', seen ? ids : [threads[0].latestId, ...threads.slice(1).map(t => t.latestId)], { seen });
+    } else if (kind === 'unsnooze') {
+      removeThreads(threads);
+      await api.call('unsnooze', ids);
+      toast('Back in your inbox');
+    }
+  } catch (err) {
+    toast(cleanErr(err), { error: true });
+    loadView({ silent: true });
+  }
+}
+
+function snoozeMenu(anchor, threads) {
+  const now = new Date();
+  const at = (d, hh, mm = 0) => { const x = new Date(d); x.setHours(hh, mm, 0, 0); return x; };
+  const tomorrow = new Date(now); tomorrow.setDate(now.getDate() + 1);
+  const later = new Date(now.getTime() + 3 * 3600 * 1000);
+  const evening = at(now, 18);
+  const weekend = new Date(now); weekend.setDate(now.getDate() + ((6 - now.getDay() + 7) % 7 || 7));
+  const nextWeek = new Date(now); nextWeek.setDate(now.getDate() + ((1 - now.getDay() + 7) % 7 || 7));
+  const opts = [
+    { label: 'Later today', when: later, hint: later.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) },
+    ...(evening > later ? [{ label: 'This evening', when: evening, hint: '6:00 PM' }] : []),
+    { label: 'Tomorrow', when: at(tomorrow, 8), hint: at(tomorrow, 8).toLocaleDateString([], { weekday: 'short' }) + ' 8:00 AM' },
+    { label: 'This weekend', when: at(weekend, 9), hint: at(weekend, 9).toLocaleDateString([], { weekday: 'short' }) + ' 9:00 AM' },
+    { label: 'Next week', when: at(nextWeek, 8), hint: at(nextWeek, 8).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) }
+  ];
+  const custom = h('input', { type: 'datetime-local', onchange: e => { const v = new Date(e.target.value); if (v > new Date()) { closePopover(); doSnooze(threads, v); } } });
+  popover(anchor, [{ title: 'Snooze until' }, ...opts.map(o => ({ label: o.label, hint: o.hint, icon: 'clock', run: () => doSnooze(threads, o.when) })), '-', { title: 'Pick a date and time' }, { el: custom }], { width: 260 });
+}
+
+async function doSnooze(threads, when) {
+  removeThreads(threads);
+  try {
+    await api.call('snooze', idsOf(threads), when.getTime());
+    toast(`Snoozed until ${fmtDate(when.getTime(), true)}`);
+  } catch (err) { toast(cleanErr(err), { error: true }); loadView({ silent: true }); }
+}
+
+async function moveMenu(anchor, threads) {
+  const accountId = threads[0].accountId;
+  if (!S.folders[accountId]) await loadFolders(accountId);
+  const fromPath = S.messages[threads[0].latestId]?.path;
+  const items = (S.folders[accountId] || []).filter(f => f.path !== fromPath && f.specialUse !== '\\Flagged' && f.specialUse !== '\\All')
+    .map(f => ({ label: folderLabel(f), icon: SPECIAL_ICON[f.specialUse] || 'folder', run: async () => {
+      removeThreads(threads);
+      try { await api.call('moveTo', idsOf(threads), f.path); toast(`Moved to ${folderLabel(f)}`); } catch (err) { toast(cleanErr(err), { error: true }); loadView({ silent: true }); }
+    } }));
+  popover(anchor, [{ title: 'Move to' }, ...items], { width: 240 });
+}
+
+export async function refresh() {
+  await loadView();
+  for (const a of S.accounts) if (S.expanded.has(a.id) || !S.folders[a.id]) loadFolders(a.id);
+}
+
+// ---------------------------------------------------------------- keyboard
+
+function move(delta) {
+  const list = visibleThreads();
+  if (!list.length) return;
+  const i = list.findIndex(t => t.id === S.selected);
+  const next = list[Math.max(0, Math.min(list.length - 1, i === -1 ? 0 : i + delta))];
+  if (next && next.id !== S.selected) { S.multi.clear(); openThread(next); }
+}
+
+function typing(e) {
+  const el = e.target;
+  return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closePopover(); if (document.querySelector('.overlay')) return; if (S.multi.size) { S.multi.clear(); renderRows(); renderReader(); } else if (S.settings.readingPane === 'off' && S.selected) closeReader(); return; }
+  if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay, .welcome:not(.hidden)')) return;
+  const sel = selectedThreads();
+  const k = e.key;
+  const map = {
+    j: () => move(1), ArrowDown: () => move(1), k: () => move(-1), ArrowUp: () => move(-1),
+    c: () => openCompose({ mode: 'new' }), r: () => reply('reply'), a: () => reply('replyAll'), f: () => reply('forward'),
+    e: () => act('archive', sel), '#': () => act('trash', sel), Backspace: () => act('trash', sel), Delete: () => act('trash', sel),
+    '!': () => act('spam', sel), s: () => act('star', sel), u: () => act(sel[0] && sel[0].unread ? 'read' : 'unread', sel),
+    b: () => sel.length && snoozeMenu(document.querySelector('.row.sel') || $('listHead'), sel),
+    v: () => sel.length && moveMenu(document.querySelector('.row.sel') || $('listHead'), sel),
+    '/': () => $('searchInput')?.focus(), '?': () => showShortcuts(),
+    g: () => setView({ kind: 'unified', box: 'inbox' })
+  };
+  if (map[k]) { e.preventDefault(); map[k](); }
+});
+
+// ---------------------------------------------------------------- boot
+
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => S.settings.theme === 'dark' || (S.settings.theme !== 'light' && darkQuery.matches);
+
+export function applySettings(s) {
+  const prev = S.settings;
+  const paneChanged = prev.readingPane && prev.readingPane !== s.readingPane;
+  const lookChanged = ['theme', 'palette', 'darkMessages'].some(k => prev[k] !== undefined && prev[k] !== s[k]);
+  S.settings = s;
+  applyTheme(s.palette, isDark());
+  const b = document.body.classList;
+  b.toggle('compact', s.density === 'compact');
+  b.toggle('spacious', s.density === 'spacious');
+  for (const p of ['right', 'bottom', 'off']) b.toggle('pane-' + p, (s.readingPane || 'right') === p);
+  b.toggle('prev-1', s.previewLines === 1);
+  b.toggle('prev-0', s.previewLines === 0);
+  b.toggle('no-avatars', s.showAvatars === false);
+  if ((paneChanged || (lookChanged && S.thread)) && document.getElementById('reader')) renderReader();
+}
+// Match Mac: follow the system when it switches between light and dark
+darkQuery.addEventListener('change', () => { applyTheme(S.settings.palette, isDark()); if (S.thread) renderReader(); });
+
+function renderAll() { renderSidebar(); renderList(); renderReader(); }
+
+async function boot() {
+  applySettings(await api.call('settings'));
+  renderAll();
+  await reloadAccounts();
+  if (S.accounts.length) loadView({ cachedFirst: true });
+
+  api.on('mail-changed', () => loadView({ silent: true }));
+  api.on('settings', s => { applySettings(s); renderRows(); });
+  api.on('account-status', st => {
+    const prev = S.status[st.accountId];
+    S.status[st.accountId] = st;
+    if (!prev || prev.state !== st.state) renderSidebar();
+  });
+  api.on('open-message', id => {
+    const t = S.threads.find(x => x.messageIds.includes(id));
+    if (t) openThread(t);
+  });
+  api.on('mailto', url => handleMailto(url));
+  api.on('outbox', list => { S.scheduled = list; renderSidebar(); if (S.view.box === 'scheduled') renderRows(); });
+  api.on('scheduled-sent', info => toast(`Scheduled email sent: ${info.subject || '(no subject)'}`));
+  api.call('listScheduled').then(list => { S.scheduled = list; renderSidebar(); }).catch(() => {});
+  api.on('command', cmd => {
+    const sel = selectedThreads();
+    const go = box => setView({ kind: 'unified', box });
+    const cmds = {
+      compose: () => openCompose({ mode: 'new' }), settings: () => openSettings(), 'add-account': () => openAddAccount(),
+      'go-inbox': () => go('inbox'), 'go-unread': () => go('unread'), 'go-flagged': () => go('flagged'), 'go-snoozed': () => go('snoozed'), 'go-sent': () => go('sent'),
+      search: () => $('searchInput')?.focus(), refresh: () => refresh(),
+      reply: () => reply('reply'), 'reply-all': () => reply('replyAll'), forward: () => reply('forward'),
+      archive: () => act('archive', sel), trash: () => act('trash', sel), 'toggle-read': () => act(sel[0] && sel[0].unread ? 'read' : 'unread', sel),
+      'toggle-star': () => act('star', sel), snooze: () => sel.length && snoozeMenu($('listHead'), sel), shortcuts: () => showShortcuts()
+    };
+    if (cmds[cmd]) cmds[cmd]();
+  });
+  const pending = await api.takeMailto();
+  if (pending) handleMailto(pending);
+
+  setInterval(() => { if (S.accounts.length && !S.searchMode) loadView({ silent: true }); }, 3 * 60 * 1000);
+  window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) loadView({ silent: true }); });
+}
+
+boot();

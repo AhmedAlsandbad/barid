@@ -1,0 +1,61 @@
+name: Mac release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish Barid for Mac
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Build Barid.app
+        run: npm run dist:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Sign for this Mac (ad-hoc), check, and pack
+        run: |
+          APP="dist/mac-universal/Barid.app"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p out
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "out/Barid-$VERSION-mac.zip"
+          mkdir -p dmgroot && cp -R "$APP" dmgroot/ && ln -s /Applications dmgroot/Applications
+          hdiutil create -volname "Barid" -srcfolder dmgroot -ov -format UDZO "out/Barid-$VERSION-mac.dmg"
+          ls -la out
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          VERSION=$(node -p "require('./package.json').version")
+          cat > notes.md <<NOTES
+          Barid $VERSION for Mac (Apple Silicon and Intel), built from ${GITHUB_SHA::7}.
+
+          Install: open the .dmg and drag Barid to Applications. The first time, right-click Barid in Applications and choose Open, then Open again. See the README for details.
+          NOTES
+          gh release create "$TAG" out/* --title "Barid $VERSION (build ${{ github.run_number }})" --notes-file notes.md --target "$GITHUB_SHA" --latest
+      - name: Keep the build
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: barid-mac
+          path: out
+          retention-days: 7

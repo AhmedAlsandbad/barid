@@ -1,0 +1,404 @@
+'use strict';
+
+const { EventEmitter } = require('events');
+const { ImapFlow } = require('imapflow');
+const { simpleParser } = require('mailparser');
+
+const SPECIAL = ['\\Inbox', '\\All', '\\Archive', '\\Sent', '\\Drafts', '\\Flagged', '\\Junk', '\\Trash'];
+
+function addr(list) {
+  return (list || []).map(a => ({ name: a.name || '', address: (a.address || '').toLowerCase() })).filter(a => a.address || a.name);
+}
+
+function parseReferences(buf) {
+  if (!buf) return [];
+  const text = Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf);
+  const value = text.replace(/^references:\s*/im, '').replace(/\r?\n\s+/g, ' ');
+  return (value.match(/<[^>]+>/g) || []).map(s => s.slice(1, -1));
+}
+
+/** Walk a BODYSTRUCTURE tree. Returns { textPart, hasAttachments }. */
+function inspectStructure(node) {
+  let textPart = null, htmlPart = null, hasAttachments = false;
+  const walk = n => {
+    if (!n) return;
+    if (n.childNodes && n.childNodes.length) { n.childNodes.forEach(walk); return; }
+    const type = String(n.type || '').toLowerCase();
+    const disp = String(n.disposition || '').toLowerCase();
+    const isAttachment = disp === 'attachment' || (!type.startsWith('text/') && !(type.startsWith('image/') && n.id && disp !== 'attachment'));
+    if (isAttachment && type && !type.startsWith('multipart/')) hasAttachments = true;
+    if (disp !== 'attachment') {
+      if (type === 'text/plain' && !textPart) textPart = n;
+      if (type === 'text/html' && !htmlPart) htmlPart = n;
+    }
+  };
+  walk(node);
+  return { textPart: textPart || htmlPart, hasAttachments };
+}
+
+function decodeQP(str) {
+  const bytes = [];
+  const s = str.replace(/=\r?\n/g, '');
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(s.substr(i + 1, 2))) { bytes.push(parseInt(s.substr(i + 1, 2), 16)); i += 2; }
+    else bytes.push(s.charCodeAt(i) & 0xff);
+  }
+  return Buffer.from(bytes);
+}
+
+/** Turn a (possibly truncated) encoded body part into a short plain preview. */
+function decodePreview(raw, part) {
+  if (!raw) return '';
+  let buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+  const enc = String(part.encoding || '').toLowerCase();
+  if (enc === 'base64') {
+    const s = buf.toString('ascii').replace(/[^A-Za-z0-9+/=]/g, '');
+    buf = Buffer.from(s.slice(0, s.length - (s.length % 4)), 'base64');
+  } else if (enc === 'quoted-printable') {
+    buf = decodeQP(buf.toString('latin1'));
+  }
+  const charset = (part.parameters && part.parameters.charset) || 'utf-8';
+  let text;
+  try { text = new TextDecoder(charset, { fatal: false }).decode(buf); } catch { text = buf.toString('utf8'); }
+  if (String(part.type).toLowerCase() === 'text/html') {
+    text = text.replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>?/g, ' ')
+      .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&#39;|&apos;/gi, "'").replace(/&quot;/gi, '"');
+  }
+  return text.replace(/^>.*$/gm, ' ').replace(/[​-‏͏­]/g, '').replace(/\s+/g, ' ').trim().slice(0, 220);
+}
+
+function flagsOf(set) {
+  const f = set || new Set();
+  return { seen: f.has('\\Seen'), flagged: f.has('\\Flagged'), answered: f.has('\\Answered'), draft: f.has('\\Draft') };
+}
+
+/** [1,2,3,7,9,10] -> "1:3,7,9:10" so a big fetch stays a short command */
+function compactUids(uids) {
+  const sorted = [...uids].sort((a, b) => a - b);
+  const parts = [];
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    parts.push(i === j ? String(sorted[i]) : `${sorted[i]}:${sorted[j]}`);
+    i = j;
+  }
+  return parts.join(',');
+}
+
+class MailAccount extends EventEmitter {
+  /**
+   * @param {object} cfg account settings
+   * @param {() => Promise<{user:string, pass?:string, accessToken?:string}>} getAuth
+   */
+  constructor(cfg, getAuth) {
+    super();
+    this.cfg = cfg;
+    this.getAuth = getAuth;
+    this.work = null;
+    this.watcher = null;
+    this.folders = null;
+    this.closed = false;
+    this.status = { state: 'idle', error: null };
+  }
+
+  get id() { return this.cfg.id; }
+
+  _setStatus(state, error = null) {
+    this.status = { state, error: error ? String(error.responseText || error.message || error) : null, authFailed: !!(error && error.authenticationFailed) };
+    this.emit('status', this.status);
+  }
+
+  async _connect() {
+    const auth = await this.getAuth();
+    const client = new ImapFlow({
+      host: this.cfg.imap.host,
+      port: Number(this.cfg.imap.port) || 993,
+      secure: this.cfg.imap.secure !== false,
+      auth,
+      logger: false,
+      clientInfo: { name: 'Barid', version: '0.1' },
+      connectionTimeout: 30000,
+      greetingTimeout: 20000,
+      socketTimeout: 5 * 60 * 1000,
+      tls: this.cfg.imap.allowSelfSigned ? { rejectUnauthorized: false } : undefined
+    });
+    client.on('error', err => this._setStatus('error', err));
+    await client.connect();
+    return client;
+  }
+
+  async client() {
+    if (this.work && this.work.usable) return this.work;
+    if (this._connecting) return this._connecting;
+    this._setStatus('connecting');
+    this._connecting = (async () => {
+      try {
+        const c = await this._connect();
+        c.on('close', () => { if (this.work === c) this.work = null; });
+        this.work = c;
+        this._setStatus('online');
+        return c;
+      } catch (err) {
+        this._setStatus('error', err);
+        throw err;
+      } finally {
+        this._connecting = null;
+      }
+    })();
+    return this._connecting;
+  }
+
+  isGmail() { return !!(this.work && this.work.capabilities && this.work.capabilities.has('X-GM-EXT-1')) || /gmail\.com$/i.test(this.cfg.imap.host); }
+
+  async listFolders() {
+    const c = await this.client();
+    const list = await c.list({ statusQuery: { unseen: true, messages: true } });
+    this.folders = list.filter(f => !(f.flags && f.flags.has('\\Noselect'))).map(f => ({
+      path: f.path,
+      name: f.name,
+      delimiter: f.delimiter,
+      specialUse: f.specialUse || (f.path.toUpperCase() === 'INBOX' ? '\\Inbox' : null),
+      unseen: f.status ? f.status.unseen || 0 : 0,
+      total: f.status ? f.status.messages || 0 : 0,
+      depth: f.delimiter ? f.path.split(f.delimiter).length - 1 : 0
+    }));
+    this.folders.sort((a, b) => {
+      const ia = SPECIAL.indexOf(a.specialUse), ib = SPECIAL.indexOf(b.specialUse);
+      if (ia !== ib) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      return a.path.localeCompare(b.path);
+    });
+    return this.folders;
+  }
+
+  async folderFor(use) {
+    if (!this.folders) await this.listFolders();
+    const f = this.folders.find(x => x.specialUse === use);
+    return f ? f.path : null;
+  }
+
+  _summary(path, msg, previews) {
+    const env = msg.envelope || {};
+    const info = inspectStructure(msg.bodyStructure);
+    const flags = msg.flags || new Set();
+    return {
+      id: `${this.id}|${path}|${msg.uid}`,
+      accountId: this.id,
+      path,
+      uid: msg.uid,
+      gmThreadId: msg.threadId || null,
+      messageId: env.messageId || null,
+      inReplyTo: env.inReplyTo || null,
+      references: parseReferences(msg.headers),
+      subject: env.subject || '',
+      from: addr(env.from)[0] || { name: '', address: '' },
+      to: addr(env.to),
+      cc: addr(env.cc),
+      date: new Date(env.date || msg.internalDate || Date.now()).getTime(),
+      flags: flagsOf(flags),
+      hasAttachments: info.hasAttachments,
+      size: msg.size || 0,
+      preview: (previews && previews.get(msg.uid)) || ''
+    };
+  }
+
+  /**
+   * Newest `limit` messages of a folder.
+   * Fast path: when the folder is unchanged since last time (same UIDVALIDITY), only the flags of
+   * known messages are read, and the full details are fetched just for messages we haven't seen.
+   * @param {{uidValidity?:string, messages?:Object<number,object>}} known what's cached for this folder
+   */
+  async fetchSummaries(path, { limit = 150, known = null } = {}) {
+    const c = await this.client();
+    const wasOpen = c.mailbox && c.mailbox.path === path;
+    const lock = await c.getMailboxLock(path);
+    try {
+      // if the folder was already open, ask the server for news (new mail, deletions) first
+      if (wasOpen) await c.noop();
+      const box = c.mailbox;
+      const total = box.exists || 0;
+      const uidValidity = String(box.uidValidity);
+      if (!total) return { uidValidity, messages: [], fetched: 0 };
+      const from = Math.max(1, total - limit + 1);
+      const reuse = known && known.uidValidity === uidValidity ? known.messages || {} : {};
+      // keep one row per UID: the server can also report flag changes made elsewhere in the same reply
+      const byUid = new Map();
+      for (const m of await c.fetchAll(`${from}:*`, { uid: true, flags: true })) if (m.uid) byUid.set(m.uid, m);
+      const light = [...byUid.values()].sort((a, b) => a.uid - b.uid);
+      const missing = light.filter(m => !reuse[m.uid]).map(m => m.uid);
+      const query = { uid: true, flags: true, envelope: true, internalDate: true, size: true, bodyStructure: true, headers: ['references'] };
+      if (this.isGmail()) query.threadId = true;
+      const raw = missing.length ? await c.fetchAll(compactUids(missing), query, { uid: true }) : [];
+      const previews = new Map();
+      await this._fetchPreviews(c, raw, previews);
+      const fresh = new Map(raw.map(m => [m.uid, this._summary(path, m, previews)]));
+      const messages = [];
+      for (const m of light) {
+        const s = fresh.get(m.uid) || (reuse[m.uid] && { ...reuse[m.uid], flags: flagsOf(m.flags) });
+        if (s) messages.push(s);
+      }
+      return { uidValidity, messages, fetched: raw.length };
+    } finally {
+      lock.release();
+    }
+  }
+
+  async _fetchPreviews(c, msgs, out) {
+    const groups = new Map();
+    for (const m of msgs) {
+      const { textPart } = inspectStructure(m.bodyStructure);
+      if (!textPart) { out.set(m.uid, ''); continue; }
+      const key = textPart.part || '1';
+      const sig = `${key}|${textPart.type}|${textPart.encoding}|${(textPart.parameters && textPart.parameters.charset) || ''}`;
+      if (!groups.has(sig)) groups.set(sig, { part: { ...textPart, part: key }, uids: [] });
+      groups.get(sig).uids.push(m.uid);
+    }
+    for (const { part, uids } of groups.values()) {
+      try {
+        const rows = await c.fetchAll(uids.join(','), { uid: true, bodyParts: [{ key: part.part, maxLength: 3072 }] }, { uid: true });
+        for (const r of rows) {
+          const val = r.bodyParts && (r.bodyParts.get(part.part) || r.bodyParts.get(part.part.toLowerCase()) || [...r.bodyParts.values()][0]);
+          out.set(r.uid, decodePreview(val, part));
+        }
+      } catch {
+        for (const uid of uids) out.set(uid, '');
+      }
+    }
+  }
+
+  /** Full message, parsed. */
+  async fetchMessage(path, uid) {
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try {
+      const msg = await c.fetchOne(String(uid), { source: true, flags: true, uid: true }, { uid: true });
+      if (!msg || !msg.source) throw new Error('This message is no longer on the server.');
+      const parsed = await simpleParser(msg.source);
+      return { parsed, source: msg.source, flags: msg.flags };
+    } finally {
+      lock.release();
+    }
+  }
+
+  async setFlags(path, uids, changes) {
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try {
+      const range = uids.join(',');
+      const add = [], remove = [];
+      if (changes.seen === true) add.push('\\Seen');
+      if (changes.seen === false) remove.push('\\Seen');
+      if (changes.flagged === true) add.push('\\Flagged');
+      if (changes.flagged === false) remove.push('\\Flagged');
+      if (changes.answered === true) add.push('\\Answered');
+      if (add.length) await c.messageFlagsAdd(range, add, { uid: true });
+      if (remove.length) await c.messageFlagsRemove(range, remove, { uid: true });
+    } finally {
+      lock.release();
+    }
+  }
+
+  async move(path, uids, destination) {
+    if (!destination || destination === path) return null;
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try {
+      return await c.messageMove(uids.join(','), destination, { uid: true });
+    } finally {
+      lock.release();
+    }
+  }
+
+  async append(path, raw, flags = ['\\Seen']) {
+    const c = await this.client();
+    return c.append(path, raw, flags);
+  }
+
+  /** Server-side search. Gmail gets its own search syntax. */
+  async search(path, text, { limit = 60 } = {}) {
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try {
+      const q = this.isGmail() && c.capabilities.has('X-GM-EXT-1')
+        ? { gmraw: text }
+        : { or: [{ subject: text }, { from: text }, { to: text }, { body: text }] };
+      let uids = await c.search(q, { uid: true });
+      if (!uids || !uids.length) return [];
+      uids = uids.slice(-limit);
+      const query = { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, headers: ['references'] };
+      if (this.isGmail()) query.threadId = true;
+      const raw = await c.fetchAll(uids.join(','), query, { uid: true });
+      const previews = new Map();
+      await this._fetchPreviews(c, raw, previews);
+      return raw.map(m => this._summary(path, m, previews));
+    } finally {
+      lock.release();
+    }
+  }
+
+  /** All messages in a Gmail conversation (from All Mail), including the ones you sent. */
+  async gmailThread(gmThreadId) {
+    if (!this.isGmail() || !gmThreadId) return [];
+    const all = await this.folderFor('\\All');
+    if (!all) return [];
+    const c = await this.client();
+    const lock = await c.getMailboxLock(all);
+    try {
+      const uids = await c.search({ threadId: gmThreadId }, { uid: true });
+      if (!uids || !uids.length) return [];
+      const raw = await c.fetchAll(uids.join(','), { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, threadId: true, headers: ['references'] }, { uid: true });
+      return raw.map(m => this._summary(all, m, new Map()));
+    } finally {
+      lock.release();
+    }
+  }
+
+  async downloadPart(path, uid, part) {
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try {
+      const { content, meta } = await c.download(String(uid), part, { uid: true });
+      const chunks = [];
+      for await (const ch of content) chunks.push(ch);
+      return { content: Buffer.concat(chunks), meta };
+    } finally {
+      lock.release();
+    }
+  }
+
+  /** Keep a second connection idling on INBOX; emits 'inbox-changed' when mail arrives. */
+  async watch() {
+    if (this.closed || this.watcher) return;
+    let retry = 5000;
+    const start = async () => {
+      if (this.closed) return;
+      try {
+        const w = await this._connect();
+        this.watcher = w;
+        retry = 5000;
+        w.on('exists', info => { if (info.count > info.prevCount) this.emit('inbox-changed', { added: info.count - info.prevCount }); });
+        w.on('close', () => {
+          if (this.watcher === w) this.watcher = null;
+          if (!this.closed) setTimeout(start, retry);
+        });
+        await w.mailboxOpen('INBOX', { readOnly: true });
+        // start IDLE right away; ImapFlow would otherwise wait 15 s before idling
+        w.idle().catch(() => {});
+      } catch (err) {
+        this.watcher = null;
+        retry = Math.min(retry * 2, 5 * 60 * 1000);
+        if (!this.closed && !(err && err.authenticationFailed)) setTimeout(start, retry);
+      }
+    };
+    await start();
+  }
+
+  async close() {
+    this.closed = true;
+    for (const c of [this.work, this.watcher]) {
+      if (c) { try { await c.logout(); } catch { try { c.close(); } catch { /* ignore */ } } }
+    }
+    this.work = this.watcher = null;
+  }
+}
+
+module.exports = { MailAccount, inspectStructure, decodePreview, parseReferences, decodeQP, compactUids };

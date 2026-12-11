@@ -1,0 +1,243 @@
+'use strict';
+
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage } = require('electron');
+
+const DEMO = process.env.BARID_DEMO === '1' || process.argv.includes('--demo');
+if (process.env.BARID_USER_DATA) app.setPath('userData', process.env.BARID_USER_DATA);
+
+let win = null;
+let service = null;
+let pendingMailto = null;
+const notified = new Set();
+
+const API_METHODS = new Set([
+  'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn',
+  'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
+  'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
+  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe'
+]);
+
+function safeUrl(url) {
+  try { return ['http:', 'https:', 'mailto:'].includes(new URL(url).protocol); } catch { return false; }
+}
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function createService() {
+  if (DEMO) {
+    const { DemoService } = require('./demo');
+    return new DemoService();
+  }
+  const { MailService } = require('./service');
+  return new MailService({
+    dataDir: app.getPath('userData'),
+    crypto: {
+      encrypt: s => safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(s).toString('base64') : `plain:${Buffer.from(s).toString('base64')}`,
+      decrypt: v => v.startsWith('plain:') ? Buffer.from(v.slice(6), 'base64').toString() : safeStorage.decryptString(Buffer.from(v, 'base64'))
+    },
+    openExternal: url => shell.openExternal(url)
+  });
+}
+
+function applyTheme() {
+  const theme = service.settings().theme;
+  nativeTheme.themeSource = ['light', 'dark'].includes(theme) ? theme : 'system';
+  const zoom = { small: 0.9, medium: 1, large: 1.12, xlarge: 1.25 }[service.settings().textSize] || 1;
+  if (win && !win.isDestroyed()) win.webContents.setZoomFactor(zoom);
+}
+
+async function notifyNew() {
+  if (!service.settings().notifications || !Notification.isSupported()) return;
+  const { threads, messages } = await service.loadView({ kind: 'unified', box: 'inbox' }, { cachedOnly: true });
+  const vip = new Set(service.settings().vip || []);
+  const onlyVip = service.settings().notifyOnlyVip;
+  const fresh = threads.map(t => messages[t.latestId]).filter(m => m && !m.flags.seen && !notified.has(m.id) && Date.now() - m.date < 30 * 60 * 1000 && (!onlyVip || vip.has(m.from && m.from.address)));
+  for (const m of fresh.slice(0, 3)) {
+    notified.add(m.id);
+    const n = new Notification({ title: m.from.name || m.from.address, subtitle: m.subject || '(no subject)', body: m.preview || '', silent: false });
+    n.on('click', () => { if (win) { win.show(); win.focus(); send('open-message', m.id); } });
+    n.show();
+  }
+}
+
+function wireService() {
+  service.on('account-status', st => send('account-status', st));
+  service.on('changed', () => send('mail-changed', {}));
+  service.on('settings', s => { applyTheme(); send('settings', s); });
+  service.on('unread', n => { if (app.dock) app.dock.setBadge(n ? String(n) : ''); });
+  service.on('snooze-woke', list => {
+    send('mail-changed', {});
+    if (Notification.isSupported() && service.settings().notifications) {
+      for (const m of list.slice(0, 3)) new Notification({ title: 'Back from snooze', subtitle: m.subject || '', body: m.from ? (m.from.name || m.from.address) : '' }).show();
+    }
+  });
+  service.on('outbox', list => send('outbox', list));
+  service.on('scheduled-sent', info => send('scheduled-sent', info));
+  service.on('scheduled-failed', info => {
+    send('outbox', service.listScheduled());
+    if (Notification.isSupported()) new Notification({ title: 'A scheduled email was not sent', subtitle: info.subject || '(no subject)', body: info.error }).show();
+  });
+  let t = null;
+  service.on('inbox-changed', () => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      try { await service.loadView({ kind: 'unified', box: 'inbox' }); await notifyNew(); } catch { /* offline */ }
+      send('mail-changed', { fromServer: true });
+    }, 1500);
+  });
+}
+
+function registerIpc() {
+  const allowedFiles = new Set();
+  ipcMain.handle('api', async (_e, method, args) => {
+    if (!API_METHODS.has(method)) throw new Error(`Unknown method ${method}`);
+    if (method === 'send' || method === 'scheduleSend') {
+      // only files the person picked or dropped in this session can be attached
+      const draft = (args && args[0]) || {};
+      for (const a of draft.attachments || []) {
+        if (a.path && !allowedFiles.has(a.path)) throw new Error(`Attach ${a.filename || 'that file'} again, please.`);
+      }
+    }
+    return service[method](...(Array.isArray(args) ? args : []));
+  });
+  ipcMain.handle('attachment:save', async (_e, id, index) => {
+    const a = await service.attachment(id, index);
+    const res = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), path.basename(a.filename)) });
+    if (res.canceled || !res.filePath) return false;
+    fs.writeFileSync(res.filePath, a.content);
+    shell.showItemInFolder(res.filePath);
+    return true;
+  });
+  ipcMain.handle('attachment:open', async (_e, id, index) => {
+    const a = await service.attachment(id, index);
+    const name = path.basename(a.filename).replace(/[^\w.\- ()؀-ۿ]/g, '_');
+    if (/\.(app|pkg|command|sh|terminal|workflow|scpt|jar|exe|dmg|tool)$/i.test(name)) {
+      throw new Error('For safety, Barid only saves this kind of file. Use Save instead.');
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'barid-'));
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, a.content);
+    const err = await shell.openPath(file);
+    if (err) throw new Error(err);
+    return true;
+  });
+  ipcMain.handle('files:pick', async () => {
+    const res = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] });
+    if (res.canceled) return [];
+    res.filePaths.forEach(p => allowedFiles.add(p));
+    return res.filePaths.map(p => ({ path: p, filename: path.basename(p), size: fs.statSync(p).size }));
+  });
+  ipcMain.handle('files:dropped', (_e, p) => {
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile()) return null;
+      allowedFiles.add(p);
+      return { path: p, filename: path.basename(p), size: st.size };
+    } catch { return null; }
+  });
+  ipcMain.handle('shell:open', (_e, url) => { if (safeUrl(url)) shell.openExternal(url); return true; });
+  ipcMain.handle('app:info', () => ({ demo: DEMO, version: app.getVersion(), platform: process.platform }));
+  ipcMain.handle('app:take-mailto', () => { const m = pendingMailto; pendingMailto = null; return m; });
+  ipcMain.handle('app:default-mail', () => app.setAsDefaultProtocolClient('mailto'));
+  ipcMain.handle('app:is-default-mail', () => app.isDefaultProtocolClient('mailto'));
+  ipcMain.handle('dialog:confirm', async (_e, message, detail, okLabel) => {
+    const r = await dialog.showMessageBox(win, { type: 'question', message, detail, buttons: [okLabel || 'OK', 'Cancel'], defaultId: 0, cancelId: 1 });
+    return r.response === 0;
+  });
+}
+
+function menu() {
+  const cmd = (label, accelerator, command) => ({ label, accelerator, click: () => send('command', command) });
+  const template = [
+    ...(process.platform === 'darwin' ? [{
+      label: app.name,
+      submenu: [
+        { role: 'about' }, { type: 'separator' },
+        cmd('Settings…', 'Cmd+,', 'settings'),
+        { type: 'separator' }, { role: 'services' }, { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }
+      ]
+    }] : []),
+    { label: 'File', submenu: [cmd('New Message', 'CmdOrCtrl+N', 'compose'), cmd('Add Account…', 'CmdOrCtrl+Shift+A', 'add-account'), { type: 'separator' }, { role: 'close' }] },
+    { role: 'editMenu' },
+    {
+      label: 'View', submenu: [
+        cmd('Unified Inbox', 'CmdOrCtrl+1', 'go-inbox'), cmd('Unread', 'CmdOrCtrl+2', 'go-unread'), cmd('Starred', 'CmdOrCtrl+3', 'go-flagged'),
+        cmd('Snoozed', 'CmdOrCtrl+4', 'go-snoozed'), cmd('Sent', 'CmdOrCtrl+5', 'go-sent'), { type: 'separator' },
+        cmd('Search', 'CmdOrCtrl+F', 'search'), cmd('Check for New Mail', 'CmdOrCtrl+Shift+N', 'refresh'), { type: 'separator' },
+        { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
+        ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' }])
+      ]
+    },
+    {
+      label: 'Message', submenu: [
+        cmd('Reply', 'CmdOrCtrl+R', 'reply'), cmd('Reply All', 'CmdOrCtrl+Shift+R', 'reply-all'), cmd('Forward', 'CmdOrCtrl+Shift+F', 'forward'),
+        { type: 'separator' }, cmd('Archive', 'CmdOrCtrl+E', 'archive'), cmd('Move to Trash', 'CmdOrCtrl+Backspace', 'trash'),
+        cmd('Mark as Unread', 'CmdOrCtrl+Shift+U', 'toggle-read'), cmd('Star', 'CmdOrCtrl+Shift+L', 'toggle-star'), cmd('Snooze…', 'CmdOrCtrl+Shift+S', 'snooze')
+      ]
+    },
+    { role: 'windowMenu' },
+    { role: 'help', submenu: [cmd('Keyboard Shortcuts', 'CmdOrCtrl+/', 'shortcuts')] }
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1320, height: 840, minWidth: 900, minHeight: 560,
+    title: 'Barid',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: { x: 18, y: 18 },
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#15171c' : '#ffffff',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: true
+    }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (safeUrl(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); if (safeUrl(url)) shell.openExternal(url); } });
+  // a link inside an email never loads inside Barid; it opens in the browser
+  win.webContents.on('will-frame-navigate', e => {
+    if (e.isMainFrame || /^about:/.test(e.url)) return;
+    e.preventDefault();
+    if (safeUrl(e.url)) shell.openExternal(e.url);
+  });
+  win.once('ready-to-show', () => win.show());
+  win.on('closed', () => { win = null; });
+  win.webContents.on('did-finish-load', applyTheme);
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+}
+
+app.on('open-url', (e, url) => {
+  e.preventDefault();
+  if (!url.startsWith('mailto:')) return;
+  if (win) { send('mailto', url); win.show(); } else pendingMailto = url;
+});
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.whenReady().then(() => {
+    app.setName('Barid');
+    service = createService();
+    applyTheme();
+    wireService();
+    registerIpc();
+    menu();
+    createWindow();
+    service.startWatching().catch(() => {});
+    app.on('activate', () => { if (!win) createWindow(); else win.show(); });
+  });
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('before-quit', () => { if (service) service.close().catch(() => {}); });
+}

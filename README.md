@@ -1,1 +1,90 @@
-# barid
+# Barid
+
+All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, three layouts, fast sync, send later, undo send, templates, one-click unsubscribe, VIP senders, snooze, search and keyboard shortcuts.
+
+![Barid inbox](docs/inbox.png)
+
+## Install on your Mac
+
+1. Open the latest release on this repository's **Releases** page and download `Barid-…-mac.dmg` (or the `.zip`).
+2. Open the `.dmg` and drag **Barid** into **Applications**.
+3. The first time only: in **Applications**, right-click **Barid** and choose **Open**, then **Open** again.
+   If macOS still blocks it, open **System Settings › Privacy & Security**, scroll down and click **Open Anyway** next to Barid.
+
+Barid isn't signed with a paid Apple developer certificate, which is why macOS asks once. It works on Apple Silicon and Intel Macs.
+
+## Add your accounts
+
+Click a provider on the welcome screen, or **Add account** in the sidebar later.
+
+| Account | What you need |
+| --- | --- |
+| Gmail / Google Workspace | An **app password**: turn on 2-Step Verification, then make one at <https://myaccount.google.com/apppasswords> and paste the 16 letters into Barid. |
+| iCloud Mail | An app-specific password from <https://account.apple.com> › Sign-In and Security › App-Specific Passwords. |
+| Yahoo | An app password from Yahoo Account Security › Generate app password. |
+| Zoho, your own domain, most hosts | Your normal email password. Barid fills in the server names; open **Server settings** if your host uses different ones. |
+| Outlook.com, Hotmail, Microsoft 365 | Microsoft only allows **Sign in with Microsoft**. This needs a free app ID once (see below). Work accounts may also need your IT admin to allow it. |
+
+Tip: mail you forward from another address into Gmail shows up in Barid through your Gmail account, so you don't need to add the other address.
+
+### Sign in with Microsoft (Outlook, Hotmail, Microsoft 365)
+
+1. Go to <https://entra.microsoft.com> › **App registrations** › **New registration**.
+2. Name it `Barid`. For account types choose **Accounts in any organizational directory and personal Microsoft accounts**.
+3. Under **Redirect URI** pick **Public client/native (mobile & desktop)** and enter `http://localhost`. Click **Register**.
+4. Open **API permissions** › **Add a permission** › **Microsoft Graph** › **Delegated permissions** and tick `IMAP.AccessAsUser.All`, `SMTP.Send` and `offline_access`.
+5. Copy the **Application (client) ID**, then in Barid open **Settings › Sign-in apps** and paste it.
+
+### Sign in with Google (optional)
+
+App passwords are simpler. If you prefer Google's sign-in page: in Google Cloud Console create an **OAuth client ID** of type **Desktop app**, add yourself as a test user on the consent screen, enable the Gmail API, and paste the client ID and secret into **Settings › Sign-in apps**.
+
+## Using Barid
+
+- **All inboxes** shows every account together; the coloured bar on each message tells you which account it came to. Use the chips above the list to see one account.
+- **Snooze** (clock button or `B`) hides a conversation until the time you pick, then brings it back unread with a notification.
+- Pictures from the internet are blocked until you click **Show pictures** (senders can't track when you open their mail). **Always from this sender** remembers your choice.
+- **Settings › Notifications** can make Barid your default mail app for email links.
+- **Themes and layouts** (Settings › Appearance): pick one of 9 themes, light or dark, the reading pane on the right, below or full width, text size, density and how many preview lines show.
+- **Send later**: click the arrow beside **Send** and pick a time. Scheduled mail waits under **Scheduled**, where you can send it now, edit it or cancel it. Barid must be open at that time to send it.
+- **Undo send**: after you press Send you get a few seconds to take it back (set 0 to 30 seconds in Settings › Writing).
+- **Templates**: save replies you type often in Settings › Writing, then insert them with the template button while writing.
+- **Unsubscribe**: newsletters show an **Unsubscribe** button that unsubscribes in one click when the sender supports it.
+- **VIP senders**: click the crown on a message to mark the sender as a VIP. The **VIP** box shows only their mail, and you can choose to be notified only about VIPs.
+- **Attachments** lists every message with a file, across all accounts.
+- **Fast sync**: Barid only downloads what changed since last time and reads the top messages ahead, so opening them is instant.
+
+![Themes](docs/themes.png)
+![Send later](docs/send-later.png)
+
+### Keyboard shortcuts
+
+| Key | Action | Key | Action |
+| --- | --- | --- | --- |
+| `C` | New message | `E` | Archive |
+| `R` | Reply | `#` | Delete |
+| `A` | Reply all | `!` | Junk |
+| `F` | Forward | `S` | Star |
+| `J` / `K` | Next / previous | `U` | Read / unread |
+| `/` | Search | `B` | Snooze |
+| `⌘ ↩` | Send | `V` | Move to folder |
+| `⌘ 1…5` | Inbox, Unread, Starred, Snoozed, Sent | `?` | All shortcuts |
+
+## Privacy
+
+Barid connects straight from your Mac to your mail servers (IMAP and SMTP). There is no Barid server. Passwords and sign-in tokens are encrypted with your macOS Keychain; mail is cached in `~/Library/Application Support/Barid`. Removing an account in Barid never deletes mail from the server.
+
+## For developers
+
+```bash
+npm install
+npm run demo        # the app with made-up mail, no accounts needed
+npm start           # the real app
+npm test            # unit tests
+npm run test:imap   # engine tests against a local Dovecot practice server (needs dovecot, run as root)
+npm run dist:mac    # build dist/mac-universal/Barid.app (on a Mac)
+```
+
+Built with Electron, [ImapFlow](https://github.com/postalsys/imapflow), [Nodemailer](https://nodemailer.com) and mailparser. Email HTML is cleaned with sanitize-html and shown in a sandboxed frame with scripts off.
+
+Every push to `main` builds a universal Mac app and publishes it on the Releases page.

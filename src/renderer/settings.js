@@ -1,0 +1,477 @@
+import { h, fill, icon, logo, toast, isEmail } from './util.js';
+import { S, reloadAccounts, cleanErr, loadView, applySettings } from './app.js';
+import { THEMES, palette } from './themes.js';
+
+const api = window.barid;
+const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
+
+const TILES = [
+  { key: 'gmail', name: 'Gmail', mark: 'G', color: '#EA4335' },
+  { key: 'outlook', name: 'Outlook / Hotmail', mark: 'O', color: '#0A64C8' },
+  { key: 'office365', name: 'Microsoft 365', mark: 'M', color: '#D83B01' },
+  { key: 'icloud', name: 'iCloud', mark: 'i', color: '#3B82F6' },
+  { key: 'yahoo', name: 'Yahoo', mark: 'Y', color: '#6001D2' },
+  { key: 'other', name: 'Other (IMAP)', mark: '@', color: '#6B6F76' }
+];
+
+// ------------------------------------------------------------ small helpers
+
+function sheet(title, body, { cls = '', onClose } = {}) {
+  const box = h('div', { class: 'sheet ' + cls },
+    h('div', { class: 'sheet-head' }, h('h2', null, title), h('button', { class: 'icon-btn', title: 'Close (Esc)', onclick: () => close() }, icon('x'))),
+    body);
+  const overlay = h('div', { class: 'overlay' }, box);
+  overlay.addEventListener('mousedown', e => { if (e.target === overlay) close(); });
+  // Esc closes the top-most sheet, wherever the focus is
+  const onKey = e => {
+    if (e.key !== 'Escape' || document.querySelector('.popover')) return;
+    const all = document.querySelectorAll('.overlay');
+    if (all[all.length - 1] === overlay) { e.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  overlay.tabIndex = -1;
+  document.body.appendChild(overlay);
+  setTimeout(() => (box.querySelector('input, button.primary') || overlay).focus(), 30);
+  function close() { document.removeEventListener('keydown', onKey, true); overlay.remove(); onClose && onClose(); }
+  return { box, overlay, close };
+}
+
+function field(label, control, help) {
+  return h('div', { class: 'field' }, h('label', null, label), control, help ? h('div', { class: 'help' }, help) : null);
+}
+
+function input(attrs) { return h('input', { class: 'input', spellcheck: false, autocomplete: 'off', ...attrs }); }
+
+function toggle(label, value, onChange, help) {
+  return h('label', { class: 'toggle' },
+    h('input', { type: 'checkbox', checked: !!value, onchange: e => onChange(e.target.checked) }),
+    h('span', null, label, help ? h('div', { class: 'help', style: { color: 'var(--muted)', fontSize: '12px' } }, help) : null));
+}
+
+function seg(options, value, onChange) {
+  const wrap = h('div', { class: 'seg' });
+  const draw = v => fill(wrap, ...options.map(([k, label]) => h('button', { class: k === v ? 'on' : '', onclick: () => { draw(k); onChange(k); } }, label)));
+  draw(value);
+  return wrap;
+}
+
+function spinBtn(btn, busy, label) {
+  btn.disabled = busy;
+  fill(btn, ...(busy ? [h('span', { class: 'spinner' }), label] : [label]));
+}
+
+function htmlToText(html) {
+  const d = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+  d.querySelectorAll('br').forEach(b => b.replaceWith('\n'));
+  d.querySelectorAll('div, p').forEach(b => b.append('\n'));
+  return d.body.textContent.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function textToHtmlLite(text) {
+  return String(text || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/\n/g, '<br>');
+}
+
+async function save(patch) {
+  const next = await api.call('setSettings', patch);
+  applySettings(next);
+  return next;
+}
+
+// ------------------------------------------------------------ welcome
+
+let welcomeEl = null;
+
+export function showWelcome() {
+  if (welcomeEl) return;
+  welcomeEl = h('div', { class: 'welcome' },
+    h('div', { class: 'drag-top' }),
+    h('div', { class: 'card' },
+      logo(),
+      h('h1', null, 'Welcome to Barid'),
+      h('p', null, 'All your email in one calm inbox. Add your first account to start.'),
+      h('div', { class: 'providers' }, TILES.map(t => h('button', { class: 'provider', onclick: () => openAddAccount(t.key) },
+        h('span', { class: 'pmark', style: { background: t.color } }, t.mark), h('span', null, t.name)))),
+      h('p', { style: { marginTop: '22px', fontSize: '12px' } }, 'Your passwords stay on this Mac, locked in your Keychain.')));
+  document.body.appendChild(welcomeEl);
+}
+
+export function hideWelcome() {
+  if (welcomeEl) { welcomeEl.remove(); welcomeEl = null; }
+}
+
+// ------------------------------------------------------------ add account
+
+export function openAddAccount(providerKey) {
+  const tileKey = providerKey && providerKey !== 'other' ? providerKey : null;
+  let guess = null;
+  let showAdvanced = providerKey === 'other';
+
+  const email = input({ type: 'email', placeholder: 'you@example.com', dir: 'ltr' });
+  const name = input({ placeholder: 'Your name, as people will see it' });
+  const pass = input({ type: 'password', placeholder: 'Password or app password', autocomplete: 'new-password' });
+  const help = h('div', { class: 'note hidden' });
+  const err = h('div', { class: 'err-text' });
+  const oauthBox = h('div');
+  const passField = field('Password', pass);
+
+  const imapHost = input({ placeholder: 'imap.example.com' }), imapPort = input({ type: 'number', value: 993, style: { width: '90px' } });
+  const smtpHost = input({ placeholder: 'smtp.example.com' }), smtpPort = input({ type: 'number', value: 465, style: { width: '90px' } });
+  const imapSsl = h('input', { type: 'checkbox', checked: true }), smtpSsl = h('input', { type: 'checkbox', checked: true });
+  const username = input({ placeholder: 'Usually your email address' });
+  const advanced = h('div', { class: showAdvanced ? '' : 'hidden' },
+    h('div', { class: 'row2' }, field('Incoming server (IMAP)', imapHost), field('Port', imapPort), h('label', { class: 'toggle' }, imapSsl, 'SSL')),
+    h('div', { class: 'row2' }, field('Outgoing server (SMTP)', smtpHost), field('Port', smtpPort), h('label', { class: 'toggle' }, smtpSsl, 'SSL')),
+    field('User name', username, 'Leave empty to use your email address.'));
+  const advToggle = h('button', { class: 'link-btn', onclick: () => { showAdvanced = !showAdvanced; advanced.classList.toggle('hidden', !showAdvanced); } }, 'Server settings');
+
+  const addBtn = h('button', { class: 'btn primary', onclick: () => submit() }, 'Add account');
+
+  function fillGuess() {
+    const value = email.value.trim();
+    const key = tileKey;
+    if (!isEmail(value) && !key) { help.classList.add('hidden'); fill(oauthBox); return; }
+    api.call('guessSettings', isEmail(value) ? value : `you@${key === 'gmail' ? 'gmail.com' : key === 'outlook' ? 'outlook.com' : key === 'icloud' ? 'icloud.com' : key === 'yahoo' ? 'yahoo.com' : 'example.com'}`).then(g => {
+      // a work address on its own domain can still be Microsoft 365 if they picked that tile
+      if (tileKey === 'office365' && g.provider !== 'outlook') g = { ...g, provider: 'office365', name: 'Microsoft 365 (work)', imap: { host: 'outlook.office365.com', port: 993, secure: true }, smtp: { host: 'smtp.office365.com', port: 587, secure: false }, auth: ['oauth-microsoft'], help: 'Work accounts sign in with Microsoft. Your company admin may need to allow Barid.' };
+      guess = g;
+      imapHost.value = g.imap.host; imapPort.value = g.imap.port; imapSsl.checked = g.imap.secure;
+      smtpHost.value = g.smtp.host; smtpPort.value = g.smtp.port; smtpSsl.checked = g.smtp.secure;
+      fill(help, h('b', null, g.name), ' · ', g.help || 'We filled in the server settings for you.',
+        g.appPasswordUrl ? h('div', { style: { marginTop: '6px' } }, h('button', { class: 'link-btn', style: { padding: 0 }, onclick: () => api.openExternal(g.appPasswordUrl) }, 'Make an app password ', icon('external'))) : null);
+      help.classList.remove('hidden');
+      const usesPassword = g.auth.includes('password');
+      passField.classList.toggle('hidden', !usesPassword);
+      passField.querySelector('label').textContent = g.appPasswordUrl ? 'App password' : 'Password';
+      addBtn.classList.toggle('hidden', !usesPassword);
+      drawOauth(g);
+    });
+  }
+
+  function drawOauth(g) {
+    const kinds = g.auth.filter(a => a.startsWith('oauth-')).map(a => a.slice(6));
+    fill(oauthBox, ...kinds.map(kind => {
+      const app = (S.settings.oauth || {})[kind] || {};
+      const label = kind === 'google' ? 'Sign in with Google' : 'Sign in with Microsoft';
+      if (!app.clientId) {
+        return g.auth.includes('password') ? null : h('div', { class: 'note' },
+          h('b', null, `${label} needs one setup step. `),
+          `${g.name} doesn't allow plain passwords. Add your ${kind === 'google' ? 'Google' : 'Microsoft'} app ID in Settings › Sign-in apps, then come back here.`,
+          h('div', { style: { marginTop: '6px' } }, h('button', { class: 'link-btn', style: { padding: 0 }, onclick: () => { ui.close(); openSettings('signin'); } }, 'Open Sign-in apps')));
+      }
+      const btn = h('button', { class: 'btn', style: { width: '100%', justifyContent: 'center', marginBottom: '12px' } }, label);
+      btn.onclick = async () => {
+        err.textContent = '';
+        spinBtn(btn, true, 'Waiting for your browser…');
+        try {
+          const res = await api.call('oauthSignIn', kind, email.value.trim());
+          const acc = await api.call('addAccount', { email: res.email || email.value.trim(), name: name.value.trim(), provider: g.provider, oauthToken: res.token });
+          done(acc);
+        } catch (e) { err.textContent = cleanErr(e); spinBtn(btn, false, label); }
+      };
+      return btn;
+    }));
+  }
+
+  async function submit() {
+    err.textContent = '';
+    const em = email.value.trim();
+    if (!isEmail(em)) { err.textContent = 'Enter a valid email address.'; email.focus(); return; }
+    if (!pass.value) { err.textContent = 'Enter the password or app password.'; pass.focus(); return; }
+    spinBtn(addBtn, true, 'Checking…');
+    try {
+      const acc = await api.call('addAccount', {
+        email: em, name: name.value.trim(), password: pass.value.replace(/\s+/g, guess && guess.appPasswordUrl ? '' : ' ').trim(),
+        provider: guess ? guess.provider : undefined,
+        username: username.value.trim(),
+        imap: { host: imapHost.value.trim(), port: Number(imapPort.value) || 993, secure: imapSsl.checked },
+        smtp: { host: smtpHost.value.trim(), port: Number(smtpPort.value) || 465, secure: smtpSsl.checked }
+      });
+      done(acc);
+    } catch (e) {
+      err.textContent = cleanErr(e);
+      spinBtn(addBtn, false, 'Add account');
+      if (/server|connect|host/i.test(err.textContent) && !showAdvanced) { showAdvanced = true; advanced.classList.remove('hidden'); }
+    }
+  }
+
+  async function done(acc) {
+    ui.close();
+    hideWelcome();
+    await reloadAccounts();
+    loadView();
+    toast(`${acc.email} added. Getting your mail…`);
+  }
+
+  email.addEventListener('change', fillGuess);
+  email.addEventListener('blur', fillGuess);
+  email.addEventListener('keydown', e => { if (e.key === 'Enter') { fillGuess(); pass.focus(); } });
+  pass.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+
+  const tile = TILES.find(t => t.key === providerKey);
+  const ui = sheet(tile ? `Add ${tile.name}` : 'Add an account', h('div', { class: 'pane', style: { padding: '4px 24px 20px', overflowY: 'auto' } },
+    field('Email address', email),
+    field('Name', name),
+    help,
+    oauthBox,
+    passField,
+    advToggle,
+    advanced,
+    err,
+    h('div', { class: 'sheet-foot', style: { padding: '14px 0 0' } }, addBtn, h('span', { class: 'grow' }))
+  ), { cls: 'add-account' });
+  if (tileKey) fillGuess();
+}
+
+// ------------------------------------------------------------ settings
+
+const TABS = [
+  ['accounts', 'Accounts', 'user'],
+  ['appearance', 'Appearance', 'palette'],
+  ['reading', 'Reading', 'mailOpen'],
+  ['writing', 'Writing', 'compose'],
+  ['notifications', 'Notifications', 'bell'],
+  ['signin', 'Sign-in apps', 'key'],
+  ['about', 'About', 'info']
+];
+
+export function openSettings(tab = 'accounts', accountId = null) {
+  let current = tab;
+  const nav = h('nav');
+  const pane = h('div', { class: 'pane' });
+  const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), onclick: () => { current = k; accountId = null; drawNav(); draw(); } }, icon(ic), h('span', { class: 'label' }, label))));
+  const draw = () => {
+    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
+    fill(pane, ...[].concat(fn()));
+  };
+
+  function accountsPane() {
+    return [
+      h('h3', null, 'Accounts'),
+      ...S.accounts.map(a => h('div', { class: 'acct-card', onclick: () => { accountId = a.id; draw(); } },
+        h('span', { class: 'dot', style: { background: a.color, width: '10px', height: '10px', borderRadius: '50%' } }),
+        h('div', { class: 'grow' }, h('div', null, h('b', null, a.label)), h('div', { class: 'em' }, `${a.email}${(S.status[a.id] || a.status || {}).state === 'error' ? ' · needs attention' : ''}`)),
+        icon('chevron'))),
+      h('button', { class: 'btn', onclick: () => { ui.close(); openAddAccount(); } }, icon('plus'), 'Add account')
+    ];
+  }
+
+  function accountPane(id) {
+    const a = S.accounts.find(x => x.id === id);
+    if (!a) { accountId = null; return accountsPane(); }
+    const st = S.status[a.id] || a.status || {};
+    const label = input({ value: a.label });
+    const nm = input({ value: a.name });
+    const sig = h('textarea', { dir: 'auto' }, a.signature || '');
+    let color = a.color;
+    const colors = h('div', { class: 'colors' });
+    const drawColors = () => fill(colors, ...COLORS.map(c => h('button', { class: c === color ? 'on' : '', style: { background: c }, title: c, onclick: () => { color = c; drawColors(); } })));
+    drawColors();
+    const err = h('div', { class: 'err-text' });
+    const saveBtn = h('button', { class: 'btn primary' }, 'Save');
+    const isOauth = a.authType === 'oauth';
+    const imapHost = input({ value: a.imap.host }), imapPort = input({ type: 'number', value: a.imap.port, style: { width: '90px' } });
+    const smtpHost = input({ value: a.smtp.host }), smtpPort = input({ type: 'number', value: a.smtp.port, style: { width: '90px' } });
+    const user = input({ value: a.username, placeholder: a.email });
+    const pw = input({ type: 'password', placeholder: isOauth ? 'Signed in with your provider' : 'Leave empty to keep the current one', disabled: isOauth, autocomplete: 'new-password' });
+    const server = h('details', { open: st.state === 'error' },
+      h('summary', { style: { cursor: 'pointer', fontWeight: 600, margin: '6px 0 12px' } }, 'Server and password'),
+      h('div', { class: 'row2' }, field('Incoming server (IMAP)', imapHost), field('Port', imapPort)),
+      h('div', { class: 'row2' }, field('Outgoing server (SMTP)', smtpHost), field('Port', smtpPort)),
+      field('User name', user),
+      field(a.provider === 'gmail' || a.provider === 'icloud' || a.provider === 'yahoo' ? 'New app password' : 'New password', pw));
+    saveBtn.onclick = async () => {
+      err.textContent = '';
+      const patch = { label: label.value.trim() || a.email, name: nm.value.trim() || a.name, signature: sig.value, color };
+      const changed = imapHost.value.trim() !== a.imap.host || Number(imapPort.value) !== a.imap.port || smtpHost.value.trim() !== a.smtp.host || Number(smtpPort.value) !== a.smtp.port || user.value.trim() !== a.username || pw.value;
+      if (changed) {
+        patch.imap = { host: imapHost.value.trim(), port: Number(imapPort.value) };
+        patch.smtp = { host: smtpHost.value.trim(), port: Number(smtpPort.value) };
+        patch.username = user.value.trim();
+        if (pw.value) patch.password = pw.value.replace(/\s+/g, a.provider === 'gmail' ? '' : ' ').trim();
+      }
+      spinBtn(saveBtn, true, changed ? 'Checking…' : 'Saving…');
+      try {
+        await api.call('updateAccount', a.id, patch);
+        await reloadAccounts();
+        loadView({ silent: true });
+        toast('Saved');
+        accountId = null; draw();
+      } catch (e) { err.textContent = cleanErr(e); spinBtn(saveBtn, false, 'Save'); }
+    };
+    const removeBtn = h('button', { class: 'btn danger', onclick: async () => {
+      if (!(await api.confirm(`Remove ${a.email} from Barid?`, 'Your mail stays on the server. Only this Mac forgets the account.', 'Remove'))) return;
+      await api.call('removeAccount', a.id);
+      await reloadAccounts();
+      if (S.accounts.length) loadView();
+      toast(`${a.email} removed`);
+      if (!S.accounts.length) ui.close(); else { accountId = null; draw(); }
+    } }, icon('trash'), 'Remove account');
+    return [
+      h('button', { class: 'link-btn', style: { padding: 0, marginBottom: '10px' }, onclick: () => { accountId = null; draw(); } }, '‹ All accounts'),
+      h('h3', null, a.email),
+      st.state === 'error' ? h('div', { class: 'note', style: { color: 'var(--danger)' } }, st.error) : null,
+      field('Account name', label, 'Shown in the sidebar.'),
+      field('Your name', nm, 'People see this when you send mail.'),
+      field('Colour', colors),
+      field('Signature', sig, 'Added under new messages from this account.'),
+      server,
+      err,
+      h('div', { class: 'sheet-foot', style: { padding: '8px 0 0' } }, saveBtn, h('span', { class: 'grow' }), removeBtn)
+    ];
+  }
+
+  function appearancePane() {
+    const s = S.settings;
+    const dark = document.documentElement.style.colorScheme === 'dark';
+    const grid = h('div', { class: 'theme-grid' });
+    const drawThemes = () => fill(grid, ...THEMES.map(t => {
+      const p = palette(t.id, dark);
+      const on = (S.settings.palette || 'barid') === t.id;
+      const line = (w, c) => h('i', { class: 'mline', style: { maxWidth: w, background: c } });
+      const row = (avatar, w1, strong) => h('div', { class: 'mrow' }, h('i', { class: 'mav', style: { background: avatar } }),
+        h('div', { style: { flex: 1, display: 'flex', flexDirection: 'column', gap: '3px' } }, line(w1, strong ? p.text : p.muted), line('85%', p.border)));
+      return h('button', { class: 'theme-card' + (on ? ' on' : ''), title: t.name, onclick: async () => { await save({ palette: t.id }); drawThemes(); } },
+        h('div', { class: 'mini', style: { background: p.bg } },
+          h('div', { class: 'msb', style: { background: p.sidebar, borderRight: `1px solid ${p['sb-border']}` } },
+            h('i', { class: 'mbtn', style: { background: p.accent } }),
+            h('i', { class: 'mnav', style: { background: p['sb-active'] } }),
+            h('i', { class: 'mnav', style: { background: p['sb-faint'], opacity: .5, width: '80%' } }),
+            h('i', { class: 'mnav', style: { background: p['sb-faint'], opacity: .5, width: '65%' } })),
+          h('div', { class: 'mlist', style: { background: p.panel } },
+            row(p.accent, '60%', true), row('#8a94a6', '45%'), row(p.star, '55%'))),
+        h('div', { class: 'name' }, t.name, on ? icon('check') : null),
+        h('div', { class: 'tnote' }, t.note));
+    }));
+    drawThemes();
+
+    const layouts = h('div', { class: 'layout-grid' });
+    const shape = {
+      right: { gridTemplateColumns: '22% 34% 1fr', cells: ['', '', 'a'] },
+      bottom: { gridTemplateColumns: '22% 1fr', gridTemplateRows: '45% 1fr', cells: ['', '', 'a'] },
+      off: { gridTemplateColumns: '22% 1fr', cells: ['', ''] }
+    };
+    const drawLayouts = () => fill(layouts, ...[['right', 'Reading pane on the right'], ['bottom', 'Reading pane below'], ['off', 'No reading pane']].map(([k, label]) => {
+      const sh = shape[k];
+      const cells = sh.cells.map((c, i) => h('i', { class: c, style: k === 'bottom' && i === 0 ? { gridRow: '1 / 3' } : {} }));
+      return h('button', { class: 'layout-card' + ((S.settings.readingPane || 'right') === k ? ' on' : ''), onclick: async () => { await save({ readingPane: k }); drawLayouts(); } },
+        h('div', { class: 'lp', style: { gridTemplateColumns: sh.gridTemplateColumns, gridTemplateRows: sh.gridTemplateRows || '1fr' } }, cells), label);
+    }));
+    drawLayouts();
+
+    return [
+      h('h3', null, 'Appearance'),
+      field('Mode', seg([['system', 'Match Mac'], ['light', 'Light'], ['dark', 'Dark']], s.theme, v => save({ theme: v }).then(() => setTimeout(drawThemes, 60)))),
+      field('Theme', grid, 'Every theme has a light and a dark version.'),
+      field('Layout', layouts),
+      field('Text size', seg([['small', 'Small'], ['medium', 'Default'], ['large', 'Large'], ['xlarge', 'Larger']], s.textSize || 'medium', v => save({ textSize: v }))),
+      field('List density', seg([['compact', 'Compact'], ['comfortable', 'Comfortable'], ['spacious', 'Spacious']], s.density, v => save({ density: v }))),
+      field('Message preview', seg([['2', 'Two lines'], ['1', 'One line'], ['0', 'None']], String(s.previewLines ?? 2), v => save({ previewLines: Number(v) }))),
+      toggle('Show sender pictures in the list', s.showAvatars !== false, v => save({ showAvatars: v })),
+      toggle('Group messages into conversations', s.conversationView, v => save({ conversationView: v }).then(() => loadView({ silent: true })))
+    ];
+  }
+
+  function readingPane() {
+    const s = S.settings;
+    const list = h('div');
+    const drawTrusted = () => fill(list, ...(S.settings.trustedSenders.length ? S.settings.trustedSenders.map(addr => h('div', { class: 'acct-card', style: { cursor: 'default', padding: '6px 12px' } },
+      h('div', { class: 'grow' }, addr),
+      h('button', { class: 'icon-btn', title: 'Remove', onclick: async () => { await save({ trustedSenders: S.settings.trustedSenders.filter(x => x !== addr) }); drawTrusted(); } }, icon('x')))) : [h('div', { class: 'help', style: { color: 'var(--muted)' } }, 'None yet. Use “Always show from this sender” on a message.')]));
+    drawTrusted();
+    return [
+      h('h3', null, 'Reading'),
+      toggle('Mark as read when opened', s.markReadOnOpen, v => save({ markReadOnOpen: v })),
+      toggle('Dark background for emails in dark mode', s.darkMessages !== false, v => save({ darkMessages: v }), 'Turn off to always see emails on white, the way the sender designed them.'),
+      toggle('Show pictures from the internet in every email', s.loadRemoteImages, v => save({ loadRemoteImages: v }), 'Off is safer: senders can tell when you open their email if pictures load.'),
+      field('Senders whose pictures always show', list)
+    ];
+  }
+
+  function writingPane() {
+    const s = S.settings;
+    const list = h('div');
+    const drawTemplates = () => fill(list, ...(S.settings.templates || []).map(t => {
+      const name = input({ value: t.name, placeholder: 'Template name' });
+      const body = h('textarea', { class: 'input', placeholder: 'What the template says', style: { height: '74px', padding: '8px 10px' } });
+      body.value = htmlToText(t.html);
+      const commit = () => save({ templates: S.settings.templates.map(x => x.id === t.id ? { ...x, name: name.value.trim() || 'Untitled', html: textToHtmlLite(body.value) } : x) });
+      name.addEventListener('change', commit);
+      body.addEventListener('change', commit);
+      return h('div', { class: 'tpl-card' },
+        h('div', { class: 'tpl-head' }, name, h('button', { class: 'icon-btn', title: 'Delete template', onclick: async () => { await save({ templates: S.settings.templates.filter(x => x.id !== t.id) }); drawTemplates(); } }, icon('trash'))),
+        body);
+    }), h('button', { class: 'btn', onclick: async () => { await save({ templates: [...(S.settings.templates || []), { id: 't' + Date.now(), name: 'New template', html: '' }] }); drawTemplates(); } }, icon('plus'), 'Add template'));
+    drawTemplates();
+    return [
+      h('h3', null, 'Writing'),
+      field('Undo send', seg([['0', 'Off'], ['5', '5 seconds'], ['10', '10 seconds'], ['20', '20 seconds'], ['30', '30 seconds']], String(s.undoSeconds ?? 10), v => save({ undoSeconds: Number(v) })), 'How long you have to take a message back after pressing Send.'),
+      field('Templates', list, 'Insert one from the template button while writing. Saving a message as a template adds it here.')
+    ];
+  }
+
+  function notificationsPane() {
+    const s = S.settings;
+    const defBtn = h('button', { class: 'btn' }, 'Make Barid my default mail app');
+    api.isDefaultMail().then(yes => { if (yes) { defBtn.disabled = true; defBtn.textContent = 'Barid is your default mail app'; } });
+    defBtn.onclick = async () => { await api.makeDefaultMail(); defBtn.disabled = true; defBtn.textContent = 'Barid is your default mail app'; };
+    return [
+      h('h3', null, 'Notifications'),
+      toggle('Notify me about new mail in the inbox', s.notifications, v => save({ notifications: v })),
+      toggle('Only notify me about mail from VIPs', s.notifyOnlyVip, v => save({ notifyOnlyVip: v }), `${(s.vip || []).length} VIP${(s.vip || []).length === 1 ? '' : 's'}. Open a message and press the crown to add someone.`),
+      h('div', { class: 'note' }, 'Barid also puts the unread count on its Dock icon, and lets you know when snoozed mail comes back.'),
+      h('h3', { style: { marginTop: '22px' } }, 'Mail links'),
+      field('When you click an email link on a website', defBtn)
+    ];
+  }
+
+  function signinPane() {
+    const o = S.settings.oauth || {};
+    const gId = input({ value: (o.google || {}).clientId || '', placeholder: '…apps.googleusercontent.com' });
+    const gSecret = input({ type: 'password', value: (o.google || {}).clientSecret || '', placeholder: 'Client secret (for Desktop apps)' });
+    const mId = input({ value: (o.microsoft || {}).clientId || '', placeholder: '00000000-0000-0000-0000-000000000000' });
+    const btn = h('button', { class: 'btn primary', onclick: async () => {
+      await save({ oauth: { google: { clientId: gId.value.trim(), clientSecret: gSecret.value.trim() }, microsoft: { clientId: mId.value.trim() } } });
+      toast('Saved. You can use Sign in with Google or Microsoft now.');
+    } }, 'Save');
+    return [
+      h('h3', null, 'Sign-in apps'),
+      h('div', { class: 'note' }, 'Gmail, iCloud and Yahoo work with an app password, so you can skip this page. ',
+        h('b', null, 'Outlook, Hotmail and Microsoft 365 '), 'only allow “Sign in with Microsoft”, which needs a free app ID that you register once with Microsoft. The README explains the steps.'),
+      h('h3', { style: { fontSize: '13px' } }, 'Google'),
+      field('Client ID', gId),
+      field('Client secret', gSecret),
+      h('h3', { style: { fontSize: '13px', marginTop: '18px' } }, 'Microsoft'),
+      field('Application (client) ID', mId, 'Register it as a public app with the redirect address http://localhost'),
+      btn
+    ];
+  }
+
+  function aboutPane() {
+    const ver = h('span', null, '');
+    api.info().then(i => { ver.textContent = `Version ${i.version}${i.demo ? ' · demo mode' : ''}`; });
+    return [
+      h('div', { style: { textAlign: 'center', paddingTop: '30px' } },
+        logo(), h('h3', { style: { fontSize: '20px', margin: '10px 0 4px' } }, 'Barid'), h('div', { style: { color: 'var(--muted)' } }, ver),
+        h('p', { style: { color: 'var(--muted)', maxWidth: '380px', margin: '16px auto' } }, 'Barid talks straight to your mail servers. Your mail and passwords stay on this Mac.'),
+        h('button', { class: 'btn', onclick: () => { ui.close(); showShortcuts(); } }, 'Keyboard shortcuts'))
+    ];
+  }
+
+  drawNav();
+  draw();
+  const ui = sheet('Settings', h('div', { class: 'cols' }, nav, pane), { cls: 'settings' });
+}
+
+// ------------------------------------------------------------ shortcuts
+
+export function showShortcuts() {
+  const rows = [
+    ['New message', 'C'], ['Reply', 'R'], ['Reply all', 'A'], ['Forward', 'F'],
+    ['Archive', 'E'], ['Delete', '#'], ['Junk', '!'], ['Snooze', 'B'],
+    ['Star', 'S'], ['Read / unread', 'U'], ['Move to folder', 'V'], ['Next / previous', 'J / K'],
+    ['Search', '/'], ['Send', '⌘ ↩'], ['Inbox', 'G'], ['Settings', '⌘ ,'],
+    ['Close', 'Esc'], ['This list', '?']
+  ];
+  sheet('Keyboard shortcuts', h('div', { style: { padding: '4px 24px 22px' } },
+    h('div', { class: 'shortcuts-grid' }, rows.map(([label, keys]) => h('div', null, h('span', null, label), h('span', null, ...keys.split(' ').map(k => h('kbd', null, k))))))), { cls: 'shortcuts' });
+}
