@@ -212,6 +212,18 @@ function renderSidebarFoot() {
     h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh')),
     h('span', { class: 'sync-note' }, S.loading ? 'Checking mail…' : (S.lastSync ? `Updated ${fmtDate(S.lastSync)}` : ''))
   );
+  const u = S.update || {};
+  if (u.state === 'ready') {
+    foot.append(h('button', { class: 'update-pill', title: 'A new version of Barid is ready', onclick: () => window.barid.update.install() }, icon('sparkle'), 'Restart to update'));
+  } else if (u.state === 'downloading') {
+    foot.append(h('span', { class: 'update-pill quiet', title: 'Downloading the new version' }, `Updating ${Math.round((u.progress || 0) * 100)}%`));
+  }
+}
+
+async function checkForUpdates() {
+  const st = await window.barid.update.check();
+  const msg = { current: 'Barid is up to date.', unsupported: 'Updates work in the installed Mac app.', ready: 'A new version is ready. Restart Barid to use it.', downloading: 'Downloading the new version…', error: `Couldn't check for updates: ${st.error || 'unknown error'}` }[st.state];
+  if (msg) toast(msg);
 }
 
 // ---------------------------------------------------------------- list
@@ -761,10 +773,12 @@ async function boot() {
       search: () => $('searchInput')?.focus(), refresh: () => refresh(),
       reply: () => reply('reply'), 'reply-all': () => reply('replyAll'), forward: () => reply('forward'),
       archive: () => act('archive', sel), trash: () => act('trash', sel), 'toggle-read': () => act(sel[0] && sel[0].unread ? 'read' : 'unread', sel),
-      'toggle-star': () => act('star', sel), snooze: () => sel.length && snoozeMenu($('listHead'), sel), shortcuts: () => showShortcuts()
+      'toggle-star': () => act('star', sel), 'check-updates': () => checkForUpdates(), snooze: () => sel.length && snoozeMenu($('listHead'), sel), shortcuts: () => showShortcuts()
     };
     if (cmds[cmd]) cmds[cmd]();
   });
+  S.update = await window.barid.update.state();
+  api.on('update', st => { S.update = st; renderSidebarFoot(); });
   const pending = await api.takeMailto();
   if (pending) handleMailto(pending);
 

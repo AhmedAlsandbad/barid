@@ -3,11 +3,13 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor, net } = require('electron');
+const { Updater } = require('./updater');
 
 const DEMO = process.env.BARID_DEMO === '1' || process.argv.includes('--demo');
 if (process.env.BARID_USER_DATA) app.setPath('userData', process.env.BARID_USER_DATA);
 
+let updater;
 let win = null;
 let service = null;
 let pendingMailto = null;
@@ -126,6 +128,14 @@ function registerIpc() {
     if (err) throw new Error(err);
     return true;
   });
+  ipcMain.handle('update:state', () => updater.state);
+  ipcMain.handle('update:check', () => updater.check({ quiet: false }));
+  ipcMain.handle('update:install', () => {
+    if (updater.installAndRestart(process.pid)) { app.quit(); return true; }
+    // Barid can't replace itself here (for example it isn't in Applications): show the download instead
+    shell.openExternal(`https://github.com/${require('./updater').REPO}/releases/latest`);
+    return false;
+  });
   ipcMain.handle('files:pick', async () => {
     const res = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] });
     if (res.canceled) return [];
@@ -157,7 +167,7 @@ function menu() {
     ...(process.platform === 'darwin' ? [{
       label: app.name,
       submenu: [
-        { role: 'about' }, { type: 'separator' },
+        { role: 'about' }, cmd('Check for Updates…', null, 'check-updates'), { type: 'separator' },
         cmd('Settings…', 'Cmd+,', 'settings'),
         { type: 'separator' }, { role: 'services' }, { type: 'separator' },
         { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }
@@ -244,6 +254,11 @@ if (!app.requestSingleInstanceLock()) {
       service.reconnect().then(() => send('mail-changed', { fromServer: true, woke: true })).catch(() => {});
     };
     powerMonitor.on('resume', wake);
+    updater = new Updater({ version: app.getVersion(), execPath: process.execPath, fetch: (u, o) => net.fetch(u, o), enabled: app.isPackaged && process.platform === 'darwin' });
+    updater.on('state', st => send('update', st));
+    const autoCheck = () => { if (service.settings().autoUpdate !== false) updater.check().catch(() => {}); };
+    setTimeout(autoCheck, 20 * 1000);
+    setInterval(autoCheck, 6 * 60 * 60 * 1000);
     powerMonitor.on('unlock-screen', wake);
     app.on('activate', () => { if (!win) createWindow(); else win.show(); });
   });

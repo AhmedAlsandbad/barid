@@ -447,13 +447,23 @@ export function openSettings(tab = 'accounts', accountId = null) {
   }
 
   function aboutPane() {
+    const s = S.settings;
     const ver = h('span', null, '');
     api.info().then(i => { ver.textContent = `Version ${i.version}${i.demo ? ' · demo mode' : ''}`; });
     return [
       h('div', { style: { textAlign: 'center', paddingTop: '30px' } },
         logo(), h('h3', { style: { fontSize: '20px', margin: '10px 0 4px' } }, 'Barid'), h('div', { style: { color: 'var(--muted)' } }, ver),
         h('p', { style: { color: 'var(--muted)', maxWidth: '380px', margin: '16px auto' } }, 'Barid talks straight to your mail servers. Your mail and passwords stay on this Mac.'),
-        h('button', { class: 'btn', onclick: () => { ui.close(); showShortcuts(); } }, 'Keyboard shortcuts'))
+        h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center' } },
+          h('button', { class: 'btn', onclick: async e => {
+            const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…';
+            const st = await api.update.check();
+            b.disabled = false;
+            b.textContent = { current: 'Up to date', ready: 'Update ready: restart Barid', unsupported: 'Updates work in the installed app', error: 'Couldn\'t check, try again' }[st.state] || 'Check for updates';
+          } }, 'Check for updates'),
+          h('button', { class: 'btn', onclick: () => { ui.close(); showShortcuts(); } }, 'Keyboard shortcuts'))),
+      h('div', { style: { maxWidth: '420px', margin: '18px auto 0' } },
+        toggle('Update Barid automatically', s.autoUpdate !== false, v => save({ autoUpdate: v }), 'New versions download quietly in the background. Restart Barid when you see "Restart to update".'))
     ];
   }
 

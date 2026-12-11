@@ -25,6 +25,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Put the build number in the version (the app uses it to find updates)
+        run: npm version "$(node -p "require('./package.json').version.split('.').slice(0,2).join('.')").${{ github.run_number }}" --no-git-tag-version
       - name: Build Barid.app
         run: npm run dist:mac
         env:

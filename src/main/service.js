@@ -24,6 +24,7 @@ const DEFAULT_SETTINGS = {
   showAvatars: true,
   darkMessages: true,
   undoSeconds: 10,
+  autoUpdate: true,
   vip: [],
   notifyOnlyVip: false,
   templates: [

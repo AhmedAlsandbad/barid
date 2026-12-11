@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const EVENTS = ['account-status', 'mail-changed', 'settings', 'command', 'open-message', 'mailto', 'outbox', 'scheduled-sent'];
+const EVENTS = ['account-status', 'mail-changed', 'settings', 'command', 'open-message', 'mailto', 'outbox', 'scheduled-sent', 'update'];
 
 contextBridge.exposeInMainWorld('barid', {
   call: (method, ...args) => ipcRenderer.invoke('api', method, args),
@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('barid', {
   takeMailto: () => ipcRenderer.invoke('app:take-mailto'),
   makeDefaultMail: () => ipcRenderer.invoke('app:default-mail'),
   isDefaultMail: () => ipcRenderer.invoke('app:is-default-mail'),
+  update: { state: () => ipcRenderer.invoke('update:state'), check: () => ipcRenderer.invoke('update:check'), install: () => ipcRenderer.invoke('update:install') },
   confirm: (message, detail, okLabel) => ipcRenderer.invoke('dialog:confirm', message, detail, okLabel),
   on: (event, cb) => {
     if (!EVENTS.includes(event)) return () => {};
