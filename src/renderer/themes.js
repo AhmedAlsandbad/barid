@@ -148,7 +148,15 @@ export function shade(hex, amount) {
 export function customAccent(hex, dark) {
   if (!HEX.test(hex || '')) return null;
   const a = accent(hex, shade(hex, -0.15), shade(hex, 0.18), shade(hex, 0.32));
-  return a[dark ? 'dark' : 'light'];
+  const out = a[dark ? 'dark' : 'light'];
+  // text on the accent: white unless the colour is light (yellow, mint...)
+  out['on-accent'] = luminance(out.accent) > 0.55 ? '#141416' : '#ffffff';
+  return out;
+}
+
+function luminance(hex) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
 /**

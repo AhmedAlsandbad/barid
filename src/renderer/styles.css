@@ -511,3 +511,5 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
 .tour-foot { display: flex; align-items: center; gap: 6px; }
 .tour-foot .grow { flex: 1; }
 .tour-target { position: relative; z-index: 55; box-shadow: 0 0 0 3px var(--accent), 0 0 0 9999px rgba(10, 12, 18, .28) !important; border-radius: 10px; transition: box-shadow .2s; }
+.row.swiped.leaving { animation-name: collapse; }
+@keyframes collapse { to { height: 0; padding-top: 0; padding-bottom: 0; border-bottom-width: 0; } }

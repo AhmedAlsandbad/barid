@@ -444,6 +444,7 @@ function endSwipe(commit) {
   const t = kind && S.threads.find(th => th.id === row.dataset.id);
   if (t && (kind === 'archive' || kind === 'trash')) {
     row.style.transition = 'transform .16s ease-out';
+    row.classList.add('swiped');
     row.style.transform = `translateX(${x < 0 ? -110 : 110}%)`;
     setTimeout(() => { bg && bg.remove(); act(kind, [t]); }, 150);
     return;
@@ -825,8 +826,10 @@ function typing(e) {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closePopover(); if (document.querySelector('.overlay')) return; if (closeApp()) { renderSidebar(); return; } if (S.multi.size) { S.multi.clear(); renderRows(); renderReader(); } else if (S.settings.readingPane === 'off' && S.selected) closeReader(); return; }
-  if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay, .welcome:not(.hidden)')) return;
+  if (e.key === 'Escape') { closePopover(); if (document.querySelector('.overlay')) return; if (document.querySelector('.tour')) { endTour(); api.call('setSettings', { tourDone: true }).catch(() => {}); return; } if (closeApp()) { renderSidebar(); return; } if (S.multi.size) { S.multi.clear(); renderRows(); renderReader(); } else if (S.settings.readingPane === 'off' && S.selected) closeReader(); return; }
+  if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay, .welcome:not(.hidden), .tour')) return;
+  // with an app open the email list is hidden, so mail keys would act on mail you can't see
+  if (openAppId()) return;
   const sel = selectedThreads();
   const k = e.key;
   const map = {
