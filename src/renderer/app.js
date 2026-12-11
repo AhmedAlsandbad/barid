@@ -477,7 +477,9 @@ function renderReader(loading = false) {
     h('span', { class: 'spacer' })
   );
   const a = acct(t.accountId) || {};
-  const body = h('div', { class: 'read-scroll', id: 'readScroll' },
+  const fresh = lastShownThread !== S.selected;
+  lastShownThread = S.selected;
+  const body = h('div', { class: 'read-scroll' + (fresh ? ' enter' : ''), id: 'readScroll' },
     h('h2', { class: 'read-subject', dir: 'auto' }, t.subject || '(no subject)'),
     h('div', { class: 'read-meta' }, h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email || '',
       t.count > 1 ? ` · ${t.count} messages` : '', latest.snoozedUntil ? ` · snoozed until ${fmtDate(latest.snoozedUntil, true)}` : ''));
@@ -596,7 +598,19 @@ function reply(mode) {
 
 function idsOf(threads) { return threads.flatMap(t => t.messageIds); }
 
+let lastShownThread = null;
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
 function removeThreads(threads) {
+  // let the rows slide away before the list closes up (skipped when the Mac asks for less motion)
+  const rows = threads.map(t => document.querySelector(`.row[data-id="${CSS.escape(t.id)}"]`)).filter(Boolean);
+  if (rows.length && rows.length <= 30 && !reduceMotion.matches) {
+    rows.forEach(r => { r.style.height = r.offsetHeight + 'px'; r.classList.add('leaving'); });
+    setTimeout(() => dropThreads(threads), 190);
+  } else dropThreads(threads);
+}
+
+function dropThreads(threads) {
   const gone = new Set(threads.map(t => t.id));
   const list = visibleThreads();
   const idx = list.findIndex(t => t.id === S.selected);
