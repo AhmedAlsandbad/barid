@@ -267,16 +267,13 @@ class MailService extends EventEmitter {
   async _syncFolder(accountId, folder, limit) {
     const acc = this.accounts.get(accountId);
     const c = this.cache.get(accountId) || {};
-    const prev = c[folder];
-    const known = new Map();
-    if (prev) for (const m of Object.values(prev.messages)) if (m.preview) known.set(m.uid, m.preview);
-    const res = await acc.fetchSummaries(folder, { limit, knownPreviews: known });
+    const res = await acc.fetchSummaries(folder, { limit, known: c[folder] });
     const messages = {};
     for (const m of res.messages) messages[m.uid] = m;
     c[folder] = { uidValidity: res.uidValidity, messages, syncedAt: Date.now() };
     this.cache.set(accountId, c);
     this._saveCache(accountId);
-    this._learnContacts(res.messages);
+    if (res.fetched) this._learnContacts(res.messages.slice(-res.fetched));
     return res.messages;
   }
 
@@ -409,7 +406,7 @@ class MailService extends EventEmitter {
     if (!acc) throw new Error('Account not found.');
     const { parsed } = await acc.fetchMessage(folder, uid);
     this.parsedCache.set(id, { parsed, at: Date.now() });
-    if (this.parsedCache.size > 40) {
+    if (this.parsedCache.size > 60) {
       const oldest = [...this.parsedCache.entries()].sort((a, b) => a[1].at - b[1].at)[0][0];
       this.parsedCache.delete(oldest);
     }
@@ -448,6 +445,18 @@ class MailService extends EventEmitter {
       flags: summary.flags || { seen: true },
       unsubscribe: parsed.headers && parsed.headers.get('list-unsubscribe') ? true : false
     };
+  }
+
+  /**
+   * Read the newest messages ahead of time so they open instantly. Runs one at a time so it
+   * never holds up what you're doing.
+   */
+  async prefetch(ids) {
+    for (const id of (ids || []).slice(0, 8)) {
+      if (this.parsedCache.has(id) || !this._findSummary(id)) continue;
+      try { await this._parsed(id); } catch { /* it'll load when opened */ }
+    }
+    return true;
   }
 
   /** Every message in a conversation, oldest first. Gmail also pulls your own replies from All Mail. */

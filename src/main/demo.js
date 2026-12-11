@@ -119,6 +119,7 @@ class DemoService extends EventEmitter {
   snooze(ids, until) { for (const id of ids) this.snoozed[id] = until; this.emit('changed', {}); return true; }
   unsnooze(ids) { for (const id of ids) delete this.snoozed[id]; this.emit('changed', {}); return true; }
   async send() { await new Promise(r => setTimeout(r, 400)); return { ok: true }; }
+  async prefetch() { return true; }
   async close() {}
 }
 

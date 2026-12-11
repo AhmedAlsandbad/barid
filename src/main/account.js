@@ -67,6 +67,24 @@ function decodePreview(raw, part) {
   return text.replace(/^>.*$/gm, ' ').replace(/[​-‏͏­]/g, '').replace(/\s+/g, ' ').trim().slice(0, 220);
 }
 
+function flagsOf(set) {
+  const f = set || new Set();
+  return { seen: f.has('\\Seen'), flagged: f.has('\\Flagged'), answered: f.has('\\Answered'), draft: f.has('\\Draft') };
+}
+
+/** [1,2,3,7,9,10] -> "1:3,7,9:10" so a big fetch stays a short command */
+function compactUids(uids) {
+  const sorted = [...uids].sort((a, b) => a - b);
+  const parts = [];
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    parts.push(i === j ? String(sorted[i]) : `${sorted[i]}:${sorted[j]}`);
+    i = j;
+  }
+  return parts.join(',');
+}
+
 class MailAccount extends EventEmitter {
   /**
    * @param {object} cfg account settings
@@ -176,7 +194,7 @@ class MailAccount extends EventEmitter {
       to: addr(env.to),
       cc: addr(env.cc),
       date: new Date(env.date || msg.internalDate || Date.now()).getTime(),
-      flags: { seen: flags.has('\\Seen'), flagged: flags.has('\\Flagged'), answered: flags.has('\\Answered'), draft: flags.has('\\Draft') },
+      flags: flagsOf(flags),
       hasAttachments: info.hasAttachments,
       size: msg.size || 0,
       preview: (previews && previews.get(msg.uid)) || ''
@@ -185,22 +203,40 @@ class MailAccount extends EventEmitter {
 
   /**
    * Newest `limit` messages of a folder.
-   * @param {Map<number,string>} knownPreviews previews already cached, by uid
+   * Fast path: when the folder is unchanged since last time (same UIDVALIDITY), only the flags of
+   * known messages are read, and the full details are fetched just for messages we haven't seen.
+   * @param {{uidValidity?:string, messages?:Object<number,object>}} known what's cached for this folder
    */
-  async fetchSummaries(path, { limit = 150, knownPreviews = new Map() } = {}) {
+  async fetchSummaries(path, { limit = 150, known = null } = {}) {
     const c = await this.client();
+    const wasOpen = c.mailbox && c.mailbox.path === path;
     const lock = await c.getMailboxLock(path);
     try {
+      // if the folder was already open, ask the server for news (new mail, deletions) first
+      if (wasOpen) await c.noop();
       const box = c.mailbox;
       const total = box.exists || 0;
-      if (!total) return { uidValidity: String(box.uidValidity), messages: [] };
+      const uidValidity = String(box.uidValidity);
+      if (!total) return { uidValidity, messages: [], fetched: 0 };
       const from = Math.max(1, total - limit + 1);
+      const reuse = known && known.uidValidity === uidValidity ? known.messages || {} : {};
+      // keep one row per UID: the server can also report flag changes made elsewhere in the same reply
+      const byUid = new Map();
+      for (const m of await c.fetchAll(`${from}:*`, { uid: true, flags: true })) if (m.uid) byUid.set(m.uid, m);
+      const light = [...byUid.values()].sort((a, b) => a.uid - b.uid);
+      const missing = light.filter(m => !reuse[m.uid]).map(m => m.uid);
       const query = { uid: true, flags: true, envelope: true, internalDate: true, size: true, bodyStructure: true, headers: ['references'] };
       if (this.isGmail()) query.threadId = true;
-      const raw = await c.fetchAll(`${from}:*`, query);
-      const previews = new Map(knownPreviews);
-      await this._fetchPreviews(c, raw.filter(m => !previews.has(m.uid)), previews);
-      return { uidValidity: String(box.uidValidity), messages: raw.map(m => this._summary(path, m, previews)) };
+      const raw = missing.length ? await c.fetchAll(compactUids(missing), query, { uid: true }) : [];
+      const previews = new Map();
+      await this._fetchPreviews(c, raw, previews);
+      const fresh = new Map(raw.map(m => [m.uid, this._summary(path, m, previews)]));
+      const messages = [];
+      for (const m of light) {
+        const s = fresh.get(m.uid) || (reuse[m.uid] && { ...reuse[m.uid], flags: flagsOf(m.flags) });
+        if (s) messages.push(s);
+      }
+      return { uidValidity, messages, fetched: raw.length };
     } finally {
       lock.release();
     }
@@ -365,4 +401,4 @@ class MailAccount extends EventEmitter {
   }
 }
 
-module.exports = { MailAccount, inspectStructure, decodePreview, parseReferences, decodeQP };
+module.exports = { MailAccount, inspectStructure, decodePreview, parseReferences, decodeQP, compactUids };

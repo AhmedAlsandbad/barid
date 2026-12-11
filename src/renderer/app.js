@@ -77,6 +77,8 @@ export async function loadView({ silent = false, cachedFirst = false } = {}) {
     if (seq !== loadSeq) return;
     applyResult(res);
     S.lastSync = Date.now();
+    // read the newest conversations ahead of time so they open instantly
+    api.call('prefetch', visibleThreads().slice(0, 6).map(t => t.latestId)).catch(() => {});
   } catch (err) {
     toast(cleanErr(err), { error: true });
   } finally {
@@ -351,6 +353,10 @@ export async function openThread(t) {
       renderRows(); renderSidebar();
     }
     renderReader();
+    const list = visibleThreads();
+    const i = list.findIndex(x => x.id === t.id);
+    const near = [list[i + 1], list[i - 1]].filter(Boolean).map(x => x.latestId);
+    if (near.length) api.call('prefetch', near).catch(() => {});
   } catch (err) {
     if (S.selected === t.id) { S.thread = [{ error: cleanErr(err) }]; renderReader(); }
   }
@@ -693,8 +699,8 @@ async function boot() {
   const pending = await api.takeMailto();
   if (pending) handleMailto(pending);
 
-  setInterval(() => { if (S.accounts.length && !S.searchMode) loadView({ silent: true }); }, 5 * 60 * 1000);
-  window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 2 * 60 * 1000 && !S.searchMode) loadView({ silent: true }); });
+  setInterval(() => { if (S.accounts.length && !S.searchMode) loadView({ silent: true }); }, 3 * 60 * 1000);
+  window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) loadView({ silent: true }); });
 }
 
 boot();

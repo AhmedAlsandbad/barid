@@ -86,6 +86,50 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.ok(Object.values(res.messages).some(m => /Quote/.test(m.subject)));
   });
 
+  await t.test('checking again only downloads what changed', async () => {
+    const acc = svc.accounts.get(account.id);
+    const real = acc.fetchSummaries.bind(acc);
+    let fetched = [];
+    acc.fetchSummaries = async (...args) => { const r = await real(...args); fetched.push(r.fetched); return r; };
+    try {
+      let inbox = await svc.loadView({ kind: 'unified', box: 'inbox' });
+      assert.deepStrictEqual(fetched, [0], 'nothing new means nothing downloaded');
+      assert.strictEqual(inbox.threads.length, 2);
+
+      // a change made on another device shows up without downloading the message again
+      let lock = await seeder.getMailboxLock('INBOX');
+      try { await seeder.messageFlagsAdd({ header: { 'message-id': 'inv@store.test' } }, ['\\Answered']); } finally { lock.release(); }
+      fetched = [];
+      inbox = await svc.loadView({ kind: 'unified', box: 'inbox' });
+      assert.deepStrictEqual(inbox.errors, []);
+      assert.deepStrictEqual(fetched, [0]);
+      const inv = Object.values(inbox.messages).find(m => m.messageId === '<inv@store.test>');
+      assert.ok(inv.flags.answered, 'flag changed elsewhere is picked up');
+
+      // new mail is fetched on its own, and mail deleted elsewhere disappears
+      await seeder.append('INBOX', await build({ from: 'news@shop.test', to: srv.user, subject: 'Weekly offers', messageId: '<wk@shop.test>', text: 'Deals inside.' }));
+      fetched = [];
+      inbox = await svc.loadView({ kind: 'unified', box: 'inbox' });
+      assert.deepStrictEqual(fetched, [1]);
+      assert.strictEqual(inbox.threads.length, 3);
+      assert.match(Object.values(inbox.messages).find(m => m.subject === 'Weekly offers').preview, /Deals inside/);
+      lock = await seeder.getMailboxLock('INBOX');
+      try { await seeder.messageDelete({ header: { 'message-id': 'wk@shop.test' } }); } finally { lock.release(); }
+      inbox = await svc.loadView({ kind: 'unified', box: 'inbox' });
+      assert.strictEqual(inbox.threads.length, 2);
+      assert.ok(!Object.values(inbox.messages).some(m => m.subject === 'Weekly offers'));
+    } finally {
+      acc.fetchSummaries = real;
+    }
+  });
+
+  await t.test('reading ahead makes opening instant', async () => {
+    const inv = view.threads.find(x => x.count === 1);
+    svc.parsedCache.clear();
+    await svc.prefetch([inv.latestId]);
+    assert.ok(svc.parsedCache.has(inv.latestId));
+  });
+
   await t.test('star, snooze and archive', async () => {
     const inv = view.threads.find(x => x.count === 1);
     await svc.setFlags([inv.latestId], { flagged: true });

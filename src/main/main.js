@@ -15,7 +15,7 @@ const notified = new Set();
 
 const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn',
-  'settings', 'setSettings', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
+  'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send'
 ]);
 
