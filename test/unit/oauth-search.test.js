@@ -45,3 +45,12 @@ test('custom apps join the catalog and stay on their host', () => {
   assert.ok(webApps.byId('trello'));
   webApps.setCustomApps([]);
 });
+
+const { classify } = require('../../src/main/smart');
+test('smart inbox classification', () => {
+  assert.equal(classify({ from: { address: 'sara@company.com' }, subject: 'Q3 plan' }), 'people');
+  assert.equal(classify({ from: { address: 'no-reply@bank.com' }, subject: 'Statement' }), 'notifications');
+  assert.equal(classify({ from: { address: 'hello@shop.com' }, subject: 'Sale', bulk: true }), 'newsletters');
+  assert.equal(classify({ from: { address: 'newsletter@site.com' }, subject: 'Weekly' }), 'newsletters');
+  assert.equal(classify({ from: { address: 'ahmed@x.com' }, subject: 'Your verification code' }), 'notifications');
+});

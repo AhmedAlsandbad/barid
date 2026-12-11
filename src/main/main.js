@@ -19,7 +19,7 @@ let pendingMailto = null;
 const notified = new Set();
 
 const API_METHODS = new Set([
-  'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'reauthAccount',
+  'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'reauthAccount', 'approveSender', 'setGatekeeper',
   'createFolder', 'renameFolder', 'deleteFolder', 'queueSend', 'deleteForever', 'emptyTrash',
   'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking', 'copyToAccount',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',

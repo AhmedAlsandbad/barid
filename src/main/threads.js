@@ -105,6 +105,8 @@ function groupThreads(messages) {
       flagged: list.some(m => m.flags && m.flags.flagged),
       hasAttachments: list.some(m => m.hasAttachments),
       count: list.length,
+      from: latest.from || null,
+      bulk: !!latest.bulk,
       senders
     });
   }

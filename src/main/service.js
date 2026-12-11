@@ -12,6 +12,7 @@ const smtp = require('./smtp');
 const oauth = require('./oauth');
 const { JsonStore, SecretStore } = require('./store');
 const { unsubscribeInfo, parseMailto } = require('./unsubscribe');
+const { classify } = require('./smart');
 const { detectProvider, guessCustom, PROVIDERS } = require('./presets');
 const rules = require('./rules');
 
@@ -61,7 +62,9 @@ const DEFAULT_SETTINGS = {
   trackingKey: '',
   customApps: [],
   snippets: [],
-  folderMeta: {}
+  folderMeta: {},
+  smartInbox: true,
+  gatekeeper: { on: false, approved: [] }
 };
 
 function addTrackingPixel(html, baseUrl, id) {
@@ -567,13 +570,51 @@ class MailService extends EventEmitter {
     } catch (err) { throw new Error(friendlyError(err)); }
   }
 
-  _visible(messages) {
+  _visible(messages, { gatekeeperBox = false } = {}) {
     const snoozed = this.config.get('snoozed');
     const blocked = new Set(this.settings().blockedSenders || []);
     const muted = new Set(this.settings().mutedThreads || []);
+    const gk = this.settings().gatekeeper || {};
+    const approved = new Set((gk.approved || []).map(x => String(x).toLowerCase()));
+    const vip = new Set((this.settings().vip || []).map(x => String(x).toLowerCase()));
+    const mine = new Set(this.config.get('accounts').map(a => String(a.email || '').toLowerCase()));
+    const pending = m => {
+      if (!gk.on) return false;
+      const addr = ((m.from || {}).address || '').toLowerCase();
+      return !!addr && !approved.has(addr) && !vip.has(addr) && !mine.has(addr);
+    };
     return messages.filter(m => !snoozed[m.id]
       && !blocked.has(((m.from || {}).address || '').toLowerCase())
-      && !muted.has(muteKey(m)));
+      && !muted.has(muteKey(m))
+      && (gatekeeperBox ? pending(m) : !pending(m)));
+  }
+
+  /** Turn Gatekeeper on/off. Turning it on approves everyone already in your inbox/contacts. */
+  setGatekeeper(on) {
+    const gk = this.settings().gatekeeper || { on: false, approved: [] };
+    let approved = gk.approved || [];
+    if (on && !approved.length) {
+      const seen = new Set(approved.map(x => x.toLowerCase()));
+      for (const id of this.accounts.keys()) {
+        for (const m of this._cachedFolder(id, 'INBOX')) {
+          const a = ((m.from || {}).address || '').toLowerCase();
+          if (a) seen.add(a);
+        }
+      }
+      for (const a of Object.keys(this.config.get('contacts') || {})) seen.add(a.toLowerCase());
+      approved = [...seen];
+    }
+    this.setSettings({ gatekeeper: { on: !!on, approved } });
+    return this.settings().gatekeeper;
+  }
+
+  approveSender(address) {
+    const gk = this.settings().gatekeeper || { on: false, approved: [] };
+    const addr = String(address || '').toLowerCase();
+    if (addr && !(gk.approved || []).includes(addr)) {
+      this.setSettings({ gatekeeper: { ...gk, approved: [...(gk.approved || []), addr] } });
+    }
+    return true;
   }
 
   /**
@@ -625,6 +666,7 @@ class MailService extends EventEmitter {
       }));
       messages = results.flat();
       if (view.box === 'inbox' || view.box === 'unread') messages = this._visible(messages);
+      if (view.box === 'gatekeeper') messages = this._visible(messages, { gatekeeperBox: true });
       if (view.box === 'unread') messages = messages.filter(m => !m.flags.seen);
       if (view.box === 'vip') {
         const vip = new Set(this.settings().vip || []);
@@ -635,6 +677,7 @@ class MailService extends EventEmitter {
     }
 
     const threads = this.settings().conversationView ? groupThreads(messages) : messages.map(m => groupThreads([m])[0]);
+    for (const t of threads) t.category = classify({ from: t.from, subject: t.subject, bulk: t.bulk });
     if (view.kind === 'unified' && view.box === 'inbox' && !cachedOnly) this.emit('unread', messages.filter(m => !m.flags.seen).length);
     const map = {};
     for (const m of messages) map[m.id] = m;

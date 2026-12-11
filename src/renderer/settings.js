@@ -643,6 +643,8 @@ export function openSettings(tab = 'accounts', accountId = null) {
     return [
       h('h3', null, 'Reading'),
       toggle('Mark as read when opened', s.markReadOnOpen, v => save({ markReadOnOpen: v })),
+      toggle('Smart Inbox', s.smartInbox !== false, v => save({ smartInbox: v }), 'People first, then notifications and newsletters grouped below, like Spark.'),
+      toggle('Gatekeeper', !!(s.gatekeeper && s.gatekeeper.on), async v => { await api.call('setGatekeeper', v); const st = await api.call('settings'); S.settings = st; draw(); }, 'New senders wait in the Gatekeeper box until you approve them. Everyone already in your inbox is approved when you turn it on.'),
       field('Swipe with two fingers on an email', h('div', { class: 'rule-line' },
         h('span', null, 'Left'), swipeSel('swipeLeft', s.swipeLeft ?? 'archive'),
         h('span', null, 'Right'), swipeSel('swipeRight', s.swipeRight ?? 'read')), 'On a trackpad or Magic Mouse, like Mail on the Mac.'),

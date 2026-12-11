@@ -37,6 +37,7 @@ const BOXES = [
   { box: 'inbox', label: 'Inbox', icon: 'inbox' },
   { box: 'unread', label: 'Unread', icon: 'unread' },
   { box: 'vip', label: 'VIP', icon: 'crown' },
+  { box: 'gatekeeper', label: 'Gatekeeper', icon: 'shield' },
   { box: 'flagged', label: 'Starred', icon: 'star' },
   { box: 'snoozed', label: 'Snoozed', icon: 'clock' },
   { box: 'scheduled', label: 'Scheduled', icon: 'sendLater' },
@@ -204,6 +205,7 @@ function renderSidebar() {
         const active = S.view.kind === 'unified' && S.view.box === b.box;
         const count = b.box === 'inbox' ? S.inboxUnread : b.box === 'scheduled' ? S.scheduled.length : null;
         if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
+        if (b.box === 'gatekeeper' && !(S.settings.gatekeeper && S.settings.gatekeeper.on) && !active) return null;
         return h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
           icon(b.icon), h('span', { class: 'label' }, b.label), count ? h('span', { class: 'count' }, count) : null);
       }),
@@ -472,7 +474,35 @@ function renderRows() {
   }
   const multiAccount = S.accounts.length > 1 && S.view.kind === 'unified';
   const frag = document.createDocumentFragment();
-  for (const t of threads.slice(0, S.renderLimit)) frag.appendChild(threadRow(t, multiAccount));
+  if (S.view.kind === 'unified' && S.view.box === 'gatekeeper' && !S.searchMode) {
+    const senders = [...new Map(threads.map(t => [((t.from || {}).address || '').toLowerCase(), t.from || {}])).values()].filter(x => x.address);
+    frag.appendChild(h('div', { class: 'banner', style: { flexDirection: 'column', alignItems: 'stretch' } },
+      h('span', null, 'New senders wait here. Approve the ones you want in your inbox, block the rest.'),
+      senders.slice(0, 8).map(p => h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+        h('span', { class: 'grow', style: { flex: '1', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${p.name || p.address} <${p.address}>`),
+        h('button', { class: 'btn small primary', onclick: async () => { await api.call('approveSender', p.address); toast('Approved. Their mail goes to your inbox now.'); loadView({ silent: true }); } }, 'Approve'),
+        h('button', { class: 'btn small danger', onclick: async () => { await api.call('setSettings', { blockedSenders: [...new Set([...(S.settings.blockedSenders || []), p.address.toLowerCase()])] }); toast('Blocked'); loadView({ silent: true }); } }, 'Block')))));
+  }
+  const smart = S.settings.smartInbox !== false && S.view.kind === 'unified' && S.view.box === 'inbox' && !S.searchMode && !S.query && S.listFilter === 'all';
+  if (smart) {
+    const order = ['people', 'notifications', 'newsletters'];
+    const labels = { people: 'People', notifications: 'Notifications', newsletters: 'Newsletters' };
+    const pinned = new Set(S.settings.pinnedIds || []);
+    const sorted = [...threads].sort((a, b) => {
+      const pa = a.messageIds.some(id => pinned.has(id)) ? 0 : 1;
+      const pb = b.messageIds.some(id => pinned.has(id)) ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return order.indexOf(a.category || 'people') - order.indexOf(b.category || 'people');
+    });
+    let last = null;
+    for (const t of sorted.slice(0, S.renderLimit)) {
+      const cat = t.category || 'people';
+      if (cat !== last) { last = cat; frag.appendChild(h('div', { class: 'smart-head' }, labels[cat], h('span', null, String(threads.filter(x => (x.category || 'people') === cat).length)))); }
+      frag.appendChild(threadRow(t, multiAccount));
+    }
+  } else {
+    for (const t of threads.slice(0, S.renderLimit)) frag.appendChild(threadRow(t, multiAccount));
+  }
   if (threads.length > S.renderLimit) {
     frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Showing ${S.renderLimit.toLocaleString()} of ${threads.length.toLocaleString()} conversations. Keep scrolling for more.`));
   } else if (S.sync && !S.sync.complete && S.sync.total) {

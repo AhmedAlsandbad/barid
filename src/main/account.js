@@ -199,6 +199,7 @@ class MailAccount extends EventEmitter {
       flags: flagsOf(flags),
       hasAttachments: info.hasAttachments,
       size: msg.size || 0,
+      bulk: /list-unsubscribe:\s*\S|precedence:\s*(bulk|list|junk)/i.test(String(msg.headers || '')),
       preview: (previews && previews.get(msg.uid)) || ''
     };
   }
@@ -233,7 +234,7 @@ class MailAccount extends EventEmitter {
       for (const m of await c.fetchAll(`${from}:${end}`, { uid: true, flags: true })) if (m.uid) byUid.set(m.uid, m);
       const light = [...byUid.values()].sort((a, b) => a.uid - b.uid);
       const missing = light.filter(m => !reuse[m.uid]).map(m => m.uid);
-      const query = { uid: true, flags: true, envelope: true, internalDate: true, size: true, bodyStructure: true, headers: ['references'] };
+      const query = { uid: true, flags: true, envelope: true, internalDate: true, size: true, bodyStructure: true, headers: ['references', 'list-unsubscribe', 'precedence'] };
       if (this.isGmail()) query.threadId = true;
       const raw = missing.length ? await c.fetchAll(compactUids(missing), query, { uid: true }) : [];
       const previewMap = new Map();
@@ -362,7 +363,7 @@ class MailAccount extends EventEmitter {
       let uids = await c.search(q, { uid: true });
       if (!uids || !uids.length) return [];
       uids = uids.slice(wantAttachment ? -1000 : -limit);
-      const query = { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, headers: ['references'] };
+      const query = { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, headers: ['references', 'list-unsubscribe', 'precedence'] };
       if (this.isGmail()) query.threadId = true;
       const raw = await c.fetchAll(uids.join(','), query, { uid: true });
       const previews = new Map();
@@ -384,7 +385,7 @@ class MailAccount extends EventEmitter {
     try {
       const uids = await c.search({ threadId: gmThreadId }, { uid: true });
       if (!uids || !uids.length) return [];
-      const raw = await c.fetchAll(uids.join(','), { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, threadId: true, headers: ['references'] }, { uid: true });
+      const raw = await c.fetchAll(uids.join(','), { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, threadId: true, headers: ['references', 'list-unsubscribe', 'precedence'] }, { uid: true });
       return raw.map(m => this._summary(all, m, new Map()));
     } finally {
       lock.release();
