@@ -1,5 +1,6 @@
 import { h, fill, icon, logo, toast, isEmail } from './util.js';
 import { S, reloadAccounts, cleanErr, loadView, applySettings } from './app.js';
+import { THEMES, palette } from './themes.js';
 
 const api = window.barid;
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
@@ -309,10 +310,51 @@ export function openSettings(tab = 'accounts', accountId = null) {
 
   function appearancePane() {
     const s = S.settings;
+    const dark = document.documentElement.style.colorScheme === 'dark';
+    const grid = h('div', { class: 'theme-grid' });
+    const drawThemes = () => fill(grid, ...THEMES.map(t => {
+      const p = palette(t.id, dark);
+      const on = (S.settings.palette || 'barid') === t.id;
+      const line = (w, c) => h('i', { class: 'mline', style: { maxWidth: w, background: c } });
+      const row = (avatar, w1, strong) => h('div', { class: 'mrow' }, h('i', { class: 'mav', style: { background: avatar } }),
+        h('div', { style: { flex: 1, display: 'flex', flexDirection: 'column', gap: '3px' } }, line(w1, strong ? p.text : p.muted), line('85%', p.border)));
+      return h('button', { class: 'theme-card' + (on ? ' on' : ''), title: t.name, onclick: async () => { await save({ palette: t.id }); drawThemes(); } },
+        h('div', { class: 'mini', style: { background: p.bg } },
+          h('div', { class: 'msb', style: { background: p.sidebar, borderRight: `1px solid ${p['sb-border']}` } },
+            h('i', { class: 'mbtn', style: { background: p.accent } }),
+            h('i', { class: 'mnav', style: { background: p['sb-active'] } }),
+            h('i', { class: 'mnav', style: { background: p['sb-faint'], opacity: .5, width: '80%' } }),
+            h('i', { class: 'mnav', style: { background: p['sb-faint'], opacity: .5, width: '65%' } })),
+          h('div', { class: 'mlist', style: { background: p.panel } },
+            row(p.accent, '60%', true), row('#8a94a6', '45%'), row(p.star, '55%'))),
+        h('div', { class: 'name' }, t.name, on ? icon('check') : null),
+        h('div', { class: 'tnote' }, t.note));
+    }));
+    drawThemes();
+
+    const layouts = h('div', { class: 'layout-grid' });
+    const shape = {
+      right: { gridTemplateColumns: '22% 34% 1fr', cells: ['', '', 'a'] },
+      bottom: { gridTemplateColumns: '22% 1fr', gridTemplateRows: '45% 1fr', cells: ['', '', 'a'] },
+      off: { gridTemplateColumns: '22% 1fr', cells: ['', ''] }
+    };
+    const drawLayouts = () => fill(layouts, ...[['right', 'Reading pane on the right'], ['bottom', 'Reading pane below'], ['off', 'No reading pane']].map(([k, label]) => {
+      const sh = shape[k];
+      const cells = sh.cells.map((c, i) => h('i', { class: c, style: k === 'bottom' && i === 0 ? { gridRow: '1 / 3' } : {} }));
+      return h('button', { class: 'layout-card' + ((S.settings.readingPane || 'right') === k ? ' on' : ''), onclick: async () => { await save({ readingPane: k }); drawLayouts(); } },
+        h('div', { class: 'lp', style: { gridTemplateColumns: sh.gridTemplateColumns, gridTemplateRows: sh.gridTemplateRows || '1fr' } }, cells), label);
+    }));
+    drawLayouts();
+
     return [
       h('h3', null, 'Appearance'),
-      field('Theme', seg([['system', 'Match Mac'], ['light', 'Light'], ['dark', 'Dark']], s.theme, v => save({ theme: v }))),
-      field('List density', seg([['comfortable', 'Comfortable'], ['compact', 'Compact']], s.density, v => save({ density: v }))),
+      field('Mode', seg([['system', 'Match Mac'], ['light', 'Light'], ['dark', 'Dark']], s.theme, v => save({ theme: v }).then(() => setTimeout(drawThemes, 60)))),
+      field('Theme', grid, 'Every theme has a light and a dark version.'),
+      field('Layout', layouts),
+      field('Text size', seg([['small', 'Small'], ['medium', 'Default'], ['large', 'Large'], ['xlarge', 'Larger']], s.textSize || 'medium', v => save({ textSize: v }))),
+      field('List density', seg([['compact', 'Compact'], ['comfortable', 'Comfortable'], ['spacious', 'Spacious']], s.density, v => save({ density: v }))),
+      field('Message preview', seg([['2', 'Two lines'], ['1', 'One line'], ['0', 'None']], String(s.previewLines ?? 2), v => save({ previewLines: Number(v) }))),
+      toggle('Show sender pictures in the list', s.showAvatars !== false, v => save({ showAvatars: v })),
       toggle('Group messages into conversations', s.conversationView, v => save({ conversationView: v }).then(() => loadView({ silent: true })))
     ];
   }
@@ -327,6 +369,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
     return [
       h('h3', null, 'Reading'),
       toggle('Mark as read when opened', s.markReadOnOpen, v => save({ markReadOnOpen: v })),
+      toggle('Dark background for emails in dark mode', s.darkMessages !== false, v => save({ darkMessages: v }), 'Turn off to always see emails on white, the way the sender designed them.'),
       toggle('Show pictures from the internet in every email', s.loadRemoteImages, v => save({ loadRemoteImages: v }), 'Off is safer: senders can tell when you open their email if pictures load.'),
       field('Senders whose pictures always show', list)
     ];

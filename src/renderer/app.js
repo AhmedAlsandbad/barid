@@ -1,5 +1,6 @@
 import { h, fill, icon, logo, avatar, displayName, fmtDate, fmtSize, toast, popover, closePopover, extColor } from './util.js';
 import { openCompose, handleMailto } from './compose.js';
+import { applyTheme, palette } from './themes.js';
 import { openSettings, openAddAccount, showWelcome, hideWelcome, showShortcuts } from './settings.js';
 
 const api = window.barid;
@@ -362,8 +363,15 @@ function selectedThreads() {
   return t ? [t] : [];
 }
 
+function closeReader() {
+  S.selected = null; S.thread = null;
+  renderRows(); renderReader();
+  $('list')?.focus();
+}
+
 function renderReader(loading = false) {
   const r = $('reader');
+  document.body.classList.toggle('reading', !!currentThread() || S.multi.size > 1);
   const sel = selectedThreads();
   if (S.multi.size > 1) {
     fill(r, h('div', { class: 'toolbar drag' }), h('div', { class: 'reader-empty' },
@@ -385,6 +393,7 @@ function renderReader(loading = false) {
   const latest = S.messages[t.latestId] || {};
   const isSnoozed = S.view.box === 'snoozed';
   const tb = h('div', { class: 'toolbar drag' },
+    h('button', { class: 'icon-btn back-btn', title: 'Back to list (Esc)', onclick: closeReader }, icon('back')),
     h('button', { class: 'icon-btn', title: 'Reply (r)', onclick: () => reply('reply') }, icon('reply')),
     h('button', { class: 'icon-btn', title: 'Reply all (a)', onclick: () => reply('replyAll') }, icon('replyAll')),
     h('button', { class: 'icon-btn', title: 'Forward (f)', onclick: () => reply('forward') }, icon('forward')),
@@ -458,18 +467,21 @@ function messageCard(m, expanded) {
 }
 
 function mailFrame(m, allowRemote) {
-  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const css = getComputedStyle(document.documentElement);
+  const v = name => css.getPropertyValue(name).trim();
   const isPlain = /^<div style="white-space:pre-wrap/.test(m.html || '');
   const paper = !isPlain; // HTML mail is designed for white paper; plain text follows the theme
+  // in dark mode, turn the white paper dark the way Outlook does (pictures keep their real colours)
+  const invert = paper && isDark() && S.settings.darkMessages !== false;
   const remote = allowRemote ? ' https: http:' : '';
-  const fg = paper ? '#1b1c1f' : (dark ? '#eceef1' : '#1b1c1f');
-  const link = paper ? '#c9531f' : (dark ? '#ff9a68' : '#c9531f');
+  const fg = paper ? '#1b1c1f' : v('--text') || '#1b1c1f';
+  const link = paper ? palette(S.settings.palette, false)['accent-strong'] : v('--accent-strong') || '#c9531f';
   const doc = `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${remote}; style-src 'unsafe-inline'${remote}; font-src data:${remote}">
 <style>html,body{margin:0;background:transparent}body{padding:${paper ? '16px' : '2px 0'};font:14px/1.55 -apple-system,BlinkMacSystemFont,'SF Pro Text','SF Arabic','Geeza Pro','Segoe UI',sans-serif;color:${fg};word-wrap:break-word;overflow-wrap:anywhere;overflow-x:auto}
-img{max-width:100%;height:auto}a{color:${link}}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d9d5cd;color:#6b6f76}</style></head>
+img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg,[style*=background-image],[background]{filter:invert(1) hue-rotate(180deg)}' : ''}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d9d5cd;color:#6b6f76}</style></head>
 <body dir="auto">${m.html || ''}</body></html>`;
-  const frame = h('iframe', { class: 'mail-frame' + (paper ? ' paper' : ''), sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox', srcdoc: doc, title: 'Message' });
+  const frame = h('iframe', { class: 'mail-frame' + (paper ? ' paper' : '') + (invert ? ' invert' : ''), sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox', srcdoc: doc, title: 'Message' });
   frame.addEventListener('load', () => {
     const d = frame.contentDocument;
     if (!d) return;
@@ -605,7 +617,7 @@ function typing(e) {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closePopover(); if (document.querySelector('.overlay')) return; if (S.multi.size) { S.multi.clear(); renderRows(); renderReader(); } return; }
+  if (e.key === 'Escape') { closePopover(); if (document.querySelector('.overlay')) return; if (S.multi.size) { S.multi.clear(); renderRows(); renderReader(); } else if (S.settings.readingPane === 'off' && S.selected) closeReader(); return; }
   if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay, .welcome:not(.hidden)')) return;
   const sel = selectedThreads();
   const k = e.key;
@@ -624,10 +636,26 @@ document.addEventListener('keydown', e => {
 
 // ---------------------------------------------------------------- boot
 
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => S.settings.theme === 'dark' || (S.settings.theme !== 'light' && darkQuery.matches);
+
 export function applySettings(s) {
+  const prev = S.settings;
+  const paneChanged = prev.readingPane && prev.readingPane !== s.readingPane;
+  const lookChanged = ['theme', 'palette', 'darkMessages'].some(k => prev[k] !== undefined && prev[k] !== s[k]);
   S.settings = s;
-  document.body.classList.toggle('compact', s.density === 'compact');
+  applyTheme(s.palette, isDark());
+  const b = document.body.classList;
+  b.toggle('compact', s.density === 'compact');
+  b.toggle('spacious', s.density === 'spacious');
+  for (const p of ['right', 'bottom', 'off']) b.toggle('pane-' + p, (s.readingPane || 'right') === p);
+  b.toggle('prev-1', s.previewLines === 1);
+  b.toggle('prev-0', s.previewLines === 0);
+  b.toggle('no-avatars', s.showAvatars === false);
+  if ((paneChanged || (lookChanged && S.thread)) && document.getElementById('reader')) renderReader();
 }
+// Match Mac: follow the system when it switches between light and dark
+darkQuery.addEventListener('change', () => { applyTheme(S.settings.palette, isDark()); if (S.thread) renderReader(); });
 
 function renderAll() { renderSidebar(); renderList(); renderReader(); }
 

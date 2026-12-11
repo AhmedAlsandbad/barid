@@ -46,6 +46,8 @@ function createService() {
 function applyTheme() {
   const theme = service.settings().theme;
   nativeTheme.themeSource = ['light', 'dark'].includes(theme) ? theme : 'system';
+  const zoom = { small: 0.9, medium: 1, large: 1.12, xlarge: 1.25 }[service.settings().textSize] || 1;
+  if (win && !win.isDestroyed()) win.webContents.setZoomFactor(zoom);
 }
 
 async function notifyNew() {
@@ -202,6 +204,7 @@ function createWindow() {
   });
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { win = null; });
+  win.webContents.on('did-finish-load', applyTheme);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
 

@@ -15,7 +15,13 @@ const { detectProvider, guessCustom, PROVIDERS } = require('./presets');
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
 const DEFAULT_SETTINGS = {
   theme: 'system',
+  palette: 'barid',
   density: 'comfortable',
+  readingPane: 'right',
+  textSize: 'medium',
+  previewLines: 2,
+  showAvatars: true,
+  darkMessages: true,
   markReadOnOpen: true,
   loadRemoteImages: false,
   trustedSenders: [],
