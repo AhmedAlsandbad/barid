@@ -229,6 +229,7 @@ const TABS = [
   ['appearance', 'Appearance', 'palette'],
   ['reading', 'Reading', 'mailOpen'],
   ['writing', 'Writing', 'compose'],
+  ['rules', 'Rules', 'rules'],
   ['notifications', 'Notifications', 'bell'],
   ['signin', 'Sign-in apps', 'key'],
   ['about', 'About', 'info']
@@ -240,7 +241,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
   const pane = h('div', { class: 'pane' });
   const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), onclick: () => { current = k; accountId = null; drawNav(); draw(); } }, icon(ic), h('span', { class: 'label' }, label))));
   const draw = () => {
-    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
+    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, rules: rulesPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
     fill(pane, ...[].concat(fn()));
   };
 
@@ -409,6 +410,74 @@ export function openSettings(tab = 'accounts', accountId = null) {
       field('Message preview', seg([['2', 'Two lines'], ['1', 'One line'], ['0', 'None']], String(s.previewLines ?? 2), v => save({ previewLines: Number(v) }))),
       toggle('Show sender pictures in the list', s.showAvatars !== false, v => save({ showAvatars: v })),
       toggle('Group messages into conversations', s.conversationView, v => save({ conversationView: v }).then(() => loadView({ silent: true })))
+    ];
+  }
+
+  function rulesPane() {
+    const FIELD = { from: 'From', to: 'To', subject: 'Subject' };
+    const ACTION = { archive: 'Archive it', move: 'Move it to a folder', read: 'Mark it as read', star: 'Star it', trash: 'Move it to Trash' };
+    const acctName = id => (S.accounts.find(a => a.id === id) || {}).email || 'any account';
+    const list = h('div', { class: 'rule-list' });
+    const saveRules = rules => save({ rules });
+    const drawList = () => {
+      const rules = S.settings.rules || [];
+      fill(list, ...(rules.length ? rules.map(r => h('div', { class: 'rule-card' + (r.enabled === false ? ' off' : '') },
+        h('label', { class: 'switch', title: r.enabled === false ? 'Turn on' : 'Turn off' },
+          h('input', { type: 'checkbox', checked: r.enabled !== false, onchange: e => saveRules(S.settings.rules.map(x => x.id === r.id ? { ...x, enabled: e.target.checked } : x)).then(drawList) })),
+        h('div', { class: 'grow' },
+          h('div', null, 'When ', h('b', null, FIELD[r.field] || 'From'), ' has ', h('b', null, `“${r.contains}”`)),
+          h('div', { class: 'help' }, (r.action === 'move' ? `Move it to ${r.folder}` : ACTION[r.action]) + ' · ' + acctName(r.accountId))),
+        h('button', { class: 'btn small', title: 'Do this to the matching email already in your inbox', onclick: async e => {
+          const ok = await window.barid.confirm('Run this rule on your inbox now?', 'It will also act on email that is already in your inbox, not only on new email.', 'Run now');
+          if (!ok) return;
+          spinBtn(e.currentTarget, true, 'Running');
+          try { const n = await api.call('runRuleNow', r); toast(n ? `Done: ${n} email${n === 1 ? '' : 's'}` : 'No email in your inbox matches this rule'); loadView({ silent: true }); }
+          catch (err) { toast(cleanErr(err)); }
+          spinBtn(e.currentTarget, false, 'Run now');
+        } }, 'Run now'),
+        h('button', { class: 'icon-btn', title: 'Delete rule', onclick: () => saveRules(S.settings.rules.filter(x => x.id !== r.id)).then(drawList) }, icon('trash'))))
+        : [h('div', { class: 'help', style: { color: 'var(--muted)' } }, 'No rules yet.')]));
+    };
+    drawList();
+
+    // the form for a new rule
+    const fieldSel = h('select', { class: 'input' }, ...Object.entries(FIELD).map(([k, v]) => h('option', { value: k }, v)));
+    const text = input({ placeholder: 'e.g. salla.sa or Invoice' });
+    const action = h('select', { class: 'input' }, ...Object.entries(ACTION).map(([k, v]) => h('option', { value: k }, v)));
+    const account = h('select', { class: 'input' }, h('option', { value: '' }, 'Any account'), ...S.accounts.map(a => h('option', { value: a.id }, a.email)));
+    const folder = h('select', { class: 'input hidden' });
+    const note = h('div', { class: 'help' });
+    const syncForm = async () => {
+      const move = action.value === 'move';
+      if (move && !account.value && S.accounts[0]) account.value = S.accounts[0].id;
+      folder.classList.toggle('hidden', !move);
+      note.textContent = move ? 'Folders belong to one account, so pick the account first.' : '';
+      if (move && account.value) {
+        const folders = await api.call('folders', account.value).catch(() => []);
+        fill(folder, ...folders.filter(f => !['\\Inbox', '\\Drafts', '\\Sent'].includes(f.specialUse)).map(f => h('option', { value: f.path }, f.path)));
+      }
+    };
+    action.addEventListener('change', syncForm);
+    account.addEventListener('change', syncForm);
+    const add = h('button', { class: 'btn primary', onclick: async () => {
+      if (!text.value.trim()) { text.focus(); return toast('Type what the email should contain'); }
+      if (action.value === 'move' && !folder.value) return toast('Pick a folder');
+      const rule = { id: Date.now().toString(36), field: fieldSel.value, contains: text.value.trim(), action: action.value, folder: action.value === 'move' ? folder.value : '', accountId: account.value, enabled: true };
+      await saveRules([...(S.settings.rules || []), rule]);
+      text.value = '';
+      drawList();
+      toast('Rule added. It works on new email from now on.');
+    } }, icon('plus'), 'Add rule');
+
+    return [
+      h('h3', null, 'Rules'),
+      h('p', { class: 'help', style: { marginTop: 0 } }, 'Sort new email by itself as it arrives, for example move every Salla order to a Store folder.'),
+      list,
+      h('div', { class: 'rule-form' },
+        h('div', { class: 'rule-line' }, h('span', null, 'When'), fieldSel, h('span', null, 'has'), text),
+        h('div', { class: 'rule-line' }, h('span', null, 'then'), action, account, folder),
+        note,
+        h('div', null, add))
     ];
   }
 

@@ -102,7 +102,19 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await win.keyboard.press('Escape');
     await pause(300);
     await shot('20-your-look-inbox.png');
-    await set({ palette: 'ocean', accentColor: '', backdrop: 'none', font: 'system' });
+    await win.evaluate(() => document.querySelector('[title^="Settings"]').click());
+    await win.waitForSelector('.settings', { timeout: 5000 });
+    await win.locator('.settings .nav-item', { hasText: 'Rules' }).click();
+    await win.locator('.rule-form input').fill('salla.sa');
+    await win.locator('.rule-form select').nth(1).selectOption('move');
+    await pause(500);
+    if (await win.locator('.rule-form select').nth(3).isHidden()) errors.push('Moving to a folder did not show the folder list');
+    await win.locator('.rule-form button', { hasText: 'Add rule' }).click();
+    await pause(400);
+    if (!(await win.locator('.rule-card').count())) errors.push('Adding a rule did not show it');
+    await shot('21-rules.png');
+    await win.keyboard.press('Escape');
+    await set({ palette: 'ocean', accentColor: '', backdrop: 'none', font: 'system', rules: [] });
     await pause(300);
 
     // Mailbird-style extras: VIPs, unsubscribe, templates, send later, undo send

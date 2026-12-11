@@ -19,7 +19,7 @@ const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
-  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect'
+  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow'
 ]);
 
 function safeUrl(url) {

@@ -451,3 +451,16 @@ body.has-backdrop .sidebar .nav-item:not(.active):hover { background: color-mix(
 .accent-dot.on { border-color: var(--text); }
 .accent-row input[type=color] { width: 32px; height: 26px; border: 1px solid var(--border); border-radius: 6px; background: var(--raised); padding: 2px; cursor: pointer; }
 .font-pick { min-width: 200px; }
+
+/* ---------- rules ---------- */
+.rule-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.rule-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
+.rule-card.off { opacity: .55; }
+.rule-card .grow { flex: 1; min-width: 0; }
+.rule-card .help { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.rule-form { border: 1px dashed var(--border-strong); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.rule-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rule-line > span { color: var(--muted); min-width: 34px; }
+.rule-line .input { width: auto; min-width: 140px; flex: 1; }
+.rule-line select.input { flex: 0 1 auto; }
+.switch input { width: 30px; height: 18px; accent-color: var(--accent); cursor: pointer; }

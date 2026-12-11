@@ -12,6 +12,7 @@ const oauth = require('./oauth');
 const { JsonStore, SecretStore } = require('./store');
 const { unsubscribeInfo, parseMailto } = require('./unsubscribe');
 const { detectProvider, guessCustom, PROVIDERS } = require('./presets');
+const rules = require('./rules');
 
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
 const DEFAULT_SETTINGS = {
@@ -25,6 +26,7 @@ const DEFAULT_SETTINGS = {
   darkMessages: true,
   undoSeconds: 10,
   autoUpdate: true,
+  rules: [],
   glass: true,
   accentColor: '',
   backdrop: 'none',
@@ -288,14 +290,53 @@ class MailService extends EventEmitter {
   async _syncFolder(accountId, folder, limit) {
     const acc = this.accounts.get(accountId);
     const c = this.cache.get(accountId) || {};
-    const res = await acc.fetchSummaries(folder, { limit, known: c[folder] });
+    const known = c[folder];
+    const res = await acc.fetchSummaries(folder, { limit, known });
     const messages = {};
     for (const m of res.messages) messages[m.uid] = m;
     c[folder] = { uidValidity: res.uidValidity, messages, syncedAt: Date.now() };
     this.cache.set(accountId, c);
     this._saveCache(accountId);
-    if (res.fetched) this._learnContacts(res.messages.slice(-res.fetched));
+    if (!res.fetched) return res.messages;
+    const fresh = res.messages.slice(-res.fetched);
+    this._learnContacts(fresh);
+    // rules only touch mail that arrives from now on, never what was already there
+    if (folder === 'INBOX' && known && known.uidValidity === res.uidValidity) {
+      const gone = await this._applyRules(accountId, fresh).catch(() => new Set());
+      if (gone.size) return res.messages.filter(m => !gone.has(m.id));
+    }
     return res.messages;
+  }
+
+  /** Run the mail rules on newly arrived messages. Returns the ids that left the folder. */
+  async _applyRules(accountId, fresh) {
+    const list = (this.settings().rules || []).map(rules.clean).filter(r => r.enabled && r.contains);
+    const gone = new Set();
+    if (!list.length || !fresh.length) return gone;
+    const p = rules.plan(list, fresh, accountId);
+    if (p.read.length) await this.setFlags(p.read, { seen: true }).catch(() => {});
+    if (p.star.length) await this.setFlags(p.star, { flagged: true }).catch(() => {});
+    for (const [dest, ids] of p.moves) {
+      try { for (const id of await this._moveTo(ids, dest)) gone.add(id); } catch { /* folder missing: leave the mail where it is */ }
+    }
+    return gone;
+  }
+
+  /** Run one rule on the mail already in the inbox, when the person asks for it. */
+  async runRuleNow(rule) {
+    const r = rules.clean({ ...rule, enabled: true });
+    if (!r.contains) return 0;
+    let count = 0;
+    for (const accountId of this.accounts.keys()) {
+      if (r.accountId && r.accountId !== accountId) continue;
+      const inbox = await this._syncFolder(accountId, 'INBOX', 300).catch(() => []);
+      const p = rules.plan([r], inbox, accountId);
+      count += p.read.length + p.star.length + [...p.moves.values()].reduce((n, ids) => n + ids.length, 0);
+      if (p.read.length) await this.setFlags(p.read, { seen: true });
+      if (p.star.length) await this.setFlags(p.star, { flagged: true });
+      for (const [dest, ids] of p.moves) await this._moveTo(ids, dest);
+    }
+    return count;
   }
 
   _learnContacts(messages) {
