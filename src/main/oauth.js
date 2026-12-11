@@ -18,6 +18,27 @@ const ENDPOINTS = {
   }
 };
 
+// Barid's own OAuth app registrations, shipped with the app so sign-in is one click
+// (like Mailbird) instead of asking every person to register an app themselves.
+// Fill these in once Barid is registered with Microsoft (Entra > App registrations,
+// public client, redirect http://localhost) and Google (Cloud Console > Desktop app).
+// A client ID is not a secret: it is embedded in every copy of the app by design.
+// Until a built-in ID is set, Settings > Sign-in apps lets a person use their own.
+const BUILTIN_CLIENTS = {
+  google: { clientId: '', clientSecret: '' },
+  microsoft: { clientId: '' }
+};
+
+/** The client to sign in with: the person's own (Settings) wins, else Barid's built-in one. */
+function resolveClient(provider, own) {
+  const built = BUILTIN_CLIENTS[provider] || {};
+  const o = own || {};
+  return {
+    clientId: (o.clientId || '').trim() || built.clientId || '',
+    clientSecret: (o.clientSecret || '').trim() || built.clientSecret || ''
+  };
+}
+
 const b64url = buf => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 function decodeJwtPayload(token) {
@@ -42,7 +63,7 @@ async function postForm(url, params) {
 async function signIn(provider, { clientId, clientSecret, loginHint }, openExternal, timeoutMs = 5 * 60 * 1000) {
   const ep = ENDPOINTS[provider];
   if (!ep) throw new Error(`Unknown provider ${provider}`);
-  if (!clientId) throw new Error('No OAuth client ID set. Add one in Settings → Sign-in apps.');
+  if (!clientId) throw new Error('Sign-in is not set up in this build yet. Add an app ID in Settings → Sign-in apps, or update Barid.');
 
   const verifier = b64url(crypto.randomBytes(32));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
@@ -104,4 +125,4 @@ async function refresh(provider, { clientId, clientSecret }, token) {
   };
 }
 
-module.exports = { signIn, refresh, ENDPOINTS, decodeJwtPayload };
+module.exports = { signIn, refresh, ENDPOINTS, decodeJwtPayload, BUILTIN_CLIENTS, resolveClient };

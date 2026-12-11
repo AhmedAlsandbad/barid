@@ -151,25 +151,28 @@ export function openAddAccount(providerKey) {
   function drawOauth(g) {
     const kinds = g.auth.filter(a => a.startsWith('oauth-')).map(a => a.slice(6));
     fill(oauthBox, ...kinds.map(kind => {
-      const app = (S.settings.oauth || {})[kind] || {};
+      const ready = !!(g.oauthReady && g.oauthReady[kind]);
       const label = kind === 'google' ? 'Sign in with Google' : 'Sign in with Microsoft';
-      if (!app.clientId) {
-        return g.auth.includes('password') ? null : h('div', { class: 'note' },
-          h('b', null, `${label} needs one setup step. `),
-          `${g.name} doesn't allow plain passwords. Add your ${kind === 'google' ? 'Google' : 'Microsoft'} app ID in Settings › Sign-in apps, then come back here.`,
-          h('div', { style: { marginTop: '6px' } }, h('button', { class: 'link-btn', style: { padding: 0 }, onclick: () => { ui.close(); openSettings('signin'); } }, 'Open Sign-in apps')));
-      }
-      const btn = h('button', { class: 'btn', style: { width: '100%', justifyContent: 'center', marginBottom: '12px' } }, label);
+      const btn = h('button', { class: 'btn primary', style: { width: '100%', justifyContent: 'center', marginBottom: '12px' } }, label);
       btn.onclick = async () => {
+        if (!ready) {
+          err.textContent = '';
+          fill(help, h('b', null, `${label} needs one setup step in this build. `),
+            `Add a ${kind === 'google' ? 'Google' : 'Microsoft'} app ID in Settings \u203a Sign-in apps once, then this button signs you in through your browser.`,
+            h('div', { style: { marginTop: '6px' } }, h('button', { class: 'link-btn', style: { padding: 0 }, onclick: () => { ui.close(); openSettings('signin'); } }, 'Open Sign-in apps')));
+          help.classList.remove('hidden');
+          return;
+        }
         err.textContent = '';
-        spinBtn(btn, true, 'Waiting for your browser…');
+        spinBtn(btn, true, 'Waiting for your browser\u2026');
         try {
           const res = await api.call('oauthSignIn', kind, email.value.trim());
           const acc = await api.call('addAccount', { email: res.email || email.value.trim(), name: name.value.trim(), provider: g.provider, oauthToken: res.token });
           done(acc);
         } catch (e) { err.textContent = cleanErr(e); spinBtn(btn, false, label); }
       };
-      return btn;
+      return h('div', null, btn,
+        g.auth.includes('password') ? h('div', { class: 'help', style: { textAlign: 'center', marginBottom: '10px' } }, 'or use an app password below') : null);
     }));
   }
 
@@ -265,6 +268,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
     const label = input({ value: a.label });
     const nm = input({ value: a.name });
     const sig = h('textarea', { dir: 'auto' }, a.signature || '');
+    const aliases = input({ value: (a.aliases || []).join(', '), placeholder: 'sales@yourdomain.com, support@yourdomain.com' });
     let color = a.color;
     const colors = h('div', { class: 'colors' });
     const drawColors = () => fill(colors, ...COLORS.map(c => h('button', { class: c === color ? 'on' : '', style: { background: c }, title: c, onclick: () => { color = c; drawColors(); } })));
@@ -284,7 +288,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
       field(a.provider === 'gmail' || a.provider === 'icloud' || a.provider === 'yahoo' ? 'New app password' : 'New password', pw));
     saveBtn.onclick = async () => {
       err.textContent = '';
-      const patch = { label: label.value.trim() || a.email, name: nm.value.trim() || a.name, signature: sig.value, color };
+      const patch = { label: label.value.trim() || a.email, name: nm.value.trim() || a.name, signature: sig.value, color, aliases: aliases.value.split(',').map(x => x.trim().toLowerCase()).filter(x => isEmail(x) && x !== a.email) };
       const changed = imapHost.value.trim() !== a.imap.host || Number(imapPort.value) !== a.imap.port || smtpHost.value.trim() !== a.smtp.host || Number(smtpPort.value) !== a.smtp.port || user.value.trim() !== a.username || pw.value;
       if (changed) {
         patch.imap = { host: imapHost.value.trim(), port: Number(imapPort.value) };
@@ -317,10 +321,54 @@ export function openSettings(tab = 'accounts', accountId = null) {
       field('Your name', nm, 'People see this when you send mail.'),
       field('Colour', colors),
       field('Signature', sig, 'Added under new messages from this account.'),
+      field('Send-as aliases', aliases, 'Other addresses on this account you can send from, separated by commas.'),
+      isOauth ? h('div', { style: { margin: '10px 0' } },
+        h('button', { class: 'btn', onclick: async e => {
+          spinBtn(e.currentTarget, true, 'Waiting for your browser\u2026');
+          try { await api.call('reauthAccount', a.id); await reloadAccounts(); loadView({ silent: true }); toast('Signed in again'); accountId = null; draw(); }
+          catch (err2) { err.textContent = cleanErr(err2); spinBtn(e.currentTarget, false, 'Sign in again'); }
+        } }, 'Sign in again'),
+        h('div', { class: 'help' }, 'Use this if the provider signed Barid out.')) : null,
+      folderManager(a),
       server,
       err,
       h('div', { class: 'sheet-foot', style: { padding: '8px 0 0' } }, saveBtn, h('span', { class: 'grow' }), removeBtn)
     ];
+  }
+
+  function folderManager(a) {
+    const box = h('div');
+    const drawFolders = async () => {
+      let folders = [];
+      try { folders = await api.call('folders', a.id); } catch { /* offline: show nothing */ }
+      const nameInput = input({ placeholder: 'New folder name' });
+      fill(box,
+        h('h3', { style: { fontSize: '13px', marginTop: '18px' } }, 'Folders'),
+        ...folders.filter(f => !f.specialUse).map(f => h('div', { class: 'acct-card', style: { cursor: 'default', padding: '6px 12px' } },
+          h('span', { class: 'grow' }, f.path),
+          h('button', { class: 'btn small', onclick: async () => {
+            const renameInput = input({ value: f.path });
+            fill(box, h('h3', { style: { fontSize: '13px' } }, `Rename ${f.path}`), field('New name', renameInput),
+              h('button', { class: 'btn primary', onclick: async () => {
+                try { await api.call('renameFolder', a.id, f.path, renameInput.value.trim()); toast('Folder renamed'); await reloadAccounts(); drawFolders(); }
+                catch (e) { toast(cleanErr(e), { error: true }); }
+              } }, 'Rename'), ' ',
+              h('button', { class: 'btn', onclick: drawFolders }, 'Cancel'));
+          } }, 'Rename'),
+          h('button', { class: 'btn small danger', onclick: async () => {
+            if (!(await api.confirm(`Delete folder ${f.path}?`, 'The folder and the mail in it are deleted on the server.', 'Delete folder'))) return;
+            try { await api.call('deleteFolder', a.id, f.path); toast('Folder deleted'); await reloadAccounts(); drawFolders(); }
+            catch (e) { toast(cleanErr(e), { error: true }); }
+          } }, 'Delete'))),
+        h('div', { class: 'rule-line', style: { marginTop: '8px' } }, nameInput,
+          h('button', { class: 'btn', onclick: async () => {
+            if (!nameInput.value.trim()) return;
+            try { await api.call('createFolder', a.id, nameInput.value.trim()); toast('Folder created'); await reloadAccounts(); drawFolders(); }
+            catch (e) { toast(cleanErr(e), { error: true }); }
+          } }, 'Create folder')));
+    };
+    drawFolders();
+    return box;
   }
 
   function appearancePane() {
@@ -590,8 +638,8 @@ export function openSettings(tab = 'accounts', accountId = null) {
     } }, 'Save');
     return [
       h('h3', null, 'Sign-in apps'),
-      h('div', { class: 'note' }, 'Gmail, iCloud and Yahoo work with an app password, so you can skip this page. ',
-        h('b', null, 'Outlook, Hotmail and Microsoft 365 '), 'only allow “Sign in with Microsoft”, which needs a free app ID that you register once with Microsoft. The README explains the steps.'),
+      h('div', { class: 'note' }, 'Barid signs you in through your browser, like Mailbird. ',
+        'If this build does not include Barid\u2019s own app ID yet, paste your own here once and the sign-in buttons work right away. The README explains how to register one for free.'),
       h('h3', { style: { fontSize: '13px' } }, 'Google'),
       field('Client ID', gId),
       field('Client secret', gSecret),

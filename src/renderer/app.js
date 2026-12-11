@@ -27,7 +27,9 @@ export const S = {
   status: {},
   lastSync: 0,
   inboxUnread: 0,
-  scheduled: []
+  scheduled: [],
+  renderLimit: 200,
+  sync: null
 };
 
 const BOXES = [
@@ -112,6 +114,7 @@ export async function loadView({ silent = false, cachedFirst = false } = {}) {
 }
 
 function applyResult(res) {
+  S.sync = res.sync || null;
   S.threads = res.threads;
   S.messages = res.messages;
   S.errors = res.errors || [];
@@ -158,6 +161,7 @@ async function runSearch(q) {
 
 export function setView(view) {
   closeApp();
+  S.renderLimit = 200;
   S.view = view;
   S.selected = null; S.multi.clear(); S.thread = null; S.threadFor = null;
   S.searchMode = false; S.query = '';
@@ -297,7 +301,7 @@ export function renderList() {
   const pane = $('listPane');
   const threads = visibleThreads();
   const searchInput = h('input', {
-    id: 'searchInput', placeholder: S.accounts.length > 1 ? 'Search all mail' : 'Search mail', value: S.query, spellcheck: false,
+    id: 'searchInput', placeholder: 'Search mail (from:, has:attachment, is:unread\u2026)', value: S.query, spellcheck: false,
     oninput: e => { S.query = e.target.value; if (!S.query) { S.searchMode = false; loadView({ silent: true }); } else renderRows(); },
     onkeydown: e => {
       if (e.key === 'Enter' && S.query.trim()) runSearch(S.query.trim());
@@ -318,7 +322,15 @@ export function renderList() {
     S.errors.length ? h('div', { class: 'banner' }, icon('spam'),
       h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked: ${S.errors.map(e => (acct(e.accountId) || {}).label || 'an account').join(', ')}.`),
       fixButton(S.errors[0].error, S.errors[0].accountId)) : null,
-    h('div', { class: 'list', id: 'list', tabIndex: 0, onwheel: onListWheel })
+    h('div', { class: 'list', id: 'list', tabIndex: 0, onwheel: onListWheel, onscroll: e => {
+      const el = e.currentTarget;
+      if (el.scrollTop + el.clientHeight > el.scrollHeight - 600 && S.renderLimit < visibleThreads().length) {
+        S.renderLimit += 300;
+        const top = el.scrollTop;
+        renderRows();
+        el.scrollTop = top;
+      }
+    } })
   );
   renderListHead();
   renderRows();
@@ -371,7 +383,12 @@ function renderRows() {
   }
   const multiAccount = S.accounts.length > 1 && S.view.kind === 'unified';
   const frag = document.createDocumentFragment();
-  for (const t of threads) frag.appendChild(threadRow(t, multiAccount));
+  for (const t of threads.slice(0, S.renderLimit)) frag.appendChild(threadRow(t, multiAccount));
+  if (threads.length > S.renderLimit) {
+    frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Showing ${S.renderLimit.toLocaleString()} of ${threads.length.toLocaleString()} conversations. Keep scrolling for more.`));
+  } else if (S.sync && !S.sync.complete && S.sync.total) {
+    frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Loading all your mail\u2026 ${S.sync.loaded.toLocaleString()} of ${S.sync.total.toLocaleString()} messages so far.`));
+  }
   fill(list, frag);
 }
 

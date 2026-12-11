@@ -186,6 +186,7 @@ class MailAccount extends EventEmitter {
       accountId: this.id,
       path,
       uid: msg.uid,
+      seq: msg.seq || null,
       gmThreadId: msg.threadId || null,
       messageId: env.messageId || null,
       inReplyTo: env.inReplyTo || null,
@@ -208,36 +209,42 @@ class MailAccount extends EventEmitter {
    * known messages are read, and the full details are fetched just for messages we haven't seen.
    * @param {{uidValidity?:string, messages?:Object<number,object>}} known what's cached for this folder
    */
-  async fetchSummaries(path, { limit = 150, known = null } = {}) {
+  /**
+   * One window of a folder, newest first. `offset` skips that many newest messages,
+   * so paging offset 0, 250, 500… walks the whole folder, however big it is.
+   * `previews: false` skips body previews (much faster for older mail).
+   */
+  async fetchSummaries(path, { limit = 200, offset = 0, known = null, previews = true } = {}) {
     const c = await this.client();
     const wasOpen = c.mailbox && c.mailbox.path === path;
     const lock = await c.getMailboxLock(path);
     try {
       // if the folder was already open, ask the server for news (new mail, deletions) first
-      if (wasOpen) await c.noop();
+      if (wasOpen && !offset) await c.noop();
       const box = c.mailbox;
       const total = box.exists || 0;
       const uidValidity = String(box.uidValidity);
-      if (!total) return { uidValidity, messages: [], fetched: 0 };
-      const from = Math.max(1, total - limit + 1);
+      const end = total - offset;
+      if (!total || end < 1) return { uidValidity, messages: [], fetched: 0, total, hasMore: false, startSeq: 0, endSeq: 0 };
+      const from = Math.max(1, end - limit + 1);
       const reuse = known && known.uidValidity === uidValidity ? known.messages || {} : {};
       // keep one row per UID: the server can also report flag changes made elsewhere in the same reply
       const byUid = new Map();
-      for (const m of await c.fetchAll(`${from}:*`, { uid: true, flags: true })) if (m.uid) byUid.set(m.uid, m);
+      for (const m of await c.fetchAll(`${from}:${end}`, { uid: true, flags: true })) if (m.uid) byUid.set(m.uid, m);
       const light = [...byUid.values()].sort((a, b) => a.uid - b.uid);
       const missing = light.filter(m => !reuse[m.uid]).map(m => m.uid);
       const query = { uid: true, flags: true, envelope: true, internalDate: true, size: true, bodyStructure: true, headers: ['references'] };
       if (this.isGmail()) query.threadId = true;
       const raw = missing.length ? await c.fetchAll(compactUids(missing), query, { uid: true }) : [];
-      const previews = new Map();
-      await this._fetchPreviews(c, raw, previews);
-      const fresh = new Map(raw.map(m => [m.uid, this._summary(path, m, previews)]));
+      const previewMap = new Map();
+      if (previews) await this._fetchPreviews(c, raw, previewMap);
+      const fresh = new Map(raw.map(m => [m.uid, this._summary(path, m, previewMap)]));
       const messages = [];
       for (const m of light) {
         const s = fresh.get(m.uid) || (reuse[m.uid] && { ...reuse[m.uid], flags: flagsOf(m.flags) });
         if (s) messages.push(s);
       }
-      return { uidValidity, messages, fetched: raw.length };
+      return { uidValidity, messages, fetched: raw.length, total, hasMore: from > 1, startSeq: from, endSeq: end };
     } finally {
       lock.release();
     }
@@ -280,6 +287,27 @@ class MailAccount extends EventEmitter {
     }
   }
 
+  async createFolder(path) {
+    const c = await this.client();
+    await c.mailboxCreate(path);
+    this.folders = null;
+    return this.listFolders();
+  }
+
+  async renameFolder(path, newPath) {
+    const c = await this.client();
+    await c.mailboxRename(path, newPath);
+    this.folders = null;
+    return this.listFolders();
+  }
+
+  async deleteFolder(path) {
+    const c = await this.client();
+    await c.mailboxDelete(path);
+    this.folders = null;
+    return this.listFolders();
+  }
+
   async setFlags(path, uids, changes) {
     const c = await this.client();
     const lock = await c.getMailboxLock(path);
@@ -315,22 +343,25 @@ class MailAccount extends EventEmitter {
   }
 
   /** Server-side search. Gmail gets its own search syntax. */
-  async search(path, text, { limit = 60 } = {}) {
+  async search(path, text, { limit = 200 } = {}) {
     const c = await this.client();
     const lock = await c.getMailboxLock(path);
     try {
       const q = this.isGmail() && c.capabilities.has('X-GM-EXT-1')
         ? { gmraw: text }
-        : { or: [{ subject: text }, { from: text }, { to: text }, { body: text }] };
+        : parseSearchQuery(text);
+      const wantAttachment = !!q.hasAttachment;
+      if (wantAttachment) { delete q.hasAttachment; if (!Object.keys(q).length) q.all = true; }
       let uids = await c.search(q, { uid: true });
       if (!uids || !uids.length) return [];
-      uids = uids.slice(-limit);
+      uids = uids.slice(wantAttachment ? -1000 : -limit);
       const query = { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, headers: ['references'] };
       if (this.isGmail()) query.threadId = true;
       const raw = await c.fetchAll(uids.join(','), query, { uid: true });
       const previews = new Map();
       await this._fetchPreviews(c, raw, previews);
-      return raw.map(m => this._summary(path, m, previews));
+      const out = raw.map(m => this._summary(path, m, previews));
+      return (wantAttachment ? out.filter(m => m.hasAttachments) : out).slice(-limit);
     } finally {
       lock.release();
     }
@@ -418,4 +449,30 @@ class MailAccount extends EventEmitter {
   }
 }
 
-module.exports = { MailAccount, inspectStructure, decodePreview, parseReferences, decodeQP, compactUids };
+/**
+ * Search operators for non-Gmail servers: from:, to:, subject:, has:attachment,
+ * is:unread, is:starred, before:YYYY-MM-DD, after:YYYY-MM-DD. The rest is free text.
+ */
+function parseSearchQuery(text) {
+  const criteria = {};
+  const rest = [];
+  for (const token of String(text || '').match(/(\w+):("[^"]+"|\S+)|"[^"]+"|\S+/g) || []) {
+    const m = token.match(/^(from|to|subject|has|is|before|after):"?([^"]+)"?$/i);
+    if (!m) { rest.push(token.replace(/"/g, '')); continue; }
+    const [, key, value] = m;
+    const k = key.toLowerCase();
+    if (k === 'from' || k === 'to' || k === 'subject') criteria[k] = value;
+    else if (k === 'has' && /attach/i.test(value)) criteria.hasAttachment = true;
+    else if (k === 'is' && /unread/i.test(value)) criteria.seen = false;
+    else if (k === 'is' && /read/i.test(value)) criteria.seen = true;
+    else if (k === 'is' && /star|flag/i.test(value)) criteria.flagged = true;
+    else if (k === 'before' && !Number.isNaN(Date.parse(value))) criteria.before = new Date(value);
+    else if (k === 'after' && !Number.isNaN(Date.parse(value))) criteria.since = new Date(value);
+    else rest.push(token);
+  }
+  const free = rest.join(' ').trim();
+  if (free) criteria.or = [{ subject: free }, { from: free }, { to: free }, { body: free }];
+  return criteria;
+}
+
+module.exports = { MailAccount, inspectStructure, decodePreview, parseReferences, decodeQP, compactUids, parseSearchQuery };

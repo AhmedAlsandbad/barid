@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const dns = require('dns').promises;
 const { EventEmitter } = require('events');
 const { MailAccount } = require('./account');
 const { groupThreads } = require('./threads');
@@ -48,7 +49,8 @@ const DEFAULT_SETTINGS = {
   trustedSenders: [],
   notifications: true,
   conversationView: true,
-  oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' } }
+  oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' } },
+  composeDraft: null
 };
 
 function splitId(id) {
@@ -87,6 +89,8 @@ class MailService extends EventEmitter {
     for (const cfg of this.config.get('accounts')) this._mount(cfg);
     this._snoozeTimer = setInterval(() => { this._wakeSnoozed().catch(() => {}); this._runOutbox().catch(() => {}); }, 30 * 1000);
     this._outboxBusy = new Set();
+    this._fullSyncing = new Set();
+    this._guessCache = new Map();
     setTimeout(() => this._runOutbox().catch(() => {}), 5000).unref?.();
     if (this._snoozeTimer.unref) this._snoozeTimer.unref();
   }
@@ -109,7 +113,7 @@ class MailService extends EventEmitter {
     if (secret.type === 'oauth') {
       let token = secret;
       if (!token.expiresAt || token.expiresAt < Date.now() + 60 * 1000) {
-        const app = this.settings().oauth[token.provider] || {};
+        const app = oauth.resolveClient(token.provider, this.settings().oauth[token.provider]);
         token = { ...secret, ...(await oauth.refresh(token.provider, app, secret)) };
         this.secrets.set(cfg.id, token);
       }
@@ -123,7 +127,8 @@ class MailService extends EventEmitter {
     const secret = this.secrets.get(cfg.id);
     return {
       id: cfg.id, email: cfg.email, name: cfg.name, label: cfg.label || cfg.email, color: cfg.color,
-      provider: cfg.provider, signature: cfg.signature || '', authType: secret ? secret.type : 'none',
+      provider: cfg.provider, signature: cfg.signature || '', aliases: cfg.aliases || [],
+      authType: secret ? secret.type : 'none', oauthProvider: secret && secret.provider ? secret.provider : null,
       imap: cfg.imap, smtp: cfg.smtp, username: cfg.username || '',
       status: acc ? acc.status : { state: 'idle' }
     };
@@ -131,9 +136,58 @@ class MailService extends EventEmitter {
 
   listAccounts() { return this.config.get('accounts').map(c => this.publicAccount(c)); }
 
-  guessSettings(email) {
-    const p = detectProvider(email) || guessCustom(email);
-    return { provider: p.key, name: p.name, imap: p.imap, smtp: p.smtp, auth: p.auth, help: p.help, appPasswordUrl: p.appPasswordUrl || null };
+  async guessSettings(email) {
+    const known = detectProvider(email);
+    const p = known || (await this._autodiscover(email)) || guessCustom(email);
+    const oauthReady = {};
+    for (const kind of ['google', 'microsoft']) oauthReady[kind] = !!oauth.resolveClient(kind, this.settings().oauth[kind]).clientId;
+    return { provider: p.key, name: p.name, imap: p.imap, smtp: p.smtp, auth: p.auth, help: p.help, appPasswordUrl: p.appPasswordUrl || null, oauthReady };
+  }
+
+  /**
+   * Work out a custom domain's mail host: MX records tell us if it is really
+   * Google Workspace or Microsoft 365; otherwise Mozilla's autoconfig database.
+   */
+  async _autodiscover(email) {
+    const domain = String(email || '').split('@')[1];
+    if (!domain) return null;
+    if (this._guessCache.has(domain)) return this._guessCache.get(domain);
+    let found = null;
+    try {
+      const mx = await Promise.race([
+        dns.resolveMx(domain),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 4000))
+      ]);
+      const hosts = mx.map(r => r.exchange.toLowerCase()).join(' ');
+      if (/google|googlemail/.test(hosts)) {
+        found = { ...PROVIDERS.gmail, key: 'gmail', name: 'Google Workspace', help: 'This domain uses Google Workspace. Sign in with Google, or use an app password.' };
+      } else if (/outlook|microsoft/.test(hosts)) {
+        found = { ...PROVIDERS.office365, key: 'office365', name: 'Microsoft 365', help: 'This domain uses Microsoft 365. Sign in with Microsoft.' };
+      }
+    } catch { /* no MX answer: try autoconfig below */ }
+    if (!found) {
+      try {
+        const res = await fetch(`https://autoconfig.thunderbird.net/v1.1/${encodeURIComponent(domain)}`, { signal: AbortSignal.timeout(4000) });
+        if (res.ok) {
+          const xml = await res.text();
+          const pick = (tag, block) => { const m = block.match(new RegExp(`<${tag}>([^<]+)</${tag}>`)); return m ? m[1].trim() : ''; };
+          const incoming = (xml.match(/<incomingServer type="imap">[\s\S]*?<\/incomingServer>/) || [''])[0];
+          const outgoing = (xml.match(/<outgoingServer type="smtp">[\s\S]*?<\/outgoingServer>/) || [''])[0];
+          if (incoming && outgoing) {
+            const secure = b => !/STARTTLS|plain/i.test(pick('socketType', b));
+            found = {
+              key: 'custom', name: domain,
+              imap: { host: pick('hostname', incoming), port: Number(pick('port', incoming)) || 993, secure: secure(incoming) },
+              smtp: { host: pick('hostname', outgoing), port: Number(pick('port', outgoing)) || 465, secure: secure(outgoing) },
+              auth: ['password'], sentIsAutomatic: false,
+              help: 'We found your mail server settings automatically.'
+            };
+          }
+        }
+      } catch { /* offline or unknown domain: fall back to imap.<domain> guess */ }
+    }
+    this._guessCache.set(domain, found);
+    return found;
   }
 
   /** Try IMAP + SMTP with the given settings before saving anything. */
@@ -163,7 +217,7 @@ class MailService extends EventEmitter {
     const email = String(form.email || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Enter a valid email address.');
     if (this.config.get('accounts').some(a => a.email === email && (a.username || '') === (form.username || ''))) throw new Error('That account is already added.');
-    const guess = this.guessSettings(email);
+    const guess = await this.guessSettings(email);
     const existing = this.config.get('accounts');
     const cfg = {
       id: crypto.randomBytes(6).toString('hex'),
@@ -175,6 +229,7 @@ class MailService extends EventEmitter {
       imap: { ...guess.imap, ...(form.imap || {}) },
       smtp: { ...guess.smtp, ...(form.smtp || {}) },
       username: (form.username || '').trim(),
+      aliases: [],
       signature: ''
     };
     const secret = form.oauthToken ? { type: 'oauth', ...form.oauthToken } : { type: 'password', pass: String(form.password || '') };
@@ -192,7 +247,7 @@ class MailService extends EventEmitter {
     const list = this.config.get('accounts');
     const i = list.findIndex(a => a.id === id);
     if (i === -1) throw new Error('Account not found.');
-    const allowed = ['name', 'label', 'color', 'signature'];
+    const allowed = ['name', 'label', 'color', 'signature', 'aliases'];
     const next = { ...list[i] };
     for (const k of allowed) if (k in patch) next[k] = patch[k];
     const serverChange = patch.imap || patch.smtp || patch.username !== undefined || patch.password;
@@ -230,9 +285,26 @@ class MailService extends EventEmitter {
   }
 
   async oauthSignIn(provider, loginHint) {
-    const app = this.settings().oauth[provider] || {};
+    const app = oauth.resolveClient(provider, this.settings().oauth[provider]);
     const token = await oauth.signIn(provider, { ...app, loginHint }, this.openExternal);
     return { email: token.email || loginHint || '', token: { provider, ...token } };
+  }
+
+  /** Sign an existing OAuth account in again (token revoked/expired) without removing it. */
+  async reauthAccount(id) {
+    const cfg = this.config.get('accounts').find(a => a.id === id);
+    if (!cfg) throw new Error('Account not found.');
+    const secret = this.secrets.get(id);
+    const provider = (secret && secret.provider) || (cfg.provider === 'gmail' ? 'google' : 'microsoft');
+    const { token } = await this.oauthSignIn(provider, cfg.email);
+    const next = { type: 'oauth', ...token };
+    await this._test(cfg, next);
+    this.secrets.set(id, next);
+    const old = this.accounts.get(id);
+    if (old) await old.close();
+    this._mount(cfg).watch().catch(() => {});
+    this.emit('changed', {});
+    return this.publicAccount(cfg);
   }
 
   async startWatching() {
@@ -293,25 +365,78 @@ class MailService extends EventEmitter {
     return (c && c[folder] && c[folder].messages[uid]) || (this.config.get('snoozed')[id] || {}).summary || null;
   }
 
-  async _syncFolder(accountId, folder, limit) {
+  /**
+   * Sync one window of a folder into the cache and return EVERYTHING cached for
+   * that folder so far. The newest window lands first; _fullSync then walks the
+   * rest in the background, so the whole mailbox ends up loaded, not just 150.
+   */
+  async _syncFolder(accountId, folder, limit = 200, { offset = 0, previews = true } = {}) {
     const acc = this.accounts.get(accountId);
     const c = this.cache.get(accountId) || {};
     const known = c[folder];
-    const res = await acc.fetchSummaries(folder, { limit, known });
-    const messages = {};
-    for (const m of res.messages) messages[m.uid] = m;
-    c[folder] = { uidValidity: res.uidValidity, messages, syncedAt: Date.now() };
+    const res = await acc.fetchSummaries(folder, { limit, offset, known, previews });
+    const sameBox = known && known.uidValidity === res.uidValidity;
+    const messages = sameBox ? { ...known.messages } : {};
+    if (sameBox && res.startSeq) {
+      // drop cached mail that vanished from the window we just re-read (deleted elsewhere)
+      const seen = new Set(res.messages.map(m => m.uid));
+      for (const m of Object.values(messages)) {
+        if (m.seq && m.seq >= res.startSeq && m.seq <= res.endSeq && !seen.has(m.uid)) delete messages[m.uid];
+      }
+    }
+    for (const m of res.messages) {
+      const prev = messages[m.uid];
+      messages[m.uid] = prev && prev.preview && !m.preview ? { ...m, preview: prev.preview } : m;
+    }
+    const fetchedBefore = sameBox ? (known.fetched || 0) : 0;
+    const fetched = Math.max(fetchedBefore, Math.min(res.total, offset + res.messages.length));
+    c[folder] = {
+      uidValidity: res.uidValidity, messages, syncedAt: Date.now(),
+      total: res.total, fetched, complete: fetched >= res.total
+    };
     this.cache.set(accountId, c);
     this._saveCache(accountId);
-    if (!res.fetched) return res.messages;
+    const all = Object.values(messages);
+    if (!res.fetched || offset) return all;
     const fresh = res.messages.slice(-res.fetched);
     this._learnContacts(fresh);
     // rules only touch mail that arrives from now on, never what was already there
-    if (folder === 'INBOX' && known && known.uidValidity === res.uidValidity) {
+    if (folder === 'INBOX' && sameBox) {
       const gone = await this._applyRules(accountId, fresh).catch(() => new Set());
-      if (gone.size) return res.messages.filter(m => !gone.has(m.id));
+      if (gone.size) return all.filter(m => !gone.has(m.id));
     }
-    return res.messages;
+    return all;
+  }
+
+  folderSyncInfo(accountId, folder) {
+    const c = (this.cache.get(accountId) || {})[folder];
+    if (!c) return { loaded: 0, total: 0, complete: false };
+    return { loaded: Object.keys(c.messages || {}).length, total: c.total || 0, complete: !!c.complete };
+  }
+
+  /** Walk the rest of a folder in the background until every message is loaded. */
+  _fullSync(accountId, folder) {
+    const key = `${accountId}|${folder}`;
+    if (this._fullSyncing.has(key)) return;
+    const info = this.folderSyncInfo(accountId, folder);
+    if (info.complete || !info.total) return;
+    this._fullSyncing.add(key);
+    (async () => {
+      let sinceEmit = 0;
+      try {
+        for (;;) {
+          const c = (this.cache.get(accountId) || {})[folder];
+          if (!c || c.complete) break;
+          const before = c.fetched || 0;
+          await this._syncFolder(accountId, folder, 250, { offset: before, previews: false });
+          const after = (this.cache.get(accountId) || {})[folder];
+          if (!after || (after.fetched || 0) <= before) break;
+          sinceEmit += (after.fetched || 0) - before;
+          if (after.complete || sinceEmit >= 1000) { sinceEmit = 0; this.emit('changed', {}); }
+        }
+      } catch { /* offline or server hiccup: the next loadView resumes the walk */ }
+      finally { this._fullSyncing.delete(key); }
+    })();
   }
 
   /** Run the mail rules on newly arrived messages. Returns the ids that left the folder. */
@@ -383,6 +508,38 @@ class MailService extends EventEmitter {
     try { return await acc.listFolders(); } catch (err) { throw new Error(friendlyError(err)); }
   }
 
+  async createFolder(accountId, path) {
+    const acc = this.accounts.get(accountId);
+    if (!acc) throw new Error('Account not found.');
+    try { return await acc.createFolder(String(path || '').trim()); }
+    catch (err) { throw new Error(friendlyError(err)); }
+  }
+
+  async renameFolder(accountId, path, newPath) {
+    const acc = this.accounts.get(accountId);
+    if (!acc) throw new Error('Account not found.');
+    try {
+      const out = await acc.renameFolder(path, String(newPath || '').trim());
+      const c = this.cache.get(accountId) || {};
+      delete c[path];
+      this.cache.set(accountId, c);
+      return out;
+    } catch (err) { throw new Error(friendlyError(err)); }
+  }
+
+  async deleteFolder(accountId, path) {
+    const acc = this.accounts.get(accountId);
+    if (!acc) throw new Error('Account not found.');
+    try {
+      const out = await acc.deleteFolder(path);
+      const c = this.cache.get(accountId) || {};
+      delete c[path];
+      this.cache.set(accountId, c);
+      this._saveCache(accountId);
+      return out;
+    } catch (err) { throw new Error(friendlyError(err)); }
+  }
+
   _visible(messages) {
     const snoozed = this.config.get('snoozed');
     return messages.filter(m => !snoozed[m.id]);
@@ -401,7 +558,7 @@ class MailService extends EventEmitter {
       const folder = view.path;
       if (cachedOnly) messages = this._cachedFolder(view.accountId, folder);
       else {
-        try { messages = await this._syncFolder(view.accountId, folder, 200); }
+        try { messages = await this._syncFolder(view.accountId, folder, 200); this._fullSync(view.accountId, folder); }
         catch (err) { errors.push({ accountId: view.accountId, error: friendlyError(err) }); messages = this._cachedFolder(view.accountId, folder); }
       }
       if (folder.toUpperCase() === 'INBOX') messages = this._visible(messages);
@@ -416,8 +573,9 @@ class MailService extends EventEmitter {
           if (view.box === 'attachments') {
             // files people sent you and files you sent
             const sent = acc.folders || !cachedOnly ? await acc.folderFor('\\Sent').catch(() => null) : null;
-            const inbox = cachedOnly ? this._cachedFolder(accountId, 'INBOX') : await this._syncFolder(accountId, 'INBOX', 150);
-            const out = sent ? (cachedOnly ? this._cachedFolder(accountId, sent) : await this._syncFolder(accountId, sent, 100)) : [];
+            const inbox = cachedOnly ? this._cachedFolder(accountId, 'INBOX') : await this._syncFolder(accountId, 'INBOX', 200);
+            const out = sent ? (cachedOnly ? this._cachedFolder(accountId, sent) : await this._syncFolder(accountId, sent, 200)) : [];
+            if (!cachedOnly) { this._fullSync(accountId, 'INBOX'); if (sent) this._fullSync(accountId, sent); }
             return [...inbox, ...out];
           }
           if (view.box === 'flagged') {
@@ -425,7 +583,8 @@ class MailService extends EventEmitter {
             if (f) folder = f;
           }
           if (!folder) return [];
-          const list = cachedOnly ? this._cachedFolder(accountId, folder) : await this._syncFolder(accountId, folder, view.box === 'inbox' || view.box === 'unread' || view.box === 'vip' ? 150 : 100);
+          const list = cachedOnly ? this._cachedFolder(accountId, folder) : await this._syncFolder(accountId, folder, 200);
+          if (!cachedOnly) this._fullSync(accountId, folder);
           return list;
         } catch (err) {
           errors.push({ accountId, error: friendlyError(err) });
@@ -447,7 +606,17 @@ class MailService extends EventEmitter {
     if (view.kind === 'unified' && view.box === 'inbox' && !cachedOnly) this.emit('unread', messages.filter(m => !m.flags.seen).length);
     const map = {};
     for (const m of messages) map[m.id] = m;
-    return { threads, messages: map, errors };
+    let sync = null;
+    if (view.kind === 'folder') sync = this.folderSyncInfo(view.accountId, view.path);
+    else if (view.box !== 'snoozed') {
+      sync = { loaded: 0, total: 0, complete: true };
+      for (const id of ids) {
+        const sentPath = ((this.accounts.get(id).folders || []).find(f => f.specialUse === '\\Sent') || {}).path;
+        const info = this.folderSyncInfo(id, view.box === 'sent' && sentPath ? sentPath : 'INBOX');
+        sync.loaded += info.loaded; sync.total += info.total; sync.complete = sync.complete && (info.complete || !info.total);
+      }
+    }
+    return { threads, messages: map, errors, sync };
   }
 
   async search(text, accountId) {
@@ -671,7 +840,7 @@ class MailService extends EventEmitter {
     let result;
     try {
       result = await smtp.send(cfg, auth, {
-        from: { name: cfg.name, address: cfg.email }, to, cc, bcc,
+        from: { name: cfg.name, address: [cfg.email, ...(cfg.aliases || [])].includes(draft.fromAddress) ? draft.fromAddress : cfg.email }, to, cc, bcc,
         subject: draft.subject, html: draft.html, text: draft.text,
         inReplyTo: draft.inReplyTo, references: draft.references, attachments
       });
@@ -743,6 +912,11 @@ class MailService extends EventEmitter {
     return { id, at: when };
   }
 
+  /** Keep a message that could not go out (offline) and retry it until it does. */
+  queueSend(draft) {
+    return this.scheduleSend(draft, Date.now());
+  }
+
   /** Take a scheduled message back; returns it so it can be edited. */
   cancelScheduled(id) {
     const outbox = { ...this._outbox() };
@@ -760,20 +934,22 @@ class MailService extends EventEmitter {
     if (!item) return false;
     item.at = Date.now();
     item.error = null;
+    item.retryAt = 0;
+    item.attempts = 0;
     await this._runOutbox();
     return true;
   }
 
   _armOutbox() {
     clearTimeout(this._outboxTimer);
-    const next = Math.min(...Object.values(this._outbox()).filter(o => !o.error).map(o => o.at));
+    const next = Math.min(...Object.values(this._outbox()).map(o => Math.max(o.at, o.retryAt || 0)));
     if (!Number.isFinite(next)) return;
     this._outboxTimer = setTimeout(() => this._runOutbox().catch(() => {}), Math.max(0, Math.min(next - Date.now(), 30 * 1000)));
     if (this._outboxTimer.unref) this._outboxTimer.unref();
   }
 
   async _runOutbox() {
-    const due = Object.values(this._outbox()).filter(o => o.at <= Date.now() && !o.error && !this._outboxBusy.has(o.id));
+    const due = Object.values(this._outbox()).filter(o => o.at <= Date.now() && (!o.retryAt || o.retryAt <= Date.now()) && !this._outboxBusy.has(o.id));
     for (const o of due) {
       this._outboxBusy.add(o.id);
       try {
@@ -784,7 +960,9 @@ class MailService extends EventEmitter {
         this.emit('scheduled-sent', { id: o.id, to: o.draft.to || [], subject: o.draft.subject || '' });
       } catch (err) {
         const outbox = { ...this._outbox() };
-        if (outbox[o.id]) outbox[o.id] = { ...outbox[o.id], error: err.message || String(err) };
+        const attempts = (o.attempts || 0) + 1;
+        const backoff = [1, 5, 15, 30, 60][Math.min(attempts - 1, 4)] * 60 * 1000;
+        if (outbox[o.id]) outbox[o.id] = { ...outbox[o.id], error: err.message || String(err), attempts, retryAt: Date.now() + backoff };
         this.config.set('outbox', outbox);
         this.emit('scheduled-failed', { id: o.id, subject: o.draft.subject || '', error: err.message || String(err) });
       } finally {

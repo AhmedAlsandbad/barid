@@ -1,0 +1,22 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const { resolveClient, BUILTIN_CLIENTS } = require('../../src/main/oauth');
+const { parseSearchQuery } = require('../../src/main/account');
+
+test('sign-in uses the person\'s own app ID when set, else the built-in one', () => {
+  assert.strictEqual(resolveClient('microsoft', { clientId: ' mine ' }).clientId, 'mine');
+  assert.strictEqual(resolveClient('microsoft', { clientId: '' }).clientId, BUILTIN_CLIENTS.microsoft.clientId);
+  assert.strictEqual(resolveClient('google', null).clientId, BUILTIN_CLIENTS.google.clientId);
+});
+
+test('search operators become IMAP criteria', () => {
+  const q = parseSearchQuery('from:ahmed@x.com has:attachment is:unread after:2026-01-01 invoice');
+  assert.strictEqual(q.from, 'ahmed@x.com');
+  assert.strictEqual(q.hasAttachment, true);
+  assert.strictEqual(q.seen, false);
+  assert.ok(q.since instanceof Date);
+  assert.deepStrictEqual(q.or[0], { subject: 'invoice' });
+  const plain = parseSearchQuery('hello world');
+  assert.deepStrictEqual(plain.or[0], { subject: 'hello world' });
+});

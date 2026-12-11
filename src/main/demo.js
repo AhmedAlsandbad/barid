@@ -70,7 +70,7 @@ class DemoService extends EventEmitter {
     this.outbox = {};
   }
   listAccounts() { return this.accountsList; }
-  guessSettings() { return { provider: 'gmail', name: 'Gmail', imap: { host: 'imap.gmail.com', port: 993, secure: true }, smtp: { host: 'smtp.gmail.com', port: 465, secure: true }, auth: ['oauth-google', 'password'], help: 'Use a Google app password (needs 2-Step Verification), or Sign in with Google.', appPasswordUrl: 'https://myaccount.google.com/apppasswords' }; }
+  guessSettings() { return { provider: 'gmail', name: 'Gmail', imap: { host: 'imap.gmail.com', port: 993, secure: true }, smtp: { host: 'smtp.gmail.com', port: 465, secure: true }, auth: ['oauth-google', 'password'], help: 'Use a Google app password (needs 2-Step Verification), or Sign in with Google.', appPasswordUrl: 'https://myaccount.google.com/apppasswords', oauthReady: { google: true, microsoft: true } }; }
   async addAccount() { throw new Error('Demo mode: accounts can\'t be added.'); }
   async updateAccount(id, patch) { const a = this.accountsList.find(x => x.id === id); Object.assign(a, patch); return a; }
   async removeAccount() { return true; }

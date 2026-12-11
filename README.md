@@ -1,6 +1,6 @@
 # Barid
 
-All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, your own accent colour, sidebar background and font, three layouts, fast sync that reconnects after sleep, mail rules, trackpad swipes, a menu bar icon, WhatsApp, Telegram, Slack and Teams beside your mail, your calendar in a side panel, send later, undo send, templates, one-click unsubscribe, VIP senders, snooze, search and keyboard shortcuts. Barid updates itself.
+All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, your own accent colour, sidebar background and font, three layouts, fast sync that reconnects after sleep, mail rules, trackpad swipes, a menu bar icon, WhatsApp, Telegram, Slack and Teams beside your mail, your calendar in a side panel, send later, undo send, templates, one-click unsubscribe, VIP senders, snooze, search with operators (`from:`, `has:attachment`, `is:unread`…), autosaved drafts, send-as aliases, folder management and keyboard shortcuts. Barid loads your **whole mailbox**, not just the newest messages: the latest mail appears instantly and the rest walks in behind it. Barid updates itself.
 
 ![Barid inbox](docs/inbox.png)
 
@@ -25,17 +25,22 @@ Click a provider on the welcome screen, or **Add account** in the sidebar later.
 | iCloud Mail | An app-specific password from <https://account.apple.com> › Sign-In and Security › App-Specific Passwords. |
 | Yahoo | An app password from Yahoo Account Security › Generate app password. |
 | Zoho, your own domain, most hosts | Your normal email password. Barid fills in the server names; open **Server settings** if your host uses different ones. |
-| Outlook.com, Hotmail, Microsoft 365 | Microsoft only allows **Sign in with Microsoft**. This needs a free app ID once (see below). Work accounts may also need your IT admin to allow it. |
+| Outlook.com, Hotmail, Microsoft 365 | **Sign in with Microsoft** in your browser. Work accounts may need your IT admin to allow Barid. |
+| Google Workspace / Microsoft 365 on your own domain | Barid recognises the domain from its MX records and offers the right sign-in button. |
 
 Tip: mail you forward from another address into Gmail shows up in Barid through your Gmail account, so you don't need to add the other address.
 
 ### Sign in with Microsoft (Outlook, Hotmail, Microsoft 365)
 
+Click **Sign in with Microsoft** when adding the account; your browser opens, you sign in there, and Barid takes it from there — no passwords typed into Barid, and no app registration of your own once Barid's built-in app ID is in the build (`BUILTIN_CLIENTS` in `src/main/oauth.js`).
+
+If your build does not include it yet, register a free app ID once and paste it in **Settings › Sign-in apps**:
+
 1. Go to <https://entra.microsoft.com> › **App registrations** › **New registration**.
 2. Name it `Barid`. For account types choose **Accounts in any organizational directory and personal Microsoft accounts**.
 3. Under **Redirect URI** pick **Public client/native (mobile & desktop)** and enter `http://localhost`. Click **Register**.
 4. Open **API permissions** › **Add a permission** › **Microsoft Graph** › **Delegated permissions** and tick `IMAP.AccessAsUser.All`, `SMTP.Send` and `offline_access`.
-5. Copy the **Application (client) ID**, then in Barid open **Settings › Sign-in apps** and paste it.
+5. Copy the **Application (client) ID** into **Settings › Sign-in apps**. That ID is also what goes into `BUILTIN_CLIENTS.microsoft.clientId` so every copy of Barid signs in with one click.
 
 ### Sign in with Google (optional)
 
@@ -54,7 +59,8 @@ App passwords are simpler. If you prefer Google's sign-in page: in Google Cloud 
 - **Unsubscribe**: newsletters show an **Unsubscribe** button that unsubscribes in one click when the sender supports it.
 - **VIP senders**: click the crown on a message to mark the sender as a VIP. The **VIP** box shows only their mail, and you can choose to be notified only about VIPs.
 - **Attachments** lists every message with a file, across all accounts.
-- **Fast sync**: Barid only downloads what changed since last time and reads the top messages ahead, so opening them is instant. After your Mac wakes or the network changes it reconnects by itself, and a banner tells you when you're offline.
+- **All your mail**: the newest 200 messages appear instantly, then Barid keeps loading older mail in the background until the whole folder is in — scroll and it is all there. It only downloads what changed since last time and reads the top messages ahead, so opening them is instant.
+- **Drafts save themselves**: close the writing window and your draft is waiting next time you write. Sending while offline queues the message and Barid retries until it goes out. After your Mac wakes or the network changes it reconnects by itself, and a banner tells you when you're offline.
 - **Your look** (Settings › Appearance): pick any accent colour, a sidebar background (or your own picture), a font, and the frosted glass sidebar.
 - **Rules** (Settings › Rules): move, archive, star, mark read or delete new mail by sender, recipient or subject. **Run now** applies a rule to mail that's already in the inbox.
 - **Trackpad swipes**: swipe a message left or right with two fingers. Choose what each direction does in Settings › Reading (archive and mark read by default).

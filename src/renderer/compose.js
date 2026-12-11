@@ -136,12 +136,16 @@ function recipientField(label, initial, onChange) {
 
 export function openCompose(opts = {}) {
   if (!S.accounts.length) { toast('Add an account first.'); return; }
+  // reopen the autosaved draft when starting a fresh message
+  if (!opts.restore && !opts.message && !opts.to && !opts.subject && !opts.body && S.settings.composeDraft) {
+    opts = { ...opts, restore: S.settings.composeDraft };
+  }
   closePopover();
   const startAccount = S.accounts.find(a => a.id === opts.accountId) ||
     S.accounts.find(a => a.id === (S.view.kind === 'folder' ? S.view.accountId : S.accountFilter)) || S.accounts[0];
   const base = opts.message ? buildFromMessage(opts.mode, opts.message) : { to: opts.to || [], cc: opts.cc || [], subject: opts.subject || '', quoted: '' };
   const draft = {
-    accountId: startAccount.id, to: base.to, cc: base.cc || [], bcc: opts.bcc || [], subject: base.subject,
+    accountId: startAccount.id, fromAddress: startAccount.email, to: base.to, cc: base.cc || [], bcc: opts.bcc || [], subject: base.subject,
     inReplyTo: base.inReplyTo, references: base.references, replyToId: base.replyToId, attachments: [],
     forward: base.forward ? base.forward.attachments.map(a => ({ ...a, from: base.forward.id })) : []
   };
@@ -149,6 +153,7 @@ export function openCompose(opts = {}) {
   if (back) {
     Object.assign(draft, {
       accountId: S.accounts.some(a => a.id === back.accountId) ? back.accountId : draft.accountId,
+      fromAddress: back.fromAddress || draft.fromAddress,
       to: back.to || [], cc: back.cc || [], bcc: back.bcc || [], subject: back.subject || '',
       inReplyTo: back.inReplyTo, references: back.references, replyToId: back.replyToId,
       attachments: (back.attachments || []).map(a => ({ ...a })),
@@ -162,25 +167,36 @@ export function openCompose(opts = {}) {
   const editor = h('div', { class: 'editor', contentEditable: 'true', 'data-placeholder': 'Write your message…', spellcheck: true });
   const bodyText = opts.body ? escapeHtml(opts.body).replace(/\n/g, '<br>') : '';
   editor.innerHTML = back ? (back.bodyHtml || escapeHtml(back.text || '').replace(/\n/g, '<br>')) : `<div>${bodyText || '<br>'}</div>${sigHtml(startAccount)}${base.quoted || ''}`;
-  editor.addEventListener('input', () => { dirty = true; });
+  let draftTimer = null;
+  const saveDraft = () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      if (!dirty) return;
+      try { api.call('setSettings', { composeDraft: payload() }).catch(() => {}); } catch { /* payload not ready yet */ }
+    }, 1200);
+  };
+  const clearDraft = () => { clearTimeout(draftTimer); api.call('setSettings', { composeDraft: null }).catch(() => {}); };
+  editor.addEventListener('input', () => { dirty = true; saveDraft(); });
 
   const fromSel = h('select', {
     onchange: e => {
       const old = S.accounts.find(a => a.id === draft.accountId);
-      draft.accountId = e.target.value;
+      const [acctId, addr] = e.target.value.split('|');
+      draft.accountId = acctId;
+      draft.fromAddress = addr;
       const acc = S.accounts.find(a => a.id === draft.accountId);
       const sig = editor.querySelector('[data-sig]');
       const html = sigHtml(acc);
       if (sig) { if (html) sig.outerHTML = html; else sig.remove(); }
       else if (html && old) editor.firstChild.insertAdjacentHTML('afterend', html);
     }
-  }, S.accounts.map(a => h('option', { value: a.id, selected: a.id === draft.accountId }, `${a.name} <${a.email}>`)));
+  }, S.accounts.flatMap(a => [a.email, ...(a.aliases || [])].map(addr => h('option', { value: `${a.id}|${addr}`, selected: a.id === draft.accountId && addr === draft.fromAddress }, `${a.name} <${addr}>`))));
   if (back) dirty = true;
 
   const toRow = recipientField('To', draft.to, l => { draft.to = l; dirty = true; });
   const ccRow = recipientField('Cc', draft.cc, l => { draft.cc = l; });
   const bccRow = recipientField('Bcc', draft.bcc, l => { draft.bcc = l; });
-  const subject = h('input', { value: draft.subject, placeholder: 'Subject', oninput: e => { draft.subject = e.target.value; dirty = true; }, dir: 'auto' });
+  const subject = h('input', { value: draft.subject, placeholder: 'Subject', oninput: e => { draft.subject = e.target.value; dirty = true; saveDraft(); }, dir: 'auto' });
   const attBox = h('div', { class: 'c-atts' });
   const errBox = h('div', { class: 'err-text', style: { padding: '0 20px' } });
   const sendBtn = h('button', { class: 'btn primary split-main', onclick: () => doSend() }, icon('send'), 'Send');
@@ -287,7 +303,9 @@ export function openCompose(opts = {}) {
   async function close(discard = false) {
     if (sending) return;
     const hasText = editor.innerText.trim().length > 0 && dirty;
-    if ((discard || hasText) && !(await api.confirm(discard ? 'Discard this message?' : 'Close and discard this message?', 'What you wrote will be lost.', 'Discard'))) return;
+    if (discard && hasText && !(await api.confirm('Discard this message?', 'What you wrote will be lost.', 'Discard'))) return;
+    if (discard) clearDraft();
+    else if (hasText) { try { await api.call('setSettings', { composeDraft: payload() }); toast('Draft saved. It will be here when you write again.'); } catch { /* keep closing */ } }
     closePopover();
     document.removeEventListener('keydown', onKey, true);
     overlay.remove();
@@ -295,7 +313,7 @@ export function openCompose(opts = {}) {
 
   function payload() {
     return {
-      accountId: draft.accountId, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
+      accountId: draft.accountId, fromAddress: draft.fromAddress, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
       html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${editor.innerHTML}</div>`,
       text: editor.innerText, bodyHtml: editor.innerHTML,
       inReplyTo: draft.inReplyTo, references: draft.references, replyToId: draft.replyToId,
@@ -348,12 +366,24 @@ export function openCompose(opts = {}) {
     if (!hidden) { sendBtn.disabled = true; fill(sendBtn, h('span', { class: 'spinner' }), 'Sending…'); }
     try {
       await api.call('send', payload());
+      clearDraft();
       document.removeEventListener('keydown', onKey, true);
       overlay.remove();
       toast(`Sent to ${recipientText()}`);
     } catch (err) {
+      const msg = cleanErr(err);
+      if (!navigator.onLine || /offline|internet|connection|did not answer|find that mail server|refused|network/i.test(msg)) {
+        try {
+          await api.call('queueSend', payload());
+          clearDraft();
+          document.removeEventListener('keydown', onKey, true);
+          overlay.remove();
+          toast('You are offline. Barid will send this as soon as you are back.');
+          return;
+        } catch { /* fall through to the error below */ }
+      }
       show();
-      errBox.textContent = cleanErr(err);
+      errBox.textContent = msg;
       if (hidden) toast('Your message was not sent. It\'s open again so you can try once more.', { error: true });
     }
   }
@@ -378,6 +408,7 @@ export function openCompose(opts = {}) {
     sending = true;
     try {
       const res = await api.call('scheduleSend', payload(), when);
+      clearDraft();
       document.removeEventListener('keydown', onKey, true);
       overlay.remove();
       toast(`Scheduled for ${fmtDate(res.at, true)}`, { action: 'Undo', ms: 8000, onAction: async () => { const d = await api.call('cancelScheduled', res.id); if (d) openCompose({ mode: 'new', restore: d, accountId: d.accountId }); } });
