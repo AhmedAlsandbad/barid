@@ -55,8 +55,17 @@ const DEFAULT_SETTINGS = {
   mutedThreads: [],
   defaultAccountId: '',
   quietHours: null,
-  mutedAccounts: []
+  mutedAccounts: [],
+  trackingUrl: '',
+  trackingKey: ''
 };
+
+function addTrackingPixel(html, baseUrl, id) {
+  const base = String(baseUrl || '').replace(/\/$/, '');
+  const pixel = `<img src="${base}/p/${id}.gif" width="1" height="1" alt="" style="display:none">`;
+  const body = String(html || '');
+  return /<\/body>/i.test(body) ? body.replace(/<\/body>/i, pixel + '</body>') : body + pixel;
+}
 
 function muteKey(m) {
   const subj = String((m && m.subject) || '').replace(/^(re|fwd?)\s*:\s*/i, '').trim().toLowerCase();
@@ -89,7 +98,7 @@ class MailService extends EventEmitter {
     super();
     this.dataDir = dataDir;
     this.openExternal = openExternal || (async () => {});
-    this.config = new JsonStore(path.join(dataDir, 'config.json'), { accounts: [], settings: DEFAULT_SETTINGS, snoozed: {}, contacts: {}, outbox: {}, followUps: {} });
+    this.config = new JsonStore(path.join(dataDir, 'config.json'), { accounts: [], settings: DEFAULT_SETTINGS, snoozed: {}, contacts: {}, outbox: {}, followUps: {}, tracked: {} });
     this.config.data.settings = { ...DEFAULT_SETTINGS, ...this.config.data.settings, oauth: { ...DEFAULT_SETTINGS.oauth, ...(this.config.data.settings || {}).oauth } };
     this.secrets = new SecretStore(path.join(dataDir, 'secrets.json'), secretCrypto);
     this.accounts = new Map();
@@ -97,7 +106,7 @@ class MailService extends EventEmitter {
     this.parsedCache = new Map(); // message id -> { parsed, at }
     this._cacheTimers = new Map();
     for (const cfg of this.config.get('accounts')) this._mount(cfg);
-    this._snoozeTimer = setInterval(() => { this._wakeSnoozed().catch(() => {}); this._runOutbox().catch(() => {}); this._checkFollowUps().catch(() => {}); }, 30 * 1000);
+    this._snoozeTimer = setInterval(() => { this._wakeSnoozed().catch(() => {}); this._runOutbox().catch(() => {}); this._checkFollowUps().catch(() => {}); this._pollTracked().catch(() => {}); }, 30 * 1000);
     this._outboxBusy = new Set();
     this._fullSyncing = new Set();
     this._guessCache = new Map();
@@ -909,11 +918,17 @@ class MailService extends EventEmitter {
       attachments.push({ filename: a.filename, content: a.content, contentType: a.contentType });
     }
     const auth = await this._auth(cfg);
+    let trackId = null;
+    let html = draft.html;
+    if (draft.trackOpens && this.settings().trackingUrl) {
+      trackId = crypto.randomBytes(12).toString('hex');
+      html = addTrackingPixel(html, this.settings().trackingUrl, trackId);
+    }
     let result;
     try {
       result = await smtp.send(cfg, auth, {
         from: { name: cfg.name, address: [cfg.email, ...(cfg.aliases || [])].includes(draft.fromAddress) ? draft.fromAddress : cfg.email }, to, cc, bcc,
-        subject: draft.subject, html: draft.html, text: draft.text,
+        subject: draft.subject, html, text: draft.text,
         inReplyTo: draft.inReplyTo, references: draft.references, attachments
       });
     } catch (err) {
@@ -928,6 +943,12 @@ class MailService extends EventEmitter {
       } catch { /* sent fine; saving a copy failed */ }
     }
     if (draft.replyToId) this.setFlags([draft.replyToId], { answered: true }).catch(() => {});
+    if (trackId) {
+      const tracked = { ...(this.config.get('tracked') || {}) };
+      tracked[trackId] = { subject: draft.subject || '', to: to.map(a => a.address), sentAt: Date.now(), opens: [] };
+      this.config.set('tracked', tracked);
+      this.config.flush();
+    }
     if (draft.followUpDays) {
       const followUps = { ...(this.config.get('followUps') || {}) };
       const fid = crypto.randomBytes(6).toString('hex');
@@ -1110,7 +1131,7 @@ class MailService extends EventEmitter {
   exportBackup() {
     return {
       app: 'Barid', version: 1, exportedAt: new Date().toISOString(),
-      settings: { ...this.settings(), composeDraft: null },
+      settings: { ...this.settings(), composeDraft: null, trackingKey: '' },
       accounts: this.config.get('accounts').map(({ id, ...rest }) => rest)
     };
   }
@@ -1122,6 +1143,48 @@ class MailService extends EventEmitter {
     return { settings: true, accounts: (data.accounts || []).length };
   }
 
+  listTracked() {
+    return Object.entries(this.config.get('tracked') || {})
+      .map(([id, t]) => ({ id, ...t }))
+      .sort((a, b) => b.sentAt - a.sentAt)
+      .slice(0, 100);
+  }
+
+  async testTracking() {
+    const base = String(this.settings().trackingUrl || '').replace(/\/$/, '');
+    if (!base) throw new Error('Paste your tracking server URL first.');
+    const res = await fetch(base + '/health');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.app !== 'barid-tracking') throw new Error('That URL did not answer like a Barid tracking server.');
+    const probe = await fetch(base + '/opens/probeprobe', { headers: { 'x-barid-key': this.settings().trackingKey || '' } });
+    if (probe.status === 401) throw new Error('Server is up, but the key does not match TRACKING_KEY.');
+    return true;
+  }
+
+  async _pollTracked() {
+    const base = String(this.settings().trackingUrl || '').replace(/\/$/, '');
+    if (!base) return;
+    const tracked = { ...(this.config.get('tracked') || {}) };
+    const active = Object.entries(tracked).filter(([, t]) => Date.now() - t.sentAt < 30 * 864e5);
+    if (!active.length) return;
+    let changed = false;
+    for (const [id, t] of active) {
+      try {
+        const res = await fetch(`${base}/opens/${id}`, { headers: { 'x-barid-key': this.settings().trackingKey || '' } });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const opens = data.opens || [];
+        if (opens.length > (t.opens || []).length) {
+          const fresh = opens.slice((t.opens || []).length);
+          tracked[id] = { ...t, opens };
+          changed = true;
+          this.emit('tracked-open', { id, subject: t.subject, to: t.to, count: opens.length, at: fresh[fresh.length - 1].at });
+        }
+      } catch { /* offline; try again next tick */ }
+    }
+    if (changed) { this.config.set('tracked', tracked); this.config.flush(); }
+  }
+
   async close() {
     clearInterval(this._snoozeTimer);
     clearTimeout(this._outboxTimer);
@@ -1130,4 +1193,4 @@ class MailService extends EventEmitter {
   }
 }
 
-module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS, muteKey };
+module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS, muteKey, addTrackingPixel };

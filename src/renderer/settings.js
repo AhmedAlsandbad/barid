@@ -591,6 +591,26 @@ export function openSettings(tab = 'accounts', accountId = null) {
       toggle('Dark background for emails in dark mode', s.darkMessages !== false, v => save({ darkMessages: v }), 'Turn off to always see emails on white, the way the sender designed them.'),
       toggle('Show pictures from the internet in every email', s.loadRemoteImages, v => save({ loadRemoteImages: v }), 'Off is safer: senders can tell when you open their email if pictures load.'),
       field('Senders whose pictures always show', list),
+      h('h3', { style: { marginTop: '22px' } }, 'Open tracking'),
+      h('div', { class: 'help', style: { color: 'var(--muted)', marginBottom: '8px' } },
+        'Know when a client opens your email. Needs your own tiny tracking server (free on Cloudflare, 5 minutes to deploy — see tracking-worker/README.md in the Barid repo). Tracking is off unless you tick Track opens while writing.'),
+      field('Tracking server URL', h('input', { class: 'input', placeholder: 'https://track.yourdomain.com', value: s.trackingUrl || '', onchange: e => save({ trackingUrl: e.target.value.trim() }) })),
+      field('Tracking key', h('input', { class: 'input', type: 'password', placeholder: 'The TRACKING_KEY you set on the server', value: s.trackingKey || '', onchange: e => save({ trackingKey: e.target.value.trim() }) })),
+      h('div', { style: { margin: '6px 0 12px' } }, h('button', { class: 'btn small', onclick: async () => {
+        try { await api.call('testTracking'); toast('Tracking server is up and the key matches'); }
+        catch (e) { toast(cleanErr(e), { error: true }); }
+      } }, 'Test connection')),
+      field('Tracked emails', (() => {
+        const box = h('div', null, h('div', { class: 'help', style: { color: 'var(--muted)' } }, 'Loading…'));
+        api.call('listTracked').then(list => {
+          if (!list.length) { box.replaceChildren(h('div', { class: 'help', style: { color: 'var(--muted)' } }, 'None yet. Tick Track opens while writing.')); return; }
+          box.replaceChildren(...list.map(t => h('div', { class: 'acct-card', style: { cursor: 'default', padding: '6px 12px' } },
+            h('div', { class: 'grow' }, h('div', null, t.subject || '(no subject)'),
+              h('div', { class: 'em' }, `To ${(t.to || []).join(', ')} · sent ${new Date(t.sentAt).toLocaleString()}`)),
+            h('b', null, t.opens && t.opens.length ? `Opened ${t.opens.length}× · last ${new Date(t.opens[t.opens.length - 1].at).toLocaleString()}` : 'Not opened yet'))));
+        }).catch(() => box.replaceChildren(h('div', { class: 'help' }, 'Could not load.')));
+        return box;
+      })()),
       field('Blocked senders', h('div', null,
         ...(S.settings.blockedSenders || []).length
           ? (S.settings.blockedSenders || []).map(addr => h('div', { class: 'acct-card', style: { cursor: 'default', padding: '6px 12px' } },

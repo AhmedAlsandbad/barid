@@ -21,7 +21,7 @@ const notified = new Set();
 const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'reauthAccount',
   'createFolder', 'renameFolder', 'deleteFolder', 'queueSend', 'deleteForever', 'emptyTrash',
-  'reorderAccount', 'saveServerDraft',
+  'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
   'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow'
@@ -205,6 +205,12 @@ function wireService() {
     }
   });
   service.on('outbox', list => send('outbox', list));
+  service.on('tracked-open', t => {
+    if (Notification.isSupported() && service.settings().notifications && !inQuietHours()) {
+      new Notification({ title: 'Your email was opened', subtitle: t.subject || '(no subject)', body: `${(t.to || []).join(', ')} · open #${t.count}` }).show();
+    }
+    send('mail-changed', {});
+  });
   service.on('follow-up', f => {
     if (Notification.isSupported()) new Notification({ title: 'No reply yet', subtitle: f.subject || '(no subject)', body: `Nobody replied in the time you set. Time to follow up with ${(f.to || []).join(', ')}.` }).show();
     send('mail-changed', {});

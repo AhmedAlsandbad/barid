@@ -149,7 +149,7 @@ export function openCompose(opts = {}) {
     accountId: startAccount.id, fromAddress: startAccount.email, to: base.to, cc: base.cc || [], bcc: opts.bcc || [], subject: base.subject,
     inReplyTo: base.inReplyTo, references: base.references, replyToId: base.replyToId, attachments: [],
     forward: base.forward ? base.forward.attachments.map(a => ({ ...a, from: base.forward.id })) : [],
-    followUpDays: 0, serverDraftId: null
+    followUpDays: 0, serverDraftId: null, trackOpens: false
   };
   const back = opts.restore;
   if (back) {
@@ -244,6 +244,10 @@ export function openCompose(opts = {}) {
     errBox,
     h('div', { class: 'sheet-foot' },
       h('div', { class: 'split' }, sendBtn, laterBtn),
+      S.settings.trackingUrl
+        ? h('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12px', color: 'var(--muted)' }, title: 'Get notified when this email is opened' },
+            h('input', { type: 'checkbox', onchange: e => { draft.trackOpens = e.target.checked; } }), 'Track opens')
+        : null,
       h('select', { class: 'input', style: { width: 'auto', fontSize: '12px' }, title: 'Remind me if nobody replies', onchange: e => { draft.followUpDays = Number(e.target.value); } },
         h('option', { value: 0 }, 'No follow-up reminder'),
         h('option', { value: 2 }, 'Remind me in 2 days if no reply'),
@@ -328,7 +332,7 @@ export function openCompose(opts = {}) {
 
   function payload() {
     return {
-      accountId: draft.accountId, fromAddress: draft.fromAddress, followUpDays: draft.followUpDays || 0, serverDraftId: draft.serverDraftId,
+      accountId: draft.accountId, fromAddress: draft.fromAddress, followUpDays: draft.followUpDays || 0, serverDraftId: draft.serverDraftId, trackOpens: !!draft.trackOpens,
       to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
       html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${editor.innerHTML}</div>`,
       text: editor.innerText, bodyHtml: editor.innerHTML,

@@ -49,6 +49,7 @@ App passwords are simpler. If you prefer Google's sign-in page: in Google Cloud 
 ## Using Barid
 
 - **All inboxes** shows every account together, and Drafts, Archive and Trash are unified across accounts too. Trash can be emptied for good, and deleting inside Trash is permanent.
+- **Open tracking** (optional, your own server): tick **Track opens** while writing and Barid notifies you when the client opens your email, with open counts in Settings › Reading. Needs the tiny free Cloudflare Worker in [`tracking-worker/`](tracking-worker/README.md) deployed on your own domain — no third party sees your mail. Apple Mail preloads images, so Apple opens are a signal, not proof.
 - **Block and mute**: block a sender from a message's More menu (their mail goes to Junk) or mute a conversation. When writing, pick **Remind me if no reply** and Barid nudges you if nobody answers in time.
 - **Drafts live on the server** too: closing the writing window saves into your Drafts folder, and **Edit draft** in the Drafts box picks it up again — on any device.
 - **Print, Save as PDF, Export .eml**, message headers, and **Save all attachments** from the More menu. Opened mail is cached on your Mac, so it still opens offline.

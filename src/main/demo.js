@@ -150,6 +150,8 @@ class DemoService extends EventEmitter {
   reorderAccount() { return this.listAccounts(); }
   async saveServerDraft() { return null; }
   queueSend(draft) { return this.scheduleSend(draft, Date.now()); }
+  listTracked() { return []; }
+  async testTracking() { throw new Error('Tracking needs your own server; see tracking-worker/README.md'); }
   exportBackup() { return { app: 'Barid', version: 1, settings: this.settingsData, accounts: [] }; }
   importBackup() { return { settings: true, accounts: 0 }; }
   async close() {}

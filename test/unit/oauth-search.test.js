@@ -27,3 +27,10 @@ test('mute key ignores Re:/Fwd: prefixes', () => {
     muteKey({ from: { address: 'a@x.com' }, subject: 'Re: Proposal' }),
     muteKey({ from: { address: 'a@x.com' }, subject: 'Proposal' }));
 });
+
+const { addTrackingPixel } = require('../../src/main/service');
+test('tracking pixel is injected before </body>', () => {
+  const out = addTrackingPixel('<p>hi</p></body>', 'https://track.x.com/', 'abc123');
+  assert.ok(out.includes('https://track.x.com/p/abc123.gif'));
+  assert.ok(out.indexOf('abc123.gif') < out.indexOf('</body>'));
+});
