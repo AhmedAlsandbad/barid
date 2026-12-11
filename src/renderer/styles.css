@@ -577,3 +577,20 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
 .row:hover { background: var(--hover); }
 .icon-btn { border-radius: 8px; }
 .icon-btn:hover { background: var(--hover); }
+
+/* friendly, chic pass on first run */
+.welcome { background:
+  radial-gradient(60% 50% at 15% 10%, rgba(15,108,189,.14), transparent 70%),
+  radial-gradient(55% 45% at 88% 90%, rgba(0,169,206,.14), transparent 70%),
+  var(--bg); }
+.welcome-shell { border-radius: 26px; animation: welcome-in .45s cubic-bezier(.2,.8,.25,1) both; }
+@keyframes welcome-in { from { opacity: 0; transform: translateY(14px) scale(.99); } to { opacity: 1; transform: none; } }
+.welcome-brand { background: linear-gradient(160deg, #0a64c8 0%, #0f6cbd 38%, #0091b8 75%, #0d3d52 100%); }
+.welcome-brand .logo { border-radius: 20px; }
+.welcome-points li { background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.14);
+  border-radius: 12px; padding: 9px 12px; backdrop-filter: blur(4px); }
+.welcome-main h2 { font-size: 24px; }
+.welcome .provider { border-radius: 16px; padding: 15px 16px; }
+.welcome .provider:hover { transform: translateY(-2px); }
+.welcome .provider .pmark { width: 42px; height: 42px; border-radius: 12px;
+  box-shadow: 0 6px 14px rgba(10,25,40,.18); display: flex; align-items: center; justify-content: center; }
