@@ -224,6 +224,18 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.deepStrictEqual(await svc._checkFolders({ wide: true }), [], 'nothing reported when nothing changed');
   });
 
+  await t.test('a refresh with nothing new sends nothing back', async () => {
+    const inbox = { kind: 'unified', box: 'inbox' };
+    const first = await svc.loadView(inbox);
+    assert.ok(first.sig && first.threads.length);
+    const same = await svc.loadView(inbox, { since: first.sig });
+    assert.strictEqual(same.unchanged, true);
+    assert.strictEqual(same.threads, undefined, 'no list is sent when nothing changed');
+    await seeder.append('INBOX', await build({ from: 'omar@team.test', to: srv.user, subject: 'One more thing', text: 'Bring the slides.' }));
+    const changed = await svc.loadView(inbox, { since: first.sig });
+    assert.ok(!changed.unchanged && Object.values(changed.messages).some(m => m.subject === 'One more thing'));
+  });
+
   await t.test('the cache is saved whole, even right before quitting', async () => {
     svc._saveCache(account.id);
     svc._flushCaches();

@@ -79,6 +79,16 @@ function addTrackingPixel(html, baseUrl, id) {
   return /<\/body>/i.test(body) ? body.replace(/<\/body>/i, pixel + '</body>') : body + pixel;
 }
 
+/** A short fingerprint of everything a view shows, to tell whether it changed. */
+function viewSignature(messages, errors, sync, grouped) {
+  const h = crypto.createHash('sha1');
+  h.update(`${grouped ? 1 : 0}|${JSON.stringify(errors)}|${sync ? `${sync.loaded}/${sync.total}/${sync.complete}` : ''}\n`);
+  for (const m of [...messages].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    h.update(`${m.id}|${JSON.stringify(m.flags || {})}|${m.preview ? m.preview.length : 0}|${m.snoozedUntil || ''}|${m.followUp || ''}\n`);
+  }
+  return h.digest('base64');
+}
+
 function muteKey(m) {
   const subj = String((m && m.subject) || '').replace(/^(re|fwd?)\s*:\s*/i, '').trim().toLowerCase();
   return `${((m && m.from) || {}).address || ''}|${subj}`;
@@ -784,7 +794,7 @@ class MailService extends EventEmitter {
    * view: { kind: 'unified', box: 'inbox'|'flagged'|'sent'|'snoozed'|'unread' } or { kind: 'folder', accountId, path }
    * cachedOnly: return what's on disk right away (for instant start), without hitting the network.
    */
-  async loadView(view, { cachedOnly = false } = {}) {
+  async loadView(view, { cachedOnly = false, since } = {}) {
     const errors = [];
     let messages = [];
     const ids = [...this.accounts.keys()];
@@ -839,11 +849,7 @@ class MailService extends EventEmitter {
       if (view.box === 'flagged') messages = messages.filter(m => m.flags.flagged);
     }
 
-    const threads = this.settings().conversationView ? groupThreads(messages) : messages.map(m => groupThreads([m])[0]);
-    for (const t of threads) t.category = classify({ from: t.from, subject: t.subject, bulk: t.bulk });
     if (view.kind === 'unified' && view.box === 'inbox' && !cachedOnly) this.emit('unread', messages.filter(m => !m.flags.seen).length);
-    const map = {};
-    for (const m of messages) map[m.id] = m;
     let sync = null;
     if (view.kind === 'folder') sync = this.folderSyncInfo(view.accountId, view.path);
     else if (view.box !== 'snoozed') {
@@ -855,7 +861,15 @@ class MailService extends EventEmitter {
         sync.loaded += info.loaded; sync.total += info.total; sync.complete = sync.complete && (info.complete || !info.total);
       }
     }
-    return { threads, messages: map, errors, sync };
+    // the window asks "anything new since this?"; when nothing changed it gets a tiny answer
+    // instead of the whole folder again, so quiet refreshes cost almost nothing
+    const sig = cachedOnly ? null : viewSignature(messages, errors, sync, this.settings().conversationView);
+    if (since && sig === since) return { unchanged: true, sig, errors, sync };
+    const threads = this.settings().conversationView ? groupThreads(messages) : messages.map(m => groupThreads([m])[0]);
+    for (const t of threads) t.category = classify({ from: t.from, subject: t.subject, bulk: t.bulk });
+    const map = {};
+    for (const m of messages) map[m.id] = m;
+    return { threads, messages: map, errors, sync, sig };
   }
 
   async search(text, accountId) {
@@ -1418,4 +1432,4 @@ class MailService extends EventEmitter {
   }
 }
 
-module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS, muteKey, addTrackingPixel };
+module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS, muteKey, addTrackingPixel, viewSignature };

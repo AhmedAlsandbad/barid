@@ -50,3 +50,15 @@ test('the folders a view shows are the ones checked most often', async () => {
   svc.accounts.clear();
   await svc.close();
 });
+
+test('a view that did not change answers with a tiny "unchanged"', async () => {
+  const { viewSignature } = require('../../src/main/service');
+  const a = { id: 'x|INBOX|1', flags: { seen: false }, preview: 'Hi' };
+  const b = { id: 'x|INBOX|2', flags: { seen: true }, preview: '' };
+  const base = viewSignature([a, b], [], null, true);
+  assert.strictEqual(viewSignature([b, a], [], null, true), base, 'order does not matter');
+  assert.notStrictEqual(viewSignature([{ ...a, flags: { seen: true } }, b], [], null, true), base, 'reading one counts');
+  assert.notStrictEqual(viewSignature([a], [], null, true), base, 'one leaving counts');
+  assert.notStrictEqual(viewSignature([a, b], [{ accountId: 'x', error: 'offline' }], null, true), base, 'an error counts');
+  assert.notStrictEqual(viewSignature([a, b], [], null, false), base, 'switching conversations off counts');
+});

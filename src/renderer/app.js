@@ -94,14 +94,14 @@ let quietLoad = null;
 let quietAgain = false;
 function refreshQuietly() {
   if (quietLoad) { quietAgain = true; return; }
-  quietLoad = loadView({ silent: true }).finally(() => {
+  quietLoad = loadView({ silent: true, skipSame: true }).finally(() => {
     quietLoad = null;
     if (quietAgain) { quietAgain = false; refreshQuietly(); }
   });
 }
 
 let loadSeq = 0;
-export async function loadView({ silent = false, cachedFirst = false } = {}) {
+export async function loadView({ silent = false, cachedFirst = false, skipSame = false } = {}) {
   const seq = ++loadSeq;
   if (S.searchMode && S.query) return runSearch(S.query);
   if (S.view.kind === 'unified' && S.view.box === 'scheduled') {
@@ -116,8 +116,13 @@ export async function loadView({ silent = false, cachedFirst = false } = {}) {
       const cached = await api.call('loadView', S.view, { cachedOnly: true });
       if (seq === loadSeq && Object.keys(cached.messages).length) applyResult(cached);
     }
-    const res = await api.call('loadView', S.view);
+    const viewKey = JSON.stringify(S.view);
+    const since = skipSame && S.viewSig && S.viewSig.key === viewKey ? S.viewSig.sig : undefined;
+    const res = await api.call('loadView', S.view, since ? { since } : {});
     if (seq !== loadSeq) return;
+    S.viewSig = res.sig ? { key: viewKey, sig: res.sig } : null;
+    // nothing changed since the last look: keep the list as it is, no redraw, no flicker
+    if (res.unchanged) { S.lastSync = Date.now(); return; }
     applyResult(res);
     S.lastSync = Date.now();
     // read the newest conversations ahead of time so they open instantly
@@ -1135,8 +1140,6 @@ async function boot() {
     }
     if (touched) renderSidebar();
   });
-  // back online (Wi-Fi came back, VPN switched): reconnect at once instead of waiting for a timeout
-  window.addEventListener('online', () => { api.call('reconnect').catch(() => {}).then(() => refreshQuietly()); });
   api.on('settings', s => { applySettings(s); renderRows(); });
   api.on('account-status', st => {
     const prev = S.status[st.accountId];
@@ -1170,16 +1173,16 @@ async function boot() {
   const pending = await api.takeMailto();
   if (pending) handleMailto(pending);
 
-  // every minute while you're using Barid (cheap: only changes are downloaded), every 3 minutes otherwise
+  // a safety net only: the Inbox updates the moment mail arrives and every other folder is
+  // checked by the mail engine, so a full look is needed just every few minutes
   setInterval(() => {
     if (!S.accounts.length || S.searchMode) return;
-    const busy = document.hasFocus();
-    if (busy || Date.now() - S.lastSync > 3 * 60 * 1000) loadView({ silent: true });
+    if (Date.now() - S.lastSync > 4 * 60 * 1000) refreshQuietly();
   }, 60 * 1000);
   // back online after Wi-Fi drops or changes: reconnect straight away
-  window.addEventListener('online', () => { renderList(); if (S.accounts.length) api.call('reconnect').then(() => loadView({ silent: true })).catch(() => {}); });
+  window.addEventListener('online', () => { renderList(); if (S.accounts.length) api.call('reconnect').then(() => refreshQuietly()).catch(() => {}); });
   window.addEventListener('offline', () => renderList());
-  window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) loadView({ silent: true }); });
+  window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) refreshQuietly(); });
 }
 
 window.addEventListener('error', e => window.barid.log('error', `${e.message} at ${e.filename || ''}:${e.lineno || ''}`));
