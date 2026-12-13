@@ -1102,8 +1102,11 @@ export function paintTheme() {
 
 function renderAll() { renderSidebar(); renderList(); renderReader(); }
 
+// a call that never answers would leave the window empty, so give up after a while
+const withTimeout = (promise, ms, what) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error(`${what} did not answer after ${ms / 1000} seconds`)), ms))]);
+
 async function boot() {
-  const first = await api.call('settings');
+  const first = await withTimeout(api.call('settings'), 15000, 'Barid\u2019s mail engine');
   if (first.backdrop === 'custom') S.backdropImage = await window.barid.backdrop.get().catch(() => '');
   applySettings(first);
   await initApps(() => { renderSidebar(); refreshAppPanes(); }).catch(() => {});
@@ -1123,6 +1126,7 @@ async function boot() {
     if (t) openThread(t);
   });
   api.on('mailto', url => handleMailto(url));
+  api.on('rules-paused', () => toast('Barid paused a rule that was sending almost every email to Trash. Check Settings › Rules.'));
   api.on('outbox', list => { S.scheduled = list; renderSidebar(); if (S.view.box === 'scheduled') renderRows(); });
   api.on('scheduled-sent', info => toast(`Scheduled email sent: ${info.subject || '(no subject)'}`));
   api.call('listScheduled').then(list => { S.scheduled = list; renderSidebar(); }).catch(() => {});
@@ -1156,4 +1160,34 @@ async function boot() {
   window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) loadView({ silent: true }); });
 }
 
-boot();
+window.addEventListener('error', e => window.barid.log('error', `${e.message} at ${e.filename || ''}:${e.lineno || ''}`));
+window.addEventListener('unhandledrejection', e => window.barid.log('error', `unhandled: ${(e.reason && (e.reason.stack || e.reason.message)) || e.reason}`));
+
+/**
+ * Shown instead of an empty window when Barid can't draw: what went wrong and
+ * three ways out, so there is always something to click.
+ */
+function showRescue(err) {
+  const message = String((err && (err.message || err)) || 'Unknown problem');
+  window.barid.log('error', 'could not open: ' + ((err && err.stack) || message));
+  window.__baridDrawn = true;
+  document.body.className = '';
+  const card = h('div', { class: 'rescue' },
+    h('div', { class: 'rescue-card' },
+      h('img', { class: 'logo', src: 'logo.svg', alt: '' }),
+      h('h1', null, 'Barid couldn\u2019t open its window'),
+      h('p', null, 'Your email and accounts are safe. Try again, or open Barid with the standard look.'),
+      h('pre', { class: 'rescue-error' }, message),
+      h('div', { class: 'rescue-actions' },
+        h('button', { class: 'btn primary', onclick: () => location.reload() }, 'Try again'),
+        h('button', { class: 'btn', onclick: async () => {
+          try { await withTimeout(api.call('setSettings', { glass: false, backdrop: 'none', accentColor: '', font: 'system', palette: 'barid', readingPane: 'right', textSize: 'medium' }), 8000, 'Saving'); } catch { /* reload anyway */ }
+          location.reload();
+        } }, 'Open with the standard look'),
+        h('button', { class: 'btn', onclick: () => window.barid.showLog() }, 'Show the log'))));
+  document.body.replaceChildren(card);
+}
+
+window.__baridStarted = true;
+// the help screen counts as drawn too, so the window isn't reloaded out from under it
+boot().then(() => { window.__baridDrawn = true; window.barid.ready(); }).catch(err => { window.__baridDrawn = true; showRescue(err); window.barid.ready(); });

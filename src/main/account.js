@@ -226,7 +226,7 @@ class MailAccount extends EventEmitter {
       const total = box.exists || 0;
       const uidValidity = String(box.uidValidity);
       const end = total - offset;
-      if (!total || end < 1) return { uidValidity, messages: [], fetched: 0, total, hasMore: false, startSeq: 0, endSeq: 0 };
+      if (!total || end < 1) return { uidValidity, messages: [], fetched: 0, total, hasMore: false, startSeq: 0, endSeq: 0, windowAll: !offset };
       const from = Math.max(1, end - limit + 1);
       const reuse = known && known.uidValidity === uidValidity ? known.messages || {} : {};
       // keep one row per UID: the server can also report flag changes made elsewhere in the same reply
@@ -242,10 +242,13 @@ class MailAccount extends EventEmitter {
       const fresh = new Map(raw.map(m => [m.uid, this._summary(path, m, previewMap)]));
       const messages = [];
       for (const m of light) {
-        const s = fresh.get(m.uid) || (reuse[m.uid] && { ...reuse[m.uid], flags: flagsOf(m.flags) });
+        const s = fresh.get(m.uid) || (reuse[m.uid] && { ...reuse[m.uid], flags: flagsOf(m.flags), seq: m.seq || null });
         if (s) messages.push(s);
       }
-      return { uidValidity, messages, fetched: raw.length, total, hasMore: from > 1, startSeq: from, endSeq: end };
+      // the UIDs this window spans: from the oldest one read up to the newest (or the newest in the box)
+      const firstUid = from === 1 ? 0 : (light.length ? light[0].uid : Infinity);
+      const lastUid = offset ? (light.length ? light[light.length - 1].uid : 0) : Infinity;
+      return { uidValidity, messages, fetched: raw.length, total, hasMore: from > 1, startSeq: from, endSeq: end, firstUid, lastUid };
     } finally {
       lock.release();
     }

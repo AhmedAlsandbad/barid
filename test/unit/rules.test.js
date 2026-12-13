@@ -35,3 +35,30 @@ test('the first rule that moves a message wins; read and star add up', () => {
   assert.deepEqual(p.read, ['a'], 'b is already read');
   assert.equal(p.star.length, 0);
 });
+
+test('a Delete rule that would catch almost anything counts as too broad', () => {
+  const t = (field, contains) => rules.tooBroad(rules.clean({ field, contains, action: 'trash' }), ['me@x.com']);
+  assert.ok(t('from', 'a'), 'one letter');
+  assert.ok(t('from', '.com'), 'a piece of every address');
+  assert.ok(t('from', 'gmail.com'));
+  assert.ok(t('to', 'me@x'), 'your own address on a "to" rule');
+  assert.ok(!t('from', 'news@shop.example'), 'a real sender is fine');
+  assert.ok(!t('subject', 'weekly digest'));
+  assert.ok(!rules.tooBroad(rules.clean({ field: 'from', contains: 'a', action: 'archive' })), 'only Delete rules are checked');
+});
+
+test('a Delete rule that caught every one of many new emails is flagged', () => {
+  const r = rules.clean({ field: 'subject', contains: 'e', action: 'trash' });
+  const many = ['a', 'b', 'c', 'd', 'e'].map(id => msg(id, `${id}@site${id}.com`, 'hello there'));
+  assert.ok(rules.caughtEverything(r, many, 'p'));
+  assert.ok(!rules.caughtEverything(r, many.slice(0, 3), 'p'), 'too few emails to tell');
+  const narrow = rules.clean({ field: 'from', contains: 'a@sitea.com', action: 'trash' });
+  assert.ok(!rules.caughtEverything(narrow, many, 'p'));
+  const oneSender = ['a', 'b', 'c', 'd', 'e'].map(id => msg(id, 'deals@shop.example', 'sale'));
+  assert.ok(!rules.caughtEverything(rules.clean({ field: 'from', contains: 'shop.example', action: 'trash' }), oneSender, 'p'), 'a real rule for one noisy sender');
+});
+
+test('a paused rule keeps its note until it is turned back on', () => {
+  assert.equal(rules.clean({ contains: 'x', enabled: false, pausedReason: 'too-broad' }).pausedReason, 'too-broad');
+  assert.equal(rules.clean({ contains: 'x', enabled: true, pausedReason: 'too-broad' }).pausedReason, undefined);
+});

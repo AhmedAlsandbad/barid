@@ -403,11 +403,15 @@ class MailService extends EventEmitter {
     const res = await acc.fetchSummaries(folder, { limit, offset, known, previews });
     const sameBox = known && known.uidValidity === res.uidValidity;
     const messages = sameBox ? { ...known.messages } : {};
-    if (sameBox && res.startSeq) {
-      // drop cached mail that vanished from the window we just re-read (deleted elsewhere)
+    if (sameBox && res.windowAll) {
+      // the folder is empty now: everything was deleted elsewhere
+      for (const uid of Object.keys(messages)) delete messages[uid];
+    } else if (sameBox && res.startSeq) {
+      // drop cached mail that vanished from the span we just re-read (deleted or moved elsewhere).
+      // UIDs only grow, so the span is a UID range; positions shift when mail is deleted.
       const seen = new Set(res.messages.map(m => m.uid));
       for (const m of Object.values(messages)) {
-        if (m.seq && m.seq >= res.startSeq && m.seq <= res.endSeq && !seen.has(m.uid)) delete messages[m.uid];
+        if (!seen.has(m.uid) && m.uid >= res.firstUid && m.uid <= res.lastUid) delete messages[m.uid];
       }
     }
     for (const m of res.messages) {
@@ -471,22 +475,41 @@ class MailService extends EventEmitter {
 
   /** Run the mail rules on newly arrived messages. Returns the ids that left the folder. */
   async _applyRules(accountId, fresh) {
-    const list = (this.settings().rules || []).map(rules.clean).filter(r => r.enabled && r.contains);
+    const own = this.config.get('accounts').map(a => a.email);
+    const all = (this.settings().rules || []).map(rules.clean).filter(r => r.enabled && r.contains);
     const gone = new Set();
-    if (!list.length || !fresh.length) return gone;
+    if (!all.length || !fresh.length) return gone;
+    // a Trash rule that is too broad, or just caught every new email, is paused and you're told
+    const runaway = all.filter(r => rules.tooBroad(r, own) || rules.caughtEverything(r, fresh, accountId));
+    if (runaway.length) this._pauseRules(runaway, fresh.length);
+    const list = all.filter(r => !runaway.includes(r));
+    if (!list.length) return gone;
     const p = rules.plan(list, fresh, accountId);
+    const toTrash = (p.moves.get('\\Trash') || []).length;
     if (p.read.length) await this.setFlags(p.read, { seen: true }).catch(() => {});
     if (p.star.length) await this.setFlags(p.star, { flagged: true }).catch(() => {});
     for (const [dest, ids] of p.moves) {
       try { for (const id of await this._moveTo(ids, dest)) gone.add(id); } catch { /* folder missing: leave the mail where it is */ }
     }
+    // deleting is never silent
+    if (toTrash) this.emit('rules-trashed', { count: toTrash });
     return gone;
+  }
+
+  _pauseRules(list, seen) {
+    const ids = new Set(list.map(r => r.id));
+    const next = (this.settings().rules || []).map(r => (ids.has(rules.clean(r).id) ? { ...r, enabled: false, pausedReason: 'too-broad' } : r));
+    this.setSettings({ rules: next });
+    this.emit('rules-paused', { rules: list.map(r => ({ id: r.id, field: r.field, contains: r.contains })), seen });
   }
 
   /** Run one rule on the mail already in the inbox, when the person asks for it. */
   async runRuleNow(rule) {
     const r = rules.clean({ ...rule, enabled: true });
     if (!r.contains) return 0;
+    if (rules.tooBroad(r, this.config.get('accounts').map(a => a.email))) {
+      throw new Error('This rule would send almost every email to Trash. Use a longer sender, word or address.');
+    }
     let count = 0;
     for (const accountId of this.accounts.keys()) {
       if (r.accountId && r.accountId !== accountId) continue;
