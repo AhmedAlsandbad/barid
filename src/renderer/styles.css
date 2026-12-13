@@ -598,3 +598,13 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
   font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .avatar { position: relative; overflow: hidden; }
 .avatar-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* shown instead of an empty window when something stops Barid from drawing */
+.rescue { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--bg, #fff); color: var(--text, #1b1d22); padding: 24px; -webkit-app-region: drag; }
+.rescue-card { width: min(520px, 100%); text-align: center; -webkit-app-region: no-drag; }
+.rescue-card .logo { width: 72px; height: 72px; margin-bottom: 12px; }
+.rescue-card h1 { margin: 0 0 6px; font-size: 22px; }
+.rescue-card p { margin: 0 0 16px; color: var(--muted, #667); font-size: 14px; }
+.rescue-error { text-align: left; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; font-size: 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2, rgba(127,127,127,.12)); margin: 0 0 18px; user-select: text; }
+.rescue-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.help.warn { color: var(--danger, #c0392b); }

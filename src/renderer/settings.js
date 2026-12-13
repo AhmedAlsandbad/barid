@@ -570,10 +570,11 @@ export function openSettings(tab = 'accounts', accountId = null) {
       const rules = S.settings.rules || [];
       fill(list, ...(rules.length ? rules.map(r => h('div', { class: 'rule-card' + (r.enabled === false ? ' off' : '') },
         h('label', { class: 'switch', title: r.enabled === false ? 'Turn on' : 'Turn off' },
-          h('input', { type: 'checkbox', checked: r.enabled !== false, onchange: e => saveRules(S.settings.rules.map(x => x.id === r.id ? { ...x, enabled: e.target.checked } : x)).then(drawList) })),
+          h('input', { type: 'checkbox', checked: r.enabled !== false, onchange: e => saveRules(S.settings.rules.map(x => x.id === r.id ? { ...x, enabled: e.target.checked, pausedReason: e.target.checked ? undefined : x.pausedReason } : x)).then(drawList) })),
         h('div', { class: 'grow' },
           h('div', null, 'When ', h('b', null, FIELD[r.field] || 'From'), ' has ', h('b', null, `“${r.contains}”`)),
-          h('div', { class: 'help' }, (r.action === 'move' ? `Move it to ${r.folder}` : ACTION[r.action]) + ' · ' + acctName(r.accountId))),
+          h('div', { class: 'help' }, (r.action === 'move' ? `Move it to ${r.folder}` : ACTION[r.action]) + ' · ' + acctName(r.accountId)),
+          r.pausedReason === 'too-broad' && r.enabled === false ? h('div', { class: 'help warn' }, 'Paused by Barid: it sent almost every new email to Trash. Make it more specific before you turn it on.') : null),
         h('button', { class: 'btn small', title: 'Do this to the matching email already in your inbox', onclick: async e => {
           const ok = await window.barid.confirm('Run this rule on your inbox now?', 'It will also act on email that is already in your inbox, not only on new email.', 'Run now');
           if (!ok) return;
@@ -609,6 +610,11 @@ export function openSettings(tab = 'accounts', accountId = null) {
     const add = h('button', { class: 'btn primary', onclick: async () => {
       if (!text.value.trim()) { text.focus(); return toast('Type what the email should contain'); }
       if (action.value === 'move' && !folder.value) return toast('Pick a folder');
+      const q = text.value.trim().toLowerCase();
+      if (action.value === 'trash' && (q.length < 3 || ['@', '.com', 'com', 'gmail', 'gmail.com', 'mail', 'www'].includes(q) || (fieldSel.value === 'to' && S.accounts.some(a => String(a.email || '').toLowerCase().includes(q))))) {
+        text.focus();
+        return toast('That would send almost every email to Trash. Use a longer sender, word or address.');
+      }
       const rule = { id: Date.now().toString(36), field: fieldSel.value, contains: text.value.trim(), action: action.value, folder: action.value === 'move' ? folder.value : '', accountId: account.value, enabled: true };
       await saveRules([...(S.settings.rules || []), rule]);
       text.value = '';

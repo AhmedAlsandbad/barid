@@ -6,6 +6,7 @@ const os = require('os');
 const { app, BrowserWindow, ipcMain, shell, dialog, Menu, Notification, nativeTheme, safeStorage, powerMonitor, net, nativeImage, Tray, WebContentsView, session } = require('electron');
 const webApps = require('./apps');
 const { Updater } = require('./updater');
+const log = require('./log');
 
 const DEMO = process.env.BARID_DEMO === '1' || process.argv.includes('--demo');
 if (process.env.BARID_USER_DATA) app.setPath('userData', process.env.BARID_USER_DATA);
@@ -17,6 +18,8 @@ let win = null;
 let service = null;
 let pendingMailto = null;
 const notified = new Set();
+// set when the window failed to draw twice: open without the glass effect for the rest of this run
+let safeLook = false;
 
 const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'reauthAccount', 'approveSender', 'setGatekeeper',
@@ -67,7 +70,7 @@ function applyTheme() {
 
 // the frosted sidebar that shows the desktop through it (Mac only)
 function useGlass() {
-  return process.platform === 'darwin' && service.settings().glass !== false;
+  return process.platform === 'darwin' && !safeLook && service.settings().glass !== false;
 }
 
 const backdropFile = () => path.join(app.getPath('userData'), 'backdrop.jpg');
@@ -210,6 +213,16 @@ function wireService() {
       new Notification({ title: 'Your email was opened', subtitle: t.subject || '(no subject)', body: `${(t.to || []).join(', ')} · open #${t.count}` }).show();
     }
     send('mail-changed', {});
+  });
+  service.on('rules-trashed', ({ count }) => {
+    log.write('info', `rules moved ${count} new email(s) to Trash`);
+    if (Notification.isSupported() && !inQuietHours()) new Notification({ title: `A rule moved ${count} new email${count === 1 ? '' : 's'} to Trash`, body: 'You can change your rules in Settings › Rules.' }).show();
+  });
+  service.on('rules-paused', ({ rules: list, seen }) => {
+    log.write('info', 'paused rules that would trash almost everything', list);
+    const names = list.map(r => `${r.field} contains “${r.contains}”`).join(', ');
+    if (Notification.isSupported()) new Notification({ title: 'Barid paused a rule that deleted almost every email', body: `${names}. Nothing more was moved. Check it in Settings › Rules.` }).show();
+    send('rules-paused', { rules: list, seen });
   });
   service.on('follow-up', f => {
     if (Notification.isSupported()) new Notification({ title: 'No reply yet', subtitle: f.subject || '(no subject)', body: `Nobody replied in the time you set. Time to follow up with ${(f.to || []).join(', ')}.` }).show();
@@ -396,7 +409,9 @@ function registerIpc() {
     } catch { return null; }
   });
   ipcMain.handle('shell:open', (_e, url) => { if (safeUrl(url)) shell.openExternal(url); return true; });
-  ipcMain.handle('app:info', () => ({ demo: DEMO, version: app.getVersion(), platform: process.platform }));
+  ipcMain.handle('app:info', () => ({ demo: DEMO, version: app.getVersion(), platform: process.platform, safeLook }));
+  ipcMain.on('renderer:log', (_e, level, message) => log.write(level === 'error' ? 'error' : 'info', '[window]', message));
+  ipcMain.handle('app:show-log', () => showLog());
   ipcMain.handle('app:take-mailto', () => { const m = pendingMailto; pendingMailto = null; return m; });
   ipcMain.handle('app:default-mail', () => app.setAsDefaultProtocolClient('mailto'));
   ipcMain.handle('app:is-default-mail', () => app.isDefaultProtocolClient('mailto'));
@@ -437,9 +452,51 @@ function menu() {
       ]
     },
     { role: 'windowMenu' },
-    { role: 'help', submenu: [cmd('Keyboard Shortcuts', 'CmdOrCtrl+/', 'shortcuts')] }
+    { role: 'help', submenu: [cmd('Keyboard Shortcuts', 'CmdOrCtrl+/', 'shortcuts'), { type: 'separator' }, { label: 'Show Barid’s Log', click: () => showLog() }] }
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function showLog() {
+  const f = log.file();
+  if (f && fs.existsSync(f)) shell.showItemInFolder(f);
+  return f;
+}
+
+/**
+ * Make sure the window never stays empty. The page tells us when it has drawn
+ * (renderer:ready). If it crashes, fails to load, or hasn't drawn after 20 s,
+ * write down why and reload; after the second failure reload without the glass
+ * effect, which is the one part of the look that only exists on a Mac.
+ */
+let windowFailures = 0;
+function watchWindow(w) {
+  const wc = w.webContents;
+  let timer = null;
+  const recover = reason => {
+    clearTimeout(timer);
+    if (w.isDestroyed()) return;
+    windowFailures++;
+    log.write('error', `window did not draw (${reason}); attempt ${windowFailures}`);
+    if (windowFailures > 3) return; // the page shows its own help screen by now
+    if (windowFailures >= 2 && !safeLook && process.platform === 'darwin') { safeLook = true; log.write('info', 'reloading without the glass effect'); applyTheme(); }
+    wc.reload();
+  };
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => recover('no answer after 20 seconds'), 20 * 1000); };
+  const onReady = e => { if (e.sender === wc) { clearTimeout(timer); if (windowFailures) log.write('info', 'window drew after recovering'); } };
+  ipcMain.on('renderer:ready', onReady);
+  wc.on('did-start-loading', arm);
+  wc.on('render-process-gone', (_e, d) => recover(`page process ended: ${d.reason}`));
+  wc.on('did-fail-load', (_e, code, desc, url, isMain) => { if (isMain) recover(`load failed ${code} ${desc}`); });
+  wc.on('preload-error', (_e, p, err) => log.write('error', 'preload error', p, err));
+  wc.on('console-message', (e, ...rest) => {
+    // Electron 35+ passes one event object; older ones pass (level, message, line, source)
+    const level = e.level !== undefined ? e.level : rest[0];
+    const message = e.message !== undefined ? e.message : rest[1];
+    if (level === 'error' || level === 3) log.write('error', '[console]', message);
+  });
+  w.on('unresponsive', () => log.write('error', 'window is not responding'));
+  w.on('closed', () => { clearTimeout(timer); ipcMain.removeListener('renderer:ready', onReady); });
 }
 
 function createWindow() {
@@ -469,6 +526,7 @@ function createWindow() {
     if (safeUrl(e.url)) shell.openExternal(e.url);
   });
   win.once('ready-to-show', () => win.show());
+  watchWindow(win);
   win.on('closed', () => { win = null; for (const e of appViews.values()) { e.shown = false; try { e.view.webContents.close(); } catch { /* gone */ } } appViews.clear(); });
   win.webContents.on('did-finish-load', applyTheme);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -480,12 +538,17 @@ app.on('open-url', (e, url) => {
   if (win) { send('mailto', url); win.show(); } else pendingMailto = url;
 });
 
+process.on('uncaughtException', e => log.write('error', 'main', e));
+process.on('unhandledRejection', e => log.write('error', 'main (promise)', e));
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(() => {
     app.setName('Barid');
+    log.init(path.join(app.getPath('userData'), 'logs'));
+    log.write('info', `Barid ${app.getVersion()} starting on ${process.platform} ${os.release()}`);
     service = createService();
     applyTheme();
     wireService();

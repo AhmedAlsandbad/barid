@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const EVENTS = ['account-status', 'mail-changed', 'settings', 'command', 'open-message', 'mailto', 'outbox', 'scheduled-sent', 'update', 'app-badge'];
+const EVENTS = ['account-status', 'mail-changed', 'settings', 'command', 'open-message', 'mailto', 'outbox', 'scheduled-sent', 'update', 'app-badge', 'rules-paused'];
 
 contextBridge.exposeInMainWorld('barid', {
   call: (method, ...args) => ipcRenderer.invoke('api', method, args),
@@ -26,6 +26,10 @@ contextBridge.exposeInMainWorld('barid', {
   update: { state: () => ipcRenderer.invoke('update:state'), check: () => ipcRenderer.invoke('update:check'), install: () => ipcRenderer.invoke('update:install') },
   backdrop: { pick: () => ipcRenderer.invoke('backdrop:pick'), get: () => ipcRenderer.invoke('backdrop:get') },
   platform: process.platform,
+  // tells the main process the window drew, and sends errors to Barid's log
+  ready: () => ipcRenderer.send('renderer:ready'),
+  log: (level, message) => ipcRenderer.send('renderer:log', String(level), String(message).slice(0, 4000)),
+  showLog: () => ipcRenderer.invoke('app:show-log'),
   apps: {
     catalog: () => ipcRenderer.invoke('apps:catalog'),
     show: (id, bounds) => ipcRenderer.invoke('apps:show', id, bounds),
