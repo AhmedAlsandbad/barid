@@ -24,7 +24,8 @@ async function launch(env) {
   }
   const errors = [];
   win.on('pageerror', e => errors.push(String(e)));
-  win.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  // sender photos ask Gravatar and favicon services, which answer 404 when there is no photo; that's expected
+  win.on('console', m => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(m.text()); });
   await win.setViewportSize({ width: 1360, height: 840 });
   await win.emulateMedia({ colorScheme: null }); // follow the app's own theme setting
   return { app, win, errors };
