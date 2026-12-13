@@ -1,5 +1,9 @@
 # Barid
 
+[![Build](https://github.com/AhmedAlsandbad/barid/actions/workflows/build.yml/badge.svg)](https://github.com/AhmedAlsandbad/barid/actions/workflows/build.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+Barid (Arabic for “mail”) is a free, open-source email app for the Mac.
+
 All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, your own accent colour, sidebar background and font, three layouts, fast sync that reconnects after sleep, mail rules, trackpad swipes, a menu bar icon, WhatsApp, Telegram, Slack and Teams beside your mail, your calendar in a side panel, send later, undo send, templates, one-click unsubscribe, VIP senders, snooze, search with operators (`from:`, `has:attachment`, `is:unread`…), autosaved drafts, send-as aliases, folder management and keyboard shortcuts. Barid loads your **whole mailbox**, not just the newest messages: the latest mail appears instantly and the rest walks in behind it. Barid updates itself.
 
 ![Barid inbox](docs/inbox.png)
@@ -109,4 +113,12 @@ npm run dist:mac    # build dist/mac-universal/Barid.app (on a Mac)
 
 Built with Electron, [ImapFlow](https://github.com/postalsys/imapflow), [Nodemailer](https://nodemailer.com) and mailparser. Email HTML is cleaned with sanitize-html and shown in a sandboxed frame with scripts off.
 
-Every push to `main` builds a universal Mac app and publishes it on the Releases page.
+Every push to `main` builds a universal Mac app and publishes it on the Releases page. Pull requests run the unit tests, the practice mail server tests, a UI smoke run and a Mac build.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a bug, run the tests and send a change, and [SECURITY.md](SECURITY.md) for security reports.
+
+## License
+
+Barid is released under the [MIT License](LICENSE).
