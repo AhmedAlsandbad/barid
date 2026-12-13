@@ -197,6 +197,42 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     svc.setSettings({ rules: [] });
   });
 
+  await t.test('folders other than the Inbox update by themselves', async () => {
+    // the window shows Archive; mail lands there from another device
+    const folder = { kind: 'folder', accountId: account.id, path: 'Archive' };
+    const before = await svc.loadView(folder);
+    svc.setActiveView(folder);
+    await svc._checkFolders({ wide: true }); // first look: nothing changed yet
+    const unreadBefore = (await seeder.status('Archive', { unseen: true })).unseen;
+    await seeder.append('Archive', await build({ from: 'lina@team.test', to: srv.user, subject: 'Filed from my phone', text: 'Archived on the go.' }));
+    const changed = await svc._checkFolders();
+    const hit = changed.find(c => c.accountId === account.id && c.path === 'Archive');
+    assert.ok(hit, 'the Archive change is noticed');
+    assert.ok(hit.inView, 'it is the folder on screen, so the window refreshes');
+    assert.strictEqual(hit.unseen, unreadBefore + 1, 'its unread count comes along');
+    const after = await svc.loadView(folder);
+    assert.strictEqual(Object.keys(after.messages).length, Object.keys(before.messages).length + 1);
+    assert.ok(Object.values(after.messages).some(m => m.subject === 'Filed from my phone'));
+
+    // a folder that isn't on screen only reports its count, and deletions are noticed too
+    svc.setActiveView({ kind: 'unified', box: 'inbox' });
+    const lock = await seeder.getMailboxLock('Archive');
+    try { await seeder.messageDelete({ subject: 'Filed from my phone' }); } finally { lock.release(); }
+    const again = await svc._checkFolders({ wide: true });
+    const gone = again.find(c => c.path === 'Archive');
+    assert.ok(gone && !gone.inView && gone.unseen === unreadBefore, 'the deletion is noticed without refreshing a view that does not show it');
+    assert.deepStrictEqual(await svc._checkFolders({ wide: true }), [], 'nothing reported when nothing changed');
+  });
+
+  await t.test('the cache is saved whole, even right before quitting', async () => {
+    svc._saveCache(account.id);
+    svc._flushCaches();
+    const file = svc._cacheFile(account.id);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.ok(saved.INBOX && Object.keys(saved.INBOX.messages).length > 0);
+    assert.ok(!fs.existsSync(file + '.tmp'), 'no half-written file is left behind');
+  });
+
   await t.test('removing the account forgets it locally only', async () => {
     const before = await seeder.status('INBOX', { messages: true });
     await svc.removeAccount(account.id);

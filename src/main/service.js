@@ -16,6 +16,11 @@ const { classify } = require('./smart');
 const { detectProvider, guessCustom, PROVIDERS } = require('./presets');
 const rules = require('./rules');
 
+const FOLDER_CHECK_MS = Number(process.env.BARID_FOLDER_CHECK_MS) || 20 * 1000;
+const FOLDER_WIDE_MS = 2 * 60 * 1000;
+const FOLDER_WIDE_MAX = 40; // folders per account in the slower sweep
+const BODY_CACHE_MAX = 4000; // saved message bodies kept on disk
+
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
 const DEFAULT_SETTINGS = {
   theme: 'system',
@@ -117,6 +122,15 @@ class MailService extends EventEmitter {
     this._outboxBusy = new Set();
     this._fullSyncing = new Set();
     this._guessCache = new Map();
+    // every folder updates by itself: the one on screen every 20 s, the rest every 2 minutes
+    this._folderMarks = new Map();
+    this._activeView = null;
+    this._lastWideCheck = 0;
+    this._folderTimer = setInterval(() => this._checkFolders().catch(() => {}), FOLDER_CHECK_MS);
+    if (this._folderTimer.unref) this._folderTimer.unref();
+    this._cacheWriting = new Set();
+    this._cacheDirty = new Set();
+    setTimeout(() => this._trimBodies().catch(() => {}), 60 * 1000).unref?.();
     setTimeout(() => this._runOutbox().catch(() => {}), 5000).unref?.();
     if (this._snoozeTimer.unref) this._snoozeTimer.unref();
   }
@@ -363,11 +377,44 @@ class MailService extends EventEmitter {
   }
   _saveCache(accountId) {
     clearTimeout(this._cacheTimers.get(accountId));
-    this._cacheTimers.set(accountId, setTimeout(() => {
-      const file = this._cacheFile(accountId);
+    this._cacheTimers.set(accountId, setTimeout(() => this._writeCache(accountId), 800));
+  }
+  /**
+   * Write the cache without holding up the app, into a side file that is then swapped in,
+   * so quitting or a crash mid-write never leaves a half-written cache behind.
+   */
+  _writeCache(accountId) {
+    this._cacheTimers.delete(accountId);
+    if (this._cacheWriting.has(accountId)) { this._cacheDirty.add(accountId); return; }
+    if (!this.cache.has(accountId)) return;
+    const file = this._cacheFile(accountId);
+    const tmp = `${file}.tmp`;
+    this._cacheWriting.add(accountId);
+    const done = () => {
+      this._cacheWriting.delete(accountId);
+      if (this._cacheDirty.delete(accountId)) this._writeCache(accountId);
+    };
+    try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(this.cache.get(accountId) || {}), { mode: 0o600 });
-    }, 500));
+      const data = JSON.stringify(this.cache.get(accountId) || {});
+      fs.writeFile(tmp, data, { mode: 0o600 }, err => {
+        if (err) return done();
+        fs.rename(tmp, file, () => done());
+      });
+    } catch { done(); }
+  }
+  /** Write any cache still waiting, right now (on quit). */
+  _flushCaches() {
+    for (const [accountId, t] of this._cacheTimers) {
+      clearTimeout(t);
+      try {
+        const file = this._cacheFile(accountId);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(`${file}.tmp`, JSON.stringify(this.cache.get(accountId) || {}), { mode: 0o600 });
+        fs.renameSync(`${file}.tmp`, file);
+      } catch { /* the next start fetches again */ }
+    }
+    this._cacheTimers.clear();
   }
   _cachedFolder(accountId, folder) {
     const c = this.cache.get(accountId) || {};
@@ -440,6 +487,99 @@ class MailService extends EventEmitter {
       if (removed.size) return all.filter(m => !removed.has(m.id));
     }
     return all;
+  }
+
+  /** The view on screen, so its folders are checked most often. */
+  setActiveView(view) {
+    this._activeView = view && typeof view === 'object' ? { kind: view.kind, box: view.box, accountId: view.accountId, path: view.path } : null;
+  }
+
+  /** The folders a view shows, as [accountId, path] pairs. */
+  _viewFolders(view) {
+    if (!view) return [];
+    if (view.kind === 'folder') return view.accountId && view.path ? [[view.accountId, view.path]] : [];
+    const uses = { sent: ['\\Sent'], drafts: ['\\Drafts'], trash: ['\\Trash'], archive: ['\\Archive'], flagged: ['\\Flagged'], attachments: ['\\Sent'] }[view.box] || [];
+    const out = [];
+    for (const [id, acc] of this.accounts) {
+      for (const use of uses) {
+        const f = (acc.folders || []).find(x => x.specialUse === use);
+        if (f) out.push([id, f.path]);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Look at folders with a cheap STATUS and report the ones that changed since the last look,
+   * so mail that lands in (or leaves) any folder shows up without opening it again.
+   * The Inbox keeps its own instant watcher; here it is only checked for its unread count.
+   */
+  async _checkFolders(opts = {}) {
+    // one look at a time; a caller that arrives mid-look waits for it, then looks again
+    while (this._folderCheck) await this._folderCheck.catch(() => {});
+    this._folderCheck = this._lookAtFolders(opts);
+    try { return await this._folderCheck; } finally { this._folderCheck = null; }
+  }
+
+  async _lookAtFolders({ wide = false } = {}) {
+    {
+      const now = Date.now();
+      if (now - this._lastWideCheck >= FOLDER_WIDE_MS) wide = true;
+      if (wide) this._lastWideCheck = now;
+      const inView = new Set(this._viewFolders(this._activeView).map(([id, p]) => `${id}|${p}`));
+      const targets = new Map();
+      const add = (id, p) => { if (id && p) targets.set(`${id}|${p}`, [id, p]); };
+      for (const key of inView) { const i = key.indexOf('|'); add(key.slice(0, i), key.slice(i + 1)); }
+      for (const [id, acc] of this.accounts) {
+        const inbox = (acc.folders || []).find(f => f.specialUse === '\\Inbox');
+        add(id, inbox ? inbox.path : 'INBOX');
+        if (!wide) continue;
+        const skip = new Set((acc.folders || []).filter(f => f.specialUse === '\\All').map(f => f.path));
+        const wanted = [
+          ...(acc.folders || []).filter(f => f.specialUse && f.specialUse !== '\\All').map(f => f.path),
+          ...Object.keys(this.cache.get(id) || {})
+        ];
+        let n = 0;
+        for (const p of wanted) { if (skip.has(p) || n >= FOLDER_WIDE_MAX) continue; add(id, p); n++; }
+      }
+      const changed = [];
+      for (const [key, [id, p]] of targets) {
+        const acc = this.accounts.get(id);
+        if (!acc || acc.closed || !acc.status || acc.status.state !== 'online') continue;
+        let st;
+        try { st = await acc.folderStatus(p); } catch { continue; }
+        const mark = `${st.messages}|${st.uidNext}|${st.unseen}|${st.modseq}`;
+        const prev = this._folderMarks.get(key);
+        this._folderMarks.set(key, mark);
+        const cached = (this.cache.get(id) || {})[p];
+        const moved = prev === undefined ? !!(cached && cached.total !== undefined && cached.total !== st.messages) : prev !== mark;
+        const f = (acc.folders || []).find(x => x.path === p);
+        const countMoved = !!(f && (f.unseen !== st.unseen || f.total !== st.messages));
+        if (f) { f.unseen = st.unseen; f.total = st.messages; }
+        const isInbox = p.toUpperCase() === 'INBOX' || (f && f.specialUse === '\\Inbox');
+        if (moved || countMoved) changed.push({ accountId: id, path: p, unseen: st.unseen, total: st.messages, inView: moved && inView.has(key) && !isInbox });
+      }
+      if (changed.length) this.emit('folders-changed', changed);
+      return changed;
+    }
+  }
+
+  /** Keep the saved message bodies to the newest few thousand so the disk cache doesn't grow forever. */
+  async _trimBodies(keep = BODY_CACHE_MAX) {
+    const dir = path.join(this.dataDir, 'bodies');
+    let names;
+    try { names = await fs.promises.readdir(dir); } catch { return 0; }
+    if (names.length <= keep) return 0;
+    const files = [];
+    for (const name of names) {
+      try { files.push({ name, at: (await fs.promises.stat(path.join(dir, name))).mtimeMs }); } catch { /* gone */ }
+    }
+    files.sort((a, b) => b.at - a.at);
+    let removed = 0;
+    for (const f of files.slice(keep)) {
+      try { await fs.promises.unlink(path.join(dir, f.name)); removed++; } catch { /* ignore */ }
+    }
+    return removed;
   }
 
   folderSyncInfo(accountId, folder) {
@@ -1270,6 +1410,8 @@ class MailService extends EventEmitter {
 
   async close() {
     clearInterval(this._snoozeTimer);
+    clearInterval(this._folderTimer);
+    this._flushCaches();
     clearTimeout(this._outboxTimer);
     this.config.flush();
     await Promise.all([...this.accounts.values()].map(a => a.close()));

@@ -199,6 +199,11 @@ function syncTray() {
 function wireService() {
   service.on('account-status', st => send('account-status', st));
   service.on('changed', () => { send('mail-changed', {}); countUnread(); });
+  // a folder other than the Inbox changed on the server (or any folder's unread count moved)
+  service.on('folders-changed', list => {
+    send('folders-changed', list);
+    if (list.some(c => c.inView)) send('mail-changed', { fromServer: true });
+  });
   service.on('settings', s => { webApps.setCustomApps(s.customApps); applyTheme(); send('settings', s); syncTray(); });
   service.on('unread', () => countUnread());
   service.on('snooze-woke', list => {
@@ -247,6 +252,8 @@ function registerIpc() {
   const allowedFiles = new Set();
   ipcMain.handle('api', async (_e, method, args) => {
     if (!API_METHODS.has(method)) throw new Error(`Unknown method ${method}`);
+    // remember what the window shows, so those folders are checked for changes most often
+    if (method === 'loadView' && Array.isArray(args) && !(args[1] && args[1].cachedOnly)) service.setActiveView(args[0]);
     if (method === 'send' || method === 'scheduleSend') {
       // only files the person picked or dropped in this session can be attached
       const draft = (args && args[0]) || {};

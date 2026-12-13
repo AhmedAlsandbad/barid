@@ -89,6 +89,17 @@ export function cleanErr(err) {
   return String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
+// many changes can arrive at once (a rule, a phone, a full sync): refresh once, then once more if needed
+let quietLoad = null;
+let quietAgain = false;
+function refreshQuietly() {
+  if (quietLoad) { quietAgain = true; return; }
+  quietLoad = loadView({ silent: true }).finally(() => {
+    quietLoad = null;
+    if (quietAgain) { quietAgain = false; refreshQuietly(); }
+  });
+}
+
 let loadSeq = 0;
 export async function loadView({ silent = false, cachedFirst = false } = {}) {
   const seq = ++loadSeq;
@@ -1114,7 +1125,18 @@ async function boot() {
   await reloadAccounts();
   if (S.accounts.length) loadView({ cachedFirst: true });
 
-  api.on('mail-changed', () => loadView({ silent: true }));
+  api.on('mail-changed', () => refreshQuietly());
+  // unread counts for any folder that changed on the server, without asking for the whole list again
+  api.on('folders-changed', list => {
+    let touched = false;
+    for (const c of list || []) {
+      const f = (S.folders[c.accountId] || []).find(x => x.path === c.path);
+      if (f && (f.unseen !== c.unseen || f.total !== c.total)) { f.unseen = c.unseen; f.total = c.total; touched = true; }
+    }
+    if (touched) renderSidebar();
+  });
+  // back online (Wi-Fi came back, VPN switched): reconnect at once instead of waiting for a timeout
+  window.addEventListener('online', () => { api.call('reconnect').catch(() => {}).then(() => refreshQuietly()); });
   api.on('settings', s => { applySettings(s); renderRows(); });
   api.on('account-status', st => {
     const prev = S.status[st.accountId];
