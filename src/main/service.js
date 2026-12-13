@@ -403,11 +403,15 @@ class MailService extends EventEmitter {
     const res = await acc.fetchSummaries(folder, { limit, offset, known, previews });
     const sameBox = known && known.uidValidity === res.uidValidity;
     const messages = sameBox ? { ...known.messages } : {};
-    if (sameBox && res.startSeq) {
-      // drop cached mail that vanished from the window we just re-read (deleted elsewhere)
+    if (sameBox && res.windowAll) {
+      // the folder is empty now: everything was deleted elsewhere
+      for (const uid of Object.keys(messages)) delete messages[uid];
+    } else if (sameBox && res.startSeq) {
+      // drop cached mail that vanished from the span we just re-read (deleted or moved elsewhere).
+      // UIDs only grow, so the span is a UID range; positions shift when mail is deleted.
       const seen = new Set(res.messages.map(m => m.uid));
       for (const m of Object.values(messages)) {
-        if (m.seq && m.seq >= res.startSeq && m.seq <= res.endSeq && !seen.has(m.uid)) delete messages[m.uid];
+        if (!seen.has(m.uid) && m.uid >= res.firstUid && m.uid <= res.lastUid) delete messages[m.uid];
       }
     }
     for (const m of res.messages) {
