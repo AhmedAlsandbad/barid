@@ -451,6 +451,8 @@ export function renderList() {
   );
   renderListHead();
   renderRows();
+  // a redraw while Barid is checking keeps the envelope where it was
+  if (pull.state && pull.state !== 'leaving') { pull.el = null; drawPull(pull.state, pull.message); }
 }
 
 function clearSearch() {
@@ -644,42 +646,80 @@ function endSwipe(commit) {
 }
 
 // Pull down at the top of the list to check for new mail, like on a phone.
-const pull = { y: 0, timer: null, el: null, lastScroll: 0 };
+// Barid's little envelope drops in as you pull, flies off to fetch while it checks,
+// and comes back to say what it found.
+const pull = { y: 0, timer: null, el: null, lastScroll: 0, doneTimer: null };
 const PULL_AT = 64;
+const PULL_GAP = 84; // room the list makes for the envelope and its line while it works
+const MASCOT = `<svg class="mascot" viewBox="0 0 72 48" aria-hidden="true">
+  <g class="speed"><path d="M2 20h11"/><path d="M5 27h9"/><path d="M1 34h12"/></g>
+  <g class="bob">
+    <path class="wing wl" d="M20 26c-6-1-11-5-12-10 5 0 10 2 13 6z"/>
+    <path class="wing wr" d="M52 26c6-1 11-5 12-10-5 0-10 2-13 6z"/>
+    <rect class="body" x="18" y="14" width="36" height="25" rx="6"/>
+    <path class="flap" d="M21 18l15 10 15-10"/>
+    <g class="eyes"><circle cx="31" cy="33" r="1.7"/><circle cx="41" cy="33" r="1.7"/></g>
+  </g>
+</svg>`;
 function onPull(e) {
   const list = e.currentTarget;
   if (swipe.row || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return false;
+  if (pull.el && /\b(busy|done|leaving)\b/.test(pull.el.className)) return false; // already checking
   // only once the list has come to rest at the top, so a fast scroll up doesn't set it off
   const resting = Date.now() - pull.lastScroll > 280;
   if (!(pull.y > 0 || (list.scrollTop <= 0 && e.deltaY < 0 && resting))) return false;
   e.preventDefault();
-  pull.y = Math.max(0, Math.min(110, pull.y - e.deltaY * 0.4));
+  pull.y = Math.max(0, Math.min(120, pull.y - e.deltaY * 0.4));
   drawPull();
   clearTimeout(pull.timer);
   pull.timer = setTimeout(releasePull, 170);
   return true;
 }
-function drawPull(state) {
+function drawPull(state, message) {
+  pull.state = state; pull.message = message;
   const pane = $('listPane');
   if (!pane) return;
-  if (!pull.el || !pull.el.isConnected) { pull.el = h('div', { class: 'pull' }, h('span', { class: 'pull-icon' }, icon('refresh')), h('span', { class: 'pull-text' })); pane.appendChild(pull.el); }
+  if (!pull.el || !pull.el.isConnected) {
+    pull.el = h('div', { class: 'pull' }, h('span', { class: 'pull-icon' }), h('span', { class: 'pull-text' }));
+    pull.el.firstChild.innerHTML = MASCOT;
+    pane.appendChild(pull.el);
+  }
   const armed = pull.y >= PULL_AT;
-  pull.el.className = 'pull' + (pull.y > 2 || state ? ' show' : '') + (armed ? ' armed' : '') + (state ? ' ' + state : '');
-  pull.el.style.setProperty('--pull', (state === 'busy' ? PULL_AT : pull.y) + 'px');
-  pull.el.querySelector('.pull-text').textContent = state === 'busy' ? 'Checking for new mail' : armed ? 'Release to check for new mail' : 'Pull to check for new mail';
+  pull.el.className = 'pull' + (pull.y > 2 || state ? ' show' : '') + (armed && !state ? ' armed' : '') + (state ? ' ' + state : '');
+  const y = state ? PULL_GAP : pull.y;
+  pull.el.style.setProperty('--pull', y + 'px');
+  pull.el.style.setProperty('--gap', (state === 'leaving' ? 0 : state ? PULL_GAP : pull.y * 0.7) + 'px');
+  pull.el.style.setProperty('--pull-p', Math.min(1, pull.y / PULL_AT).toFixed(3));
+  pull.el.querySelector('.pull-text').textContent = message
+    || (state === 'busy' ? 'Barid is bringing your mail…' : armed ? 'Let go to check for new mail' : 'Pull to check for new mail');
   const list = $('list');
   if (!list) return;
-  // the list slides down and the circle sits in the gap it leaves
+  // the list slides down and the envelope sits in the gap it leaves
   pull.el.style.top = list.offsetTop + 'px';
-  const gap = state === 'busy' ? PULL_AT * 0.5 : pull.y * 0.5;
-  list.style.transform = gap > 0 ? `translateY(${gap}px)` : '';
+  const gap = state ? PULL_GAP : pull.y * 0.7;
+  list.style.transition = state === 'leaving' || (!state && !pull.y) ? 'transform .28s cubic-bezier(.2,.8,.2,1)' : '';
+  list.style.transform = gap > 0 && state !== 'leaving' ? `translateY(${gap}px)` : '';
 }
 async function releasePull() {
   const go = pull.y >= PULL_AT;
   pull.y = 0;
   if (!go) { drawPull(); return; }
+  clearTimeout(pull.doneTimer);
   drawPull('busy');
-  try { await refresh(); } finally { pull.y = 0; drawPull(); }
+  const before = new Set(S.threads.filter(t => t.unread).map(t => t.id));
+  const started = Date.now();
+  let failed = false;
+  try { await refresh(); } catch { failed = true; }
+  // let the envelope finish at least one trip, so a fast check doesn't just flash
+  const wait = 900 - (Date.now() - started);
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  const fresh = S.threads.filter(t => t.unread && !before.has(t.id)).length;
+  const offline = !navigator.onLine;
+  drawPull('done', failed || offline ? 'Could not check right now' : fresh ? `${fresh} new email${fresh === 1 ? '' : 's'}` : 'You’re all caught up');
+  pull.doneTimer = setTimeout(() => {
+    drawPull('leaving');
+    pull.doneTimer = setTimeout(() => { pull.y = 0; drawPull(); }, 280);
+  }, 1100);
 }
 
 function onListWheel(e) {

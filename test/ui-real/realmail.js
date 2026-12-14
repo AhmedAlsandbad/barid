@@ -168,14 +168,21 @@ async function until(what, fn, ms = 15000) {
     console.log('Pull to refresh');
     await win.evaluate(() => {
       window.__sawBusy = false;
-      new MutationObserver(() => { if (document.querySelector('.pull.busy')) window.__sawBusy = true; }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+      window.__pullSaid = '';
+      new MutationObserver(() => {
+        if (document.querySelector('.pull.busy')) window.__sawBusy = true;
+        const done = document.querySelector('.pull.done .pull-text');
+        if (done) window.__pullSaid = done.textContent;
+      }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
     });
     await win.locator('#list').hover();
     await pause(400);
     for (let i = 0; i < 8; i++) { await win.mouse.wheel(0, -40); await pause(20); }
-    check(await until('the pull shows', async () => win.locator('.pull.show').count(), 3000).catch(() => false), 'pulling down at the top shows the refresh circle');
+    check(await until('the pull shows', async () => win.locator('.pull.show').count(), 3000).catch(() => false), 'pulling down at the top brings down the envelope');
+    await shot('real-pull');
     check(await until('pull refreshes', async () => win.evaluate(() => window.__sawBusy), 3000).catch(() => false), 'letting go checks for new mail');
-    check(await until('pull settles', async () => !(await win.locator('.pull.show').count()), 20000).catch(() => false), 'the circle goes away when it is done');
+    check(await until('pull reports', async () => win.evaluate(() => /caught up|new email/.test(window.__pullSaid)), 20000).catch(() => false), 'when it is done it says what it found');
+    check(await until('pull settles', async () => !(await win.locator('.pull.show').count()), 20000).catch(() => false), 'the envelope goes away when it is done');
 
     console.log('Move to a folder');
     await row('Logo drafts').click();

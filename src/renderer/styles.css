@@ -618,15 +618,39 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
 /* ---- motion: refresh, pull to refresh, new mail, counts ---- */
 .refresh-btn.spinning svg { animation: spin .9s linear infinite; }
 .refresh-btn.spinning { color: var(--accent); }
-.pull { position: absolute; left: 0; right: 0; top: 52px; z-index: 3; display: flex; align-items: flex-start; justify-content: center; gap: 8px; height: 0; overflow: visible; pointer-events: none; color: var(--muted); font-size: 12px; font-weight: 500; opacity: 0; transition: opacity .15s; }
+.pull { position: absolute; left: 0; right: 0; top: 52px; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; height: var(--gap, 0px); padding-bottom: 8px; box-sizing: border-box; overflow: hidden; transition: opacity .2s; pointer-events: none; color: var(--muted); font-size: 12px; font-weight: 500; opacity: 0; transition: opacity .2s; }
 .pull.show { opacity: 1; }
-.pull .pull-icon, .pull .pull-text { transform: translateY(calc(var(--pull, 0px) * .25 - 13px)); transition: transform .12s ease-out; }
-.pull .pull-text { line-height: 26px; }
-.pull .pull-icon { display: inline-flex; width: 26px; height: 26px; border-radius: 50%; align-items: center; justify-content: center; background: var(--raised); border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0,0,0,.08); }
-.pull .pull-icon svg { width: 15px; height: 15px; transform: rotate(calc(var(--pull, 0px) * 4deg)); transition: transform .08s linear; }
+.pull.leaving { opacity: 0; transition: opacity .2s, height .28s cubic-bezier(.2,.8,.2,1); }
+.pull .pull-icon { display: block; flex: none; width: 60px; height: 40px; transform: scale(calc(.55 + var(--pull-p, 0) * .45)); transform-origin: 50% 100%; transition: transform .14s ease-out; }
+.pull .pull-text { flex: none; line-height: 18px; white-space: nowrap; }
+.pull.busy .pull-icon, .pull.done .pull-icon { transform: none; }
+.mascot { width: 100%; height: 100%; overflow: visible; }
+.mascot .body { fill: #fff; stroke: #2B3A66; stroke-width: 2.4; }
+.mascot .flap { fill: none; stroke: #FF7A3D; stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
+.mascot .eyes { fill: #2B3A66; }
+.mascot .wing { fill: #8A7BFF; opacity: calc(var(--pull-p, 0) * 1); transition: opacity .15s; }
+.mascot .wl { transform-origin: 21px 25px; }
+.mascot .wr { transform-origin: 51px 25px; }
+.mascot .speed { stroke: var(--faint); stroke-width: 2.4; stroke-linecap: round; opacity: 0; }
+.mascot .bob { transform-origin: 36px 26px; transform: rotate(calc((1 - var(--pull-p, 0)) * -14deg)); transition: transform .14s ease-out; }
 .pull.armed { color: var(--accent); }
-.pull.armed .pull-icon { border-color: var(--accent); }
-.pull.busy .pull-icon svg { animation: spin .8s linear infinite; }
+.pull.armed .mascot .eyes { animation: blink 1.6s infinite; transform-origin: 36px 33px; }
+.pull.busy { color: var(--accent); }
+.pull.busy .mascot .wing { opacity: 1; animation: flap .22s ease-in-out infinite alternate; }
+.pull.busy .mascot .bob { animation: fly .9s ease-in-out infinite; }
+.pull.busy .mascot .speed { opacity: 1; animation: whoosh .45s linear infinite; }
+.pull.busy .mascot .speed path:nth-child(2) { animation-delay: -.15s; }
+.pull.done .mascot .wing { opacity: 1; }
+.pull.done .mascot .bob { animation: hop .45s cubic-bezier(.2,.9,.3,1.4); }
+.pull.done .pull-text { color: var(--text); font-weight: 600; }
+@keyframes flap { from { transform: rotate(18deg); } to { transform: rotate(-22deg); } }
+.pull.busy .mascot .wr { animation-name: flapR; }
+@keyframes flapR { from { transform: rotate(-18deg); } to { transform: rotate(22deg); } }
+@keyframes fly { 0% { transform: translate(-7px, 1px) rotate(-4deg); } 50% { transform: translate(7px, -3px) rotate(3deg); } 100% { transform: translate(-7px, 1px) rotate(-4deg); } }
+@keyframes whoosh { from { transform: translateX(6px); opacity: .9; } to { transform: translateX(-8px); opacity: 0; } }
+@keyframes hop { 0% { transform: translateY(0) scale(1); } 40% { transform: translateY(-8px) scale(1.06); } 100% { transform: translateY(0) scale(1); } }
+@keyframes blink { 0%, 90%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+@media (prefers-reduced-motion: reduce) { .pull .mascot * { animation: none !important; } }
 .list { transition: transform .22s cubic-bezier(.2,.8,.25,1); }
 .list.enter { animation: listIn .2s ease-out; }
 @keyframes listIn { from { opacity: 0; transform: translateY(6px); } }
