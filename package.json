@@ -12,6 +12,7 @@
     "demo": "BARID_DEMO=1 electron .",
     "test": "node --test test/unit/*.test.js",
     "test:imap": "node --test test/integration/*.test.js",
+    "test:ui": "node test/ui-real/realmail.js",
     "shots": "node scripts/screenshots.js",
     "icon": "electron scripts/make_icon.js",
     "dist:mac": "electron-builder --mac --universal --dir"

@@ -909,11 +909,13 @@ class MailService extends EventEmitter {
     const lists = await Promise.all(targets.map(async id => {
       const acc = this.accounts.get(id);
       try {
-        const folder = (await acc.folderFor('\\All')) || 'INBOX';
-        const found = await acc.search(folder, q);
-        if (folder === 'INBOX') {
-          const sent = await acc.folderFor('\\Sent');
-          if (sent) found.push(...(await acc.search(sent, q)));
+        const all = await acc.folderFor('\\All');
+        if (all) return await acc.search(all, q);
+        // without an All Mail folder, look in the Inbox, Sent, Archive and your own folders
+        const found = [];
+        for (const folder of this._searchFolders(acc)) {
+          try { found.push(...(await acc.search(folder, q, { limit: 100 }))); } catch (err) { if (folder === 'INBOX') throw err; }
+          if (found.length >= 400) break;
         }
         return found;
       } catch (err) {
@@ -925,6 +927,17 @@ class MailService extends EventEmitter {
     const map = {};
     for (const m of messages) map[m.id] = m;
     return { threads: groupThreads(messages), messages: map, errors };
+  }
+
+  /** Folders worth searching on an account with no All Mail folder, the likeliest first. */
+  _searchFolders(acc) {
+    const folders = acc.folders || [];
+    const skip = new Set(['\\Trash', '\\Junk', '\\Drafts', '\\All']);
+    const order = ['\\Inbox', '\\Sent', '\\Archive', '\\Flagged'];
+    const rank = f => { const i = order.indexOf(f.specialUse); return i === -1 ? order.length : i; };
+    const list = folders.filter(f => !skip.has(f.specialUse)).sort((a, b) => rank(a) - rank(b)).map(f => f.path);
+    if (!list.includes('INBOX')) list.unshift('INBOX');
+    return list.slice(0, 30);
   }
 
   // ---------- reading ----------
@@ -1070,19 +1083,46 @@ class MailService extends EventEmitter {
     return true;
   }
 
-  async _moveTo(ids, use) {
+  async _moveTo(ids, use, { remember = false } = {}) {
     const moved = [];
+    const back = [];
     for (const g of this._byFolder(ids)) {
       const acc = this.accounts.get(g.accountId);
       let dest = use.startsWith('\\') ? await acc.folderFor(use) : use;
       if (!dest && use === '\\Archive') dest = await acc.folderFor('\\All');
       if (!dest) throw new Error(use === '\\Archive' ? 'This account has no Archive folder.' : `This account has no ${use.slice(1)} folder.`);
       if (dest === g.folder) continue;
-      await acc.move(g.folder, g.uids, dest);
+      const res = await acc.move(g.folder, g.uids, dest);
       for (const id of g.ids) { this._dropCached(id); moved.push(id); }
+      // the server says where each message landed, which is what an undo needs to bring it back
+      const map = res && res.uidMap;
+      if (map && map.size) back.push({ accountId: g.accountId, from: dest, to: g.folder, uids: g.uids.map(u => map.get(u)).filter(Boolean) });
+    }
+    if (remember) {
+      this._undoMoves = back.length ? { token: crypto.randomBytes(6).toString('hex'), back, at: Date.now() } : null;
     }
     this.emit('changed', {});
     return moved;
+  }
+
+  /** What the last archive, delete, junk or move can be undone with, if anything. */
+  lastMoveToken() {
+    const u = this._undoMoves;
+    return u && Date.now() - u.at < 10 * 60 * 1000 ? u.token : null;
+  }
+
+  /** Puts the mail from the last archive, delete, junk or move back where it was. */
+  async undoMove(token) {
+    const u = this._undoMoves;
+    if (!u || u.token !== token) throw new Error('That can no longer be undone.');
+    this._undoMoves = null;
+    for (const b of u.back) {
+      const acc = this.accounts.get(b.accountId);
+      if (acc && b.uids.length) await acc.move(b.from, b.uids, b.to);
+      if (acc) this._syncFolder(b.accountId, b.to, 100).catch(() => {});
+    }
+    this.emit('changed', {});
+    return true;
   }
 
   async deleteForever(ids) {
@@ -1132,10 +1172,10 @@ class MailService extends EventEmitter {
     return true;
   }
 
-  archive(ids) { return this._moveTo(ids, '\\Archive'); }
-  trash(ids) { return this._moveTo(ids, '\\Trash'); }
-  spam(ids) { return this._moveTo(ids, '\\Junk'); }
-  moveTo(ids, folder) { return this._moveTo(ids, folder); }
+  archive(ids) { return this._moveTo(ids, '\\Archive', { remember: true }).then(() => this.lastMoveToken()); }
+  trash(ids) { return this._moveTo(ids, '\\Trash', { remember: true }).then(() => this.lastMoveToken()); }
+  spam(ids) { return this._moveTo(ids, '\\Junk', { remember: true }).then(() => this.lastMoveToken()); }
+  moveTo(ids, folder) { return this._moveTo(ids, folder, { remember: true }).then(() => this.lastMoveToken()); }
 
   snooze(ids, until) {
     const snoozed = this.config.get('snoozed');

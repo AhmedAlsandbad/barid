@@ -29,6 +29,8 @@ jobs:
         run: sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q dovecot-imapd xvfb
       - name: Mail engine against the practice server
         run: sudo env "PATH=$PATH" npm run test:imap
+      - name: Use the real app against the practice server
+        run: sudo env "PATH=$PATH" xvfb-run -a -s "-screen 0 1440x900x24" npm run test:ui
       - name: Open the app in demo mode and click through it
         run: xvfb-run -a -s "-screen 0 1440x900x24" npm run shots -- shots
       - name: Keep the screenshots

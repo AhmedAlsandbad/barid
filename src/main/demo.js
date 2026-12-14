@@ -100,6 +100,13 @@ class DemoService extends EventEmitter {
   }
   _strip(m) { const { _body, _attach, ...rest } = m; return rest; }
   setActiveView() { /* the demo has no server to watch */ }
+  undoMove() { throw new Error('The demo can\u2019t undo that.'); }
+  reauthAccount() { return true; }
+  approveSender() { return true; }
+  setGatekeeper() { return true; }
+  createFolder() { return true; }
+  renameFolder() { return true; }
+  deleteFolder() { return true; }
   async refreshAllFolders() { return 0; }
 
   async loadView(view) {

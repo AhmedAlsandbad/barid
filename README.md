@@ -108,6 +108,7 @@ npm run demo        # the app with made-up mail, no accounts needed
 npm start           # the real app
 npm test            # unit tests
 npm run test:imap   # engine tests against a local Dovecot practice server (needs dovecot, run as root)
+npm run test:ui     # drives the real window against that practice server (also needs xvfb on Linux)
 npm run dist:mac    # build dist/mac-universal/Barid.app (on a Mac)
 ```
 

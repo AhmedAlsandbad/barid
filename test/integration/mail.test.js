@@ -263,6 +263,32 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.ok(!fs.existsSync(file + '.tmp'), 'no half-written file is left behind');
   });
 
+  await t.test('archiving can be undone, and the mail goes back where it was', async () => {
+    await seeder.append('INBOX', await build({ from: 'Undo <undo@client.test>', to: srv.user, subject: 'Oops archived', text: 'Bring me back.', date: new Date() }));
+    const v = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    const id = Object.values(v.messages).find(m => m.subject === 'Oops archived').id;
+    const token = await svc.archive([id]);
+    assert.strictEqual(typeof token, 'string', 'archiving returns something to undo it with');
+    const where = async subject => {
+      const found = [];
+      for (const box of ['INBOX', 'Archive']) {
+        const lock = await seeder.getMailboxLock(box);
+        try { for await (const m of seeder.fetch('1:*', { envelope: true })) if (m.envelope.subject === subject) found.push(box); } finally { lock.release(); }
+      }
+      return found;
+    };
+    assert.deepStrictEqual(await where('Oops archived'), ['Archive']);
+    await svc.undoMove(token);
+    assert.deepStrictEqual(await where('Oops archived'), ['INBOX']);
+    await assert.rejects(svc.undoMove(token), /no longer/, 'the same undo only works once');
+  });
+
+  await t.test('search looks in every folder when there is no All Mail', async () => {
+    await seeder.append('Projects', await build({ from: 'Far <far@client.test>', to: srv.user, subject: 'Tucked away', text: 'zebracrossing is the word', date: new Date() }));
+    const res = await svc.search('zebracrossing');
+    assert.ok(Object.values(res.messages).some(m => m.subject === 'Tucked away'), 'a message in your own folder is found');
+  });
+
   await t.test('removing the account forgets it locally only', async () => {
     const before = await seeder.status('INBOX', { messages: true });
     await svc.removeAccount(account.id);
