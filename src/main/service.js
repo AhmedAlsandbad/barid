@@ -19,6 +19,7 @@ const rules = require('./rules');
 const FOLDER_CHECK_MS = Number(process.env.BARID_FOLDER_CHECK_MS) || 20 * 1000;
 const FOLDER_WIDE_MS = 2 * 60 * 1000;
 const FOLDER_WIDE_MAX = 40; // folders per account in the slower sweep
+const REFRESH_ALL_MAX = 60; // folders per account brought up to date when Barid opens
 const BODY_CACHE_MAX = 4000; // saved message bodies kept on disk
 
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
@@ -572,6 +573,34 @@ class MailService extends EventEmitter {
       if (changed.length) this.emit('folders-changed', changed);
       return changed;
     }
+  }
+
+  /**
+   * Bring every folder of every account up to date at once: when Barid opens, when it comes
+   * back to the front after a while, and after the Mac wakes. Each folder downloads only what's
+   * new (its newest 100 the first time), one folder at a time so the open view stays quick.
+   */
+  async refreshAllFolders() {
+    if (this._refreshingAll) return this._refreshingAll;
+    this._refreshingAll = (async () => {
+      let synced = 0;
+      for (const [id, acc] of [...this.accounts]) {
+        if (acc.closed) continue;
+        let folders;
+        try { folders = await acc.listFolders(); } catch { continue; } // offline or signed out: skip this account
+        const wanted = folders.filter(f => f.specialUse !== '\\All').slice(0, REFRESH_ALL_MAX);
+        for (const f of wanted) {
+          if (!this.accounts.has(id) || acc.closed) break;
+          try { await this._syncFolder(id, f.path, 100); synced++; } catch { /* a folder the server won't open: skip it */ }
+        }
+        this.emit('folders-changed', folders.map(f => ({ accountId: id, path: f.path, unseen: f.unseen, total: f.total, inView: false })));
+      }
+      // note where every folder stands now, so the regular checks only report what changes next
+      await this._checkFolders({ wide: true }).catch(() => {});
+      this.emit('changed', {});
+      return synced;
+    })();
+    try { return await this._refreshingAll; } finally { this._refreshingAll = null; }
   }
 
   /** Keep the saved message bodies to the newest few thousand so the disk cache doesn't grow forever. */

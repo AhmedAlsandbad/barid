@@ -99,6 +99,9 @@ class DemoService extends EventEmitter {
     return base.map(([p, name, specialUse, unseen]) => ({ path: p, name, specialUse, unseen: accountId === 'w' || p !== 'Clients' ? unseen : 0, total: 10, depth: 0 }));
   }
   _strip(m) { const { _body, _attach, ...rest } = m; return rest; }
+  setActiveView() { /* the demo has no server to watch */ }
+  async refreshAllFolders() { return 0; }
+
   async loadView(view) {
     let list = this.msgs.filter(m => !this.snoozed[m.id]);
     if (view.kind === 'folder') list = list.filter(m => m.accountId === view.accountId && (view.path === 'INBOX' || m.path === view.path));

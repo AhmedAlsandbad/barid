@@ -196,6 +196,15 @@ function syncTray() {
   ]));
 }
 
+let lastRefreshAll = 0;
+function refreshAll(minGap) {
+  if (!service || typeof service.refreshAllFolders !== 'function' || Date.now() - lastRefreshAll < minGap) return;
+  lastRefreshAll = Date.now();
+  service.refreshAllFolders()
+    .then(n => log.write('info', `brought ${n} folder(s) up to date`))
+    .catch(err => log.write('warn', `could not update every folder: ${err && err.message}`));
+}
+
 function wireService() {
   service.on('account-status', st => send('account-status', st));
   service.on('changed', () => { send('mail-changed', {}); countUnread(); });
@@ -253,7 +262,7 @@ function registerIpc() {
   ipcMain.handle('api', async (_e, method, args) => {
     if (!API_METHODS.has(method)) throw new Error(`Unknown method ${method}`);
     // remember what the window shows, so those folders are checked for changes most often
-    if (method === 'loadView' && Array.isArray(args) && !(args[1] && args[1].cachedOnly)) service.setActiveView(args[0]);
+    if (method === 'loadView' && Array.isArray(args) && !(args[1] && args[1].cachedOnly) && typeof service.setActiveView === 'function') service.setActiveView(args[0]);
     if (method === 'send' || method === 'scheduleSend') {
       // only files the person picked or dropped in this session can be attached
       const draft = (args && args[0]) || {};
@@ -533,6 +542,8 @@ function createWindow() {
     if (safeUrl(e.url)) shell.openExternal(e.url);
   });
   win.once('ready-to-show', () => win.show());
+  // coming back to Barid after a while: bring every folder up to date, not just the one on screen
+  win.on('focus', () => refreshAll(5 * 60 * 1000));
   watchWindow(win);
   win.on('closed', () => { win = null; for (const e of appViews.values()) { e.shown = false; try { e.view.webContents.close(); } catch { /* gone */ } } appViews.clear(); });
   win.webContents.on('did-finish-load', applyTheme);
@@ -563,13 +574,15 @@ if (!app.requestSingleInstanceLock()) {
     menu();
     createWindow();
     service.startWatching().catch(() => {});
+    // opening Barid brings every folder up to date (after the first screen has drawn)
+    setTimeout(() => refreshAll(60 * 1000), 4000);
     countUnread();
     // after sleep or a screen lock the old connections are usually dead: reconnect at once
     let lastWake = 0;
     const wake = () => {
       if (Date.now() - lastWake < 5000) return;
       lastWake = Date.now();
-      service.reconnect().then(() => send('mail-changed', { fromServer: true, woke: true })).catch(() => {});
+      service.reconnect().then(() => { send('mail-changed', { fromServer: true, woke: true }); refreshAll(0); }).catch(() => {});
     };
     powerMonitor.on('resume', wake);
     updater = new Updater({ version: app.getVersion(), execPath: process.execPath, fetch: (u, o) => net.fetch(u, o), enabled: app.isPackaged && process.platform === 'darwin' });

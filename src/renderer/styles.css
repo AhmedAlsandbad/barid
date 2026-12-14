@@ -608,3 +608,9 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
 .rescue-error { text-align: left; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; font-size: 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2, rgba(127,127,127,.12)); margin: 0 0 18px; user-select: text; }
 .rescue-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .help.warn { color: var(--danger, #c0392b); }
+
+/* first-run tiles: the small add-account tiles stack icon over name at a fixed height;
+   on the welcome screen they lie flat (icon, name, arrow) and grow with their text */
+.welcome .provider { flex-direction: row; height: auto; min-height: 72px; }
+/* the privacy line sits on the blue panel, so it needs light text, not the grey used elsewhere */
+.welcome p.welcome-privacy { margin: 0; color: rgba(234,246,251,.82); }

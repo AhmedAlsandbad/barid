@@ -236,6 +236,24 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.ok(!changed.unchanged && Object.values(changed.messages).some(m => m.subject === 'One more thing'));
   });
 
+  await t.test('opening Barid brings every folder up to date', async () => {
+    await seeder.mailboxCreate('Projects').catch(() => {});
+    await seeder.append('Projects', await build({ from: 'dana@team.test', to: srv.user, subject: 'Q2 plan', text: 'Draft attached soon.' }));
+    await seeder.append('Junk', await build({ from: 'promo@spam.test', to: srv.user, subject: 'You won', text: 'Click.' }));
+    const reported = [];
+    svc.on('folders-changed', list => reported.push(...list));
+    const n = await svc.refreshAllFolders();
+    assert.ok(n >= 6, `every folder was looked at (${n})`);
+    const cache = svc.cache.get(account.id);
+    assert.ok(Object.values(cache.Projects.messages).some(m => m.subject === 'Q2 plan'), 'a folder never opened is loaded');
+    assert.ok(Object.values(cache.Junk.messages).some(m => m.subject === 'You won'));
+    assert.ok(reported.some(c => c.path === 'Projects' && c.unseen === 1), 'its unread count reaches the sidebar');
+    // opening the folder now shows its mail straight from what was loaded, before any server trip
+    const quick = await svc.loadView({ kind: 'folder', accountId: account.id, path: 'Projects' }, { cachedOnly: true });
+    assert.ok(Object.values(quick.messages).some(m => m.subject === 'Q2 plan'));
+    svc.removeAllListeners('folders-changed');
+  });
+
   await t.test('the cache is saved whole, even right before quitting', async () => {
     svc._saveCache(account.id);
     svc._flushCaches();
