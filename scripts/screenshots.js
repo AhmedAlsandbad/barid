@@ -172,12 +172,13 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await pause(300);
     if (await win.locator('#sidePane').isVisible()) errors.push('Closing the calendar did not close it');
 
-    // Mailbird-style extras: VIPs, unsubscribe, templates, send later, undo send
-    await win.locator('.nav-item', { hasText: 'VIP' }).click();
-    await win.waitForSelector('.row', { timeout: 5000 });
-    await win.locator('.row').first().click();
-    await win.waitForSelector('.msg-head .vip-mark', { timeout: 5000 });
-    await shot('13-vip.png');
+    // Mailbird-style extras: new folder, unsubscribe, templates, send later, undo send
+    await win.locator('.nav-item.new-folder').click();
+    await win.waitForSelector('.folder-sheet input', { timeout: 5000 });
+    await shot('13-new-folder.png');
+    await win.keyboard.press('Escape');
+    await pause(200);
+    if (await win.locator('.folder-sheet').count()) errors.push('Escape did not close the New folder window');
     await win.locator('.nav-item', { hasText: 'Inbox' }).first().click();
     await win.locator('.row', { hasText: 'LinkedIn' }).first().click();
     await win.waitForSelector('.unsub-bar', { timeout: 5000 });

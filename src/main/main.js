@@ -86,9 +86,7 @@ async function notifyNew() {
   if (!service.settings().notifications || !Notification.isSupported() || inQuietHours()) return;
   const mutedAccounts = new Set(service.settings().mutedAccounts || []);
   const { threads, messages } = await service.loadView({ kind: 'unified', box: 'inbox' }, { cachedOnly: true });
-  const vip = new Set(service.settings().vip || []);
-  const onlyVip = service.settings().notifyOnlyVip;
-  const fresh = threads.map(t => messages[t.latestId]).filter(m => m && !m.flags.seen && !notified.has(m.id) && !mutedAccounts.has(m.accountId) && Date.now() - m.date < 30 * 60 * 1000 && (!onlyVip || vip.has(m.from && m.from.address)));
+  const fresh = threads.map(t => messages[t.latestId]).filter(m => m && !m.flags.seen && !notified.has(m.id) && !mutedAccounts.has(m.accountId) && Date.now() - m.date < 30 * 60 * 1000);
   const preview = service.settings().notificationPreview !== false;
   // a burst of mail gets two notifications and one line for the rest, not a pile of banners
   const shown = fresh.length > 3 ? fresh.slice(0, 2) : fresh;

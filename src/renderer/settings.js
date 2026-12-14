@@ -102,7 +102,7 @@ export function showWelcome() {
           h('li', null, icon('inbox'), 'Every account, one unified inbox'),
           h('li', null, icon('search'), 'Search your whole mailbox, fast'),
           h('li', null, icon('clock'), 'Snooze, send later, follow-ups'),
-          h('li', null, icon('crown'), 'VIP senders who can always reach you')),
+          h('li', null, icon('folderPlus'), 'Your own folders, made in a click')),
         h('p', { class: 'welcome-privacy' }, icon('lock'), 'Your mail and passwords stay on this Mac, locked in your Keychain.')),
       h('div', { class: 'welcome-main' },
         h('h2', null, 'Let\u2019s add your first account'),
@@ -744,7 +744,6 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
     return [
       h('h3', null, 'Notifications'),
       toggle('Notify me about new mail in the inbox', s.notifications, v => save({ notifications: v })),
-      toggle('Only notify me about mail from VIPs', s.notifyOnlyVip, v => save({ notifyOnlyVip: v }), `${(s.vip || []).length} VIP${(s.vip || []).length === 1 ? '' : 's'}. Open a message and press the crown to add someone.`),
       toggle('Show the first line of the email', s.notificationPreview !== false, v => save({ notificationPreview: v }), 'Turn off to see only who it is from, for example when you share your screen.'),
       window.barid.platform === 'darwin' ? toggle('Open Barid when you log in', !!s.openAtLogin, v => save({ openAtLogin: v }), 'It opens in the background, so new mail and notifications arrive from the start of your day.') : null,
       window.barid.platform === 'darwin' ? toggle('Show Barid in the menu bar', s.menuBar !== false, v => save({ menuBar: v }), 'A small envelope at the top of the screen with your unread count, the newest unread email and New Message.') : null,
@@ -835,7 +834,7 @@ export function showShortcuts() {
   const rows = [
     ['New message', 'C'], ['Reply', 'R'], ['Reply all', 'A'], ['Forward', 'F'],
     ['Archive', 'E'], ['Delete', '#'], ['Junk', '!'], ['Snooze', 'B'],
-    ['Star', 'S'], ['Read / unread', 'U'], ['Move to folder', 'V'], ['Next / previous', 'J / K'],
+    ['Star', 'S'], ['Read / unread', 'U'], ['Move to folder', 'V'], ['New folder', 'Shift N'], ['Next / previous', 'J / K'],
     ['Search', '/'], ['Send', '⌘ ↩'], ['Inbox', 'G'], ['Settings', '⌘ ,'],
     ['Close', 'Esc'], ['This list', '?']
   ];

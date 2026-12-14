@@ -747,3 +747,13 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
 .sub-row:hover .sub-actions .icon-btn { opacity: 1; }
 .empty.small { padding: 28px 20px; font-size: 12.5px; }
 @media (prefers-reduced-motion: reduce) { .subs-bulk { animation: none; } }
+
+/* New folder: a small window and a quiet sidebar button */
+.nav-item.new-folder { color: var(--muted); }
+.nav-item.new-folder:hover { color: var(--text); }
+.folder-sheet { width: min(400px, calc(100vw - 40px)); }
+.folder-sheet .field { display: block; }
+.folder-sheet .field > span { display: block; font-weight: 600; margin-bottom: 5px; font-size: 12.5px; }
+.folder-sheet .field .input, .folder-sheet .field select { width: 100%; }
+.folder-sheet .check-line { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.folder-sheet .field-err { color: var(--danger, #d64545); font-size: 12.5px; min-height: 16px; margin-top: 8px; }

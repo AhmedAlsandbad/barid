@@ -37,7 +37,7 @@ const DEFAULT_SETTINGS = {
   autoUpdate: true,
   menuBar: true,
   tourDone: false,
-  apps: ['whatsapp', 'slack'],
+  apps: ['whatsapp'],
   calendarApp: 'gcal',
   swipeLeft: 'archive',
   swipeRight: 'read',
@@ -47,7 +47,6 @@ const DEFAULT_SETTINGS = {
   backdrop: 'none',
   font: 'system',
   vip: [],
-  notifyOnlyVip: false,
   templates: [
     { id: 't1', name: 'Thanks, got it', html: 'Thanks, I got this and will get back to you shortly.' },
     { id: 't2', name: 'Call me', html: 'Could you give me a call when you have a moment? It will be quicker to go over this by phone.' }
@@ -128,6 +127,15 @@ class MailService extends EventEmitter {
     this.openExternal = openExternal || (async () => {});
     this.config = new JsonStore(path.join(dataDir, 'config.json'), { accounts: [], settings: DEFAULT_SETTINGS, snoozed: {}, contacts: {}, outbox: {}, followUps: {}, tracked: {} });
     this.config.data.settings = { ...DEFAULT_SETTINGS, ...this.config.data.settings, oauth: { ...DEFAULT_SETTINGS.oauth, ...(this.config.data.settings || {}).oauth } };
+    // one-time tidy-ups to settings people already have
+    const st = this.config.data.settings;
+    st.migrations = { ...(st.migrations || {}) };
+    if (!st.migrations.noSlack) {
+      // Slack used to be on by default; most people never signed in, so it goes (it can be added back in Apps)
+      if (Array.isArray(st.apps)) st.apps = st.apps.filter(id => id !== 'slack');
+      st.migrations.noSlack = true;
+      this.config.save?.();
+    }
     this.secrets = new SecretStore(path.join(dataDir, 'secrets.json'), secretCrypto);
     this.accounts = new Map();
     this.cache = new Map(); // accountId -> { [path]: { uidValidity, messages: {uid: summary} } }
