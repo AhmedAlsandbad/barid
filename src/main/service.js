@@ -12,6 +12,7 @@ const smtp = require('./smtp');
 const oauth = require('./oauth');
 const { JsonStore, SecretStore } = require('./store');
 const { unsubscribeInfo, parseMailto } = require('./unsubscribe');
+const { listSubscriptions } = require('./subscriptions');
 const { classify } = require('./smart');
 const { detectProvider, guessCustom, PROVIDERS } = require('./presets');
 const rules = require('./rules');
@@ -63,6 +64,7 @@ const DEFAULT_SETTINGS = {
   oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' }, yahoo: { clientId: '', clientSecret: '' } },
   composeDraft: null,
   blockedSenders: [],
+  unsubscribed: {},
   mutedThreads: [],
   defaultAccountId: '',
   quietHours: null,
@@ -1335,23 +1337,83 @@ class MailService extends EventEmitter {
     const parsed = await this._parsed(id);
     const info = unsubscribeInfo(parsed.headerLines);
     if (!info) throw new Error('This email has no unsubscribe link.');
+    const sender = String(((parsed.from && parsed.from.value && parsed.from.value[0]) || {}).address || ((this._findSummary(id) || {}).from || {}).address || '').toLowerCase();
+    const remember = how => {
+      if (sender) this.setSettings({ unsubscribed: { ...(this.settings().unsubscribed || {}), [sender]: { at: Date.now(), how } } });
+      return { done: how };
+    };
     if (info.oneClick) {
       const res = await fetch(info.http, {
         method: 'POST', redirect: 'follow', signal: AbortSignal.timeout(15000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click'
-      });
-      if (res.ok) return { done: 'one-click' };
+      }).catch(() => null);
+      if (res && res.ok) return remember('one-click');
     }
     if (info.mailto) {
       const m = parseMailto(info.mailto);
       if (/^[^@\s]+@[^@\s]+$/.test(m.address)) {
         const { accountId } = splitId(id);
         await this.send({ accountId, to: [{ address: m.address }], subject: m.subject, text: m.body, html: `<p>${m.body.replace(/[<>&]/g, '')}</p>`, noLearn: true });
-        return { done: 'email' };
+        return remember('email');
       }
     }
-    if (info.http) { await this.openExternal(info.http); return { done: 'browser' }; }
+    if (info.http) { await this.openExternal(info.http); return remember('browser'); }
     throw new Error('The sender did not accept the request. Try the link at the bottom of the email.');
+  }
+
+  // ---------- subscriptions ----------
+
+  /** Every newsletter and mailing list in the mail Barid has, one line per sender. */
+  subscriptions() {
+    const all = [];
+    for (const accountId of this.accounts.keys()) {
+      const c = this.cache.get(accountId) || {};
+      for (const folder of Object.keys(c)) for (const m of Object.values((c[folder] && c[folder].messages) || {})) all.push(m);
+    }
+    const s = this.settings();
+    return listSubscriptions(all, {
+      mine: this.config.get('accounts').map(a => a.email),
+      unsubscribed: s.unsubscribed || {}, blocked: s.blockedSenders || [], rules: s.rules || []
+    });
+  }
+
+  /**
+   * Filter one sender from now on, and tidy what is already in the inbox:
+   * 'folder' moves their mail to a Newsletters folder (made if missing), 'archive', 'read' or 'trash'.
+   * 'none' stops filtering them. Returns how many emails moved and the rules made.
+   */
+  async filterSender(address, action, { accountIds, folderName = 'Newsletters' } = {}) {
+    const a = String(address || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+$/.test(a)) throw new Error('That is not an email address.');
+    const keep = (this.settings().rules || []).filter(r => !(r.field === 'from' && String(r.contains || '').trim().toLowerCase() === a));
+    if (action === 'none') { this.setSettings({ rules: keep }); return { moved: 0, rules: [] }; }
+    if (!['folder', 'archive', 'read', 'trash'].includes(action)) throw new Error('Choose what to do with their email.');
+    const ids = (accountIds && accountIds.length ? accountIds : [...this.accounts.keys()]).filter(id => this.accounts.has(id));
+    const made = [];
+    for (const accountId of ids) {
+      let folder = '';
+      if (action === 'folder') {
+        const named = list => (list || []).find(f => String(f.name || '').toLowerCase() === folderName.toLowerCase() || String(f.path || '').toLowerCase() === folderName.toLowerCase());
+        const found = named(await this.folders(accountId).catch(() => [])) || named(await this.createFolder(accountId, folderName));
+        folder = found ? found.path : folderName;
+      }
+      made.push(rules.clean({ field: 'from', contains: a, action: action === 'folder' ? 'move' : action, folder, accountId, enabled: true }));
+    }
+    this.setSettings({ rules: [...keep, ...made] });
+    let moved = 0;
+    let firstError = null;
+    for (const r of made) {
+      try { moved += await this.runRuleNow(r); } catch (err) { firstError = firstError || err; continue; }
+      // read the folder the mail went to, so the sender stays on the Subscriptions page
+      const acc = this.accounts.get(r.accountId);
+      const dest = r.action === 'move' ? r.folder
+        : r.action === 'archive' ? (await acc.folderFor('\\Archive').catch(() => null)) || (await acc.folderFor('\\All').catch(() => null))
+          : r.action === 'trash' ? await acc.folderFor('\\Trash').catch(() => null) : null;
+      if (dest) await this._syncFolder(r.accountId, dest, 200, { previews: false }).catch(() => {});
+    }
+    // the rule is saved either way; say so if the mail already there could not be moved
+    if (firstError && !moved) throw new Error(`New email will be filtered, but the email already there could not be moved: ${friendlyError(firstError)}`);
+    return { moved, rules: made };
   }
 
   // ---------- send later ----------

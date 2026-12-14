@@ -12,7 +12,10 @@ export const S = {
   settings: {},
   view: { kind: 'unified', box: 'inbox' },
   accountFilter: null,
-  listFilter: 'all', // all | unread | starred
+  listFilter: 'all', // all | unread | starred | files | people | newsletters
+  subs: null,              // the Subscriptions page: one line per newsletter sender
+  subFilter: 'all',        // all | never | done
+  subPick: new Set(),
   threads: [],
   messages: {},
   errors: [],
@@ -45,7 +48,8 @@ const BOXES = [
   { box: 'sent', label: 'Sent', icon: 'send' },
   { box: 'archive', label: 'Archive', icon: 'archive' },
   { box: 'trash', label: 'Trash', icon: 'trash' },
-  { box: 'attachments', label: 'Attachments', icon: 'clip' }
+  { box: 'attachments', label: 'Attachments', icon: 'clip' },
+  { box: 'subscriptions', label: 'Subscriptions', icon: 'unsubscribe' }
 ];
 const SPECIAL_ICON = { '\\Inbox': 'inbox', '\\Sent': 'send', '\\Drafts': 'draft', '\\Trash': 'trash', '\\Junk': 'spam', '\\Archive': 'archive', '\\All': 'archive', '\\Flagged': 'star' };
 
@@ -104,6 +108,13 @@ let loadSeq = 0;
 export async function loadView({ silent = false, cachedFirst = false, skipSame = false } = {}) {
   const seq = ++loadSeq;
   if (S.searchMode && S.query) return runSearch(S.query);
+  if (S.view.kind === 'unified' && S.view.box === 'subscriptions') {
+    if (!silent) { S.loading = true; renderListHead(); }
+    try { S.subs = await api.call('subscriptions'); } catch (err) { toast(cleanErr(err), { error: true }); S.subs = S.subs || []; }
+    S.loading = false; S.threads = []; S.errors = [];
+    if (seq === loadSeq) { renderListHead(); renderRows(); }
+    return;
+  }
   if (S.view.kind === 'unified' && S.view.box === 'scheduled') {
     S.scheduled = await api.call('listScheduled');
     S.threads = []; S.errors = [];
@@ -156,6 +167,9 @@ function visibleThreads() {
   let list = S.threads;
   if (S.listFilter === 'unread') list = list.filter(t => t.unread);
   if (S.listFilter === 'starred') list = list.filter(t => t.flagged);
+  if (S.listFilter === 'files') list = list.filter(t => t.hasAttachments);
+  if (S.listFilter === 'people') list = list.filter(t => (t.category || 'people') === 'people');
+  if (S.listFilter === 'newsletters') list = list.filter(t => t.category === 'newsletters');
   if (S.accountFilter && S.view.kind === 'unified') list = list.filter(t => t.accountId === S.accountFilter);
   const pinned = new Set(S.settings.pinnedIds || []);
   if (pinned.size) list = [...list].sort((a, b) => (b.messageIds.some(id => pinned.has(id)) ? 1 : 0) - (a.messageIds.some(id => pinned.has(id)) ? 1 : 0));
@@ -191,6 +205,7 @@ export function setView(view) {
   S.selected = null; S.multi.clear(); S.thread = null; S.threadFor = null;
   S.searchMode = false; S.query = ''; S.person = null;
   S.threads = []; S.messages = {};
+  S.subPick.clear();
   renderAll();
   loadView({ cachedFirst: true });
 }
@@ -416,10 +431,10 @@ export function renderList() {
   const pane = $('listPane');
   const threads = visibleThreads();
   const searchInput = h('input', {
-    id: 'searchInput', placeholder: 'Search mail (from:, has:attachment, is:unread\u2026)', value: S.query, spellcheck: false,
+    id: 'searchInput', placeholder: isSubsView() ? 'Find a newsletter' : 'Search mail (from:, has:attachment, is:unread\u2026)', value: S.query, spellcheck: false,
     oninput: e => { S.query = e.target.value; S.person = null; if (!S.query) { S.searchMode = false; loadView({ silent: true }); } else renderRows(); },
     onkeydown: e => {
-      if (e.key === 'Enter' && S.query.trim()) runSearch(S.query.trim());
+      if (e.key === 'Enter' && S.query.trim() && !isSubsView()) runSearch(S.query.trim());
       if (e.key === 'Escape') { clearSearch(); e.target.blur(); }
       if (e.key === 'ArrowDown') { e.preventDefault(); e.target.blur(); move(1); }
     }
@@ -428,10 +443,7 @@ export function renderList() {
     h('div', { class: 'loading-bar' + (S.loading ? '' : ' hidden'), id: 'loadingBar' }),
     h('div', { class: 'list-head drag', id: 'listHead' }),
     h('div', { class: 'search' }, icon('search'), searchInput, S.query ? h('button', { class: 'icon-btn clear', title: 'Clear', onclick: clearSearch }, icon('x')) : null),
-    S.view.kind === 'unified' && S.accounts.length > 1 && !S.searchMode ? h('div', { class: 'filters' },
-      h('button', { class: 'chip' + (!S.accountFilter ? ' on' : ''), onclick: () => { S.accountFilter = null; renderList(); } }, 'All'),
-      S.accounts.map(a => h('button', { class: 'chip' + (S.accountFilter === a.id ? ' on' : ''), onclick: () => { S.accountFilter = S.accountFilter === a.id ? null : a.id; renderList(); } },
-        h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email))) : null,
+    filterRow(),
     S.person ? personCard(threads.length)
       : S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`)) : null,
     !navigator.onLine ? h('div', { class: 'banner' }, icon('info'), h('span', null, 'You are offline. Your mail is still here, and Barid catches up when you are back online.'), fixButton('offline', null)) :
@@ -459,6 +471,167 @@ function clearSearch() {
   S.query = ''; S.searchMode = false; S.person = null;
   renderList();
   loadView({ silent: true });
+}
+
+// ---------------------------------------------------------------- quick filters
+
+const QUICK = [['unread', 'Unread'], ['files', 'Files'], ['people', 'People'], ['newsletters', 'Newsletters']];
+
+/** One row under the search box: which account, then a tap to narrow the list. */
+function filterRow() {
+  if (S.searchMode || S.person || (S.view.kind === 'unified' && S.view.box === 'scheduled')) return null;
+  const multi = S.view.kind === 'unified' && S.accounts.length > 1;
+  const a = S.accountFilter && acct(S.accountFilter);
+  const subs = isSubsView();
+  if (subs && !multi) return null;
+  return h('div', { class: 'filters quick' },
+    multi ? h('button', { class: 'chip acct-chip' + (a ? ' on' : ''), title: 'Show one account', onclick: e => popover(e.currentTarget, [
+      { label: 'All accounts', icon: S.accountFilter ? null : 'check', run: () => { S.accountFilter = null; renderList(); } },
+      '-',
+      ...S.accounts.map(x => ({ label: x.label || x.email, dot: x.color, hint: S.accountFilter === x.id ? '\u2713' : '', run: () => { S.accountFilter = x.id; renderList(); } }))
+    ], { width: 220 }) }, a ? h('span', { class: 'dot', style: { background: a.color } }) : null, a ? (a.label || a.email) : 'All', icon('down')) : null,
+    subs ? null : QUICK.map(([k, label]) => h('button', {
+      class: 'chip' + (S.listFilter === k ? ' on' : ''), 'data-filter': k,
+      onclick: () => { S.listFilter = S.listFilter === k ? 'all' : k; S.renderLimit = 200; renderList(); }
+    }, label)));
+}
+
+// ---------------------------------------------------------------- subscriptions
+
+function isSubsView() { return S.view.kind === 'unified' && S.view.box === 'subscriptions' && !S.searchMode; }
+
+function visibleSubs() {
+  let list = S.subs || [];
+  if (S.accountFilter) list = list.filter(x => x.accountIds.includes(S.accountFilter));
+  const q = S.query.trim().toLowerCase();
+  if (q) list = list.filter(x => `${x.name} ${x.address} ${x.subject}`.toLowerCase().includes(q));
+  if (S.subFilter === 'never') list = list.filter(x => x.neverOpened && !x.unsubscribedAt);
+  if (S.subFilter === 'done') list = list.filter(x => x.unsubscribedAt || x.filter || x.blocked);
+  if (S.subFilter === 'all') list = [...list].sort((x, y) => (x.unsubscribedAt || x.blocked ? 1 : 0) - (y.unsubscribedAt || y.blocked ? 1 : 0));
+  return list;
+}
+
+const FILTER_WORDS = { move: 'Goes to', archive: 'Archived by itself', read: 'Marked read by itself', trash: 'Goes to Trash' };
+function filterWords(f) { return f.action === 'move' ? `Goes to ${f.folder.split(/[/.]/).pop() || 'a folder'}` : FILTER_WORDS[f.action] || 'Filtered'; }
+
+function renderSubscriptions(list) {
+  if (!S.subs) { fill(list, h('div', { class: 'empty' }, 'Finding your newsletters\u2026')); return; }
+  const all = S.subs.filter(x => !S.accountFilter || x.accountIds.includes(S.accountFilter));
+  if (!all.length) {
+    fill(list, h('div', { class: 'empty' }, icon('unsubscribe'), h('b', null, 'No newsletters yet'), 'Newsletters and mailing lists in your mail show up here, so you can stop the ones you don\u2019t read.'));
+    return;
+  }
+  const never = all.filter(x => x.neverOpened && !x.unsubscribedAt);
+  const done = all.filter(x => x.unsubscribedAt || x.filter || x.blocked);
+  const emails = all.reduce((n, x) => n + x.count, 0);
+  const shownList = visibleSubs();
+  const picked = shownList.filter(x => S.subPick.has(x.address));
+  const tab = (k, label, n) => h('button', { class: 'tab' + (S.subFilter === k ? ' on' : ''), 'data-sub': k, onclick: () => { S.subFilter = k; S.subPick.clear(); renderRows(); } }, label, n != null ? h('span', { class: 'n' }, String(n)) : null);
+  fill(list,
+    h('div', { class: 'subs-hero' },
+      h('div', { class: 'subs-big' }, h('b', null, String(all.length)), h('span', null, all.length === 1 ? 'newsletter' : 'newsletters'), h('i', null, '\u00b7'), h('b', null, String(emails)), h('span', null, 'emails')),
+      h('div', { class: 'subs-line' }, never.length ? `You never opened ${never.length} of them. Stopping those is a quick win.` : 'You open something from all of them. Nice.')),
+    h('div', { class: 'filters tabs subs-tabs' }, tab('all', 'All', all.length), tab('never', 'Never opened', never.length), tab('done', 'Handled', done.length)),
+    picked.length ? h('div', { class: 'subs-bulk' },
+      h('span', { class: 'grow' }, `${picked.length} selected`),
+      h('button', { class: 'btn small primary', onclick: () => unsubscribeMany(picked) }, 'Unsubscribe'),
+      h('button', { class: 'btn small', onclick: e => filterMenu(e.currentTarget, picked) }, 'Filter', icon('down')),
+      h('button', { class: 'icon-btn', title: 'Clear selection', onclick: () => { S.subPick.clear(); renderRows(); } }, icon('x'))) : null,
+    shownList.length ? shownList.map(subRow) : h('div', { class: 'empty small' }, S.subFilter === 'never' ? 'Nothing here: you have opened mail from every newsletter.' : S.subFilter === 'done' ? 'Newsletters you unsubscribe from or filter show up here.' : 'No newsletter matches that.'));
+}
+
+function subRow(x) {
+  const pickedNow = S.subPick.has(x.address);
+  const status = x.blocked ? ['bad', 'Blocked']
+    : x.stillSending ? ['warn', 'Still sending since you unsubscribed']
+    : x.unsubscribedAt ? ['ok', x.unsubscribeHow === 'browser' ? 'Finish on their page' : 'Unsubscribed ' + fmtDate(x.unsubscribedAt)]
+    : x.filter ? ['ok', filterWords(x.filter)] : null;
+  const openShare = x.count ? Math.round((x.opened / x.count) * 100) : 0;
+  return h('div', { class: 'sub-row' + (pickedNow ? ' picked' : '') + (x.unsubscribedAt || x.blocked ? ' quiet' : ''), 'data-address': x.address },
+    h('label', { class: 'pick', title: 'Select' }, h('input', { type: 'checkbox', checked: pickedNow, onchange: e => { if (e.target.checked) S.subPick.add(x.address); else S.subPick.delete(x.address); renderRows(); } })),
+    avatar({ name: x.name, address: x.address }, 36),
+    h('div', { class: 'main' },
+      h('div', { class: 'top' },
+        h('button', { class: 'who link-btn', dir: 'auto', title: 'See all their email', onclick: () => showPerson({ name: x.name, address: x.address }) }, x.name || x.address),
+        h('span', { class: 'when' }, fmtDate(x.last))),
+      h('div', { class: 'sub-meta' },
+        h('span', null, `${x.count} email${x.count === 1 ? '' : 's'} \u00b7 about ${x.perMonth} a month`),
+        h('span', { class: 'opened' + (x.opened ? '' : ' none') }, x.opened ? h('span', { class: 'meter', title: `You opened ${openShare}%` }, h('span', { style: { width: Math.max(openShare, 8) + '%' } })) : null, x.opened ? `opened ${x.opened}` : 'never opened')),
+      status ? h('div', { class: 'sub-status ' + status[0] }, status[1]) : h('div', { class: 'prev', dir: 'auto' }, x.subject),
+      h('div', { class: 'sub-actions' },
+        x.unsubscribedAt && !x.stillSending ? null
+          : x.canUnsubscribe && !x.stillSending ? h('button', { class: 'btn small primary', 'data-act': 'unsub', onclick: () => unsubscribeMany([x]) }, 'Unsubscribe')
+            : h('button', { class: 'btn small' + (x.blocked ? '' : ' danger'), onclick: () => toggleBlock(x.address).then(reloadSubs) }, x.blocked ? 'Unblock' : 'Block'),
+        h('button', { class: 'btn small', 'data-act': 'filter', onclick: e => filterMenu(e.currentTarget, [x]) }, x.filter ? 'Filtered' : 'Filter', icon('down')),
+        h('button', { class: 'icon-btn', title: 'More', onclick: e => popover(e.currentTarget, [
+          { label: 'All email from them', icon: 'search', run: () => showPerson({ name: x.name, address: x.address }) },
+          '-',
+          { label: x.blocked ? 'Unblock this sender' : 'Block this sender', icon: 'spam', run: () => toggleBlock(x.address).then(reloadSubs) }
+        ], { width: 230 }) }, icon('more')))));
+}
+
+async function reloadSubs() {
+  try { S.subs = await api.call('subscriptions'); } catch { /* keep what is on screen */ }
+  if (isSubsView()) renderRows();
+}
+
+/** Unsubscribe from one or many: one-click where the sender allows it, otherwise their way. */
+async function unsubscribeMany(list) {
+  const can = list.filter(x => x.canUnsubscribe && !x.unsubscribedAt);
+  if (!can.length) { toast('These newsletters have no unsubscribe link. Filter or block them instead.'); return; }
+  const names = can.slice(0, 3).map(x => x.name || x.address).join(', ') + (can.length > 3 ? ` and ${can.length - 3} more` : '');
+  if (!(await api.confirm(can.length === 1 ? `Unsubscribe from ${names}?` : `Unsubscribe from ${can.length} newsletters?`,
+    `Barid asks ${names} to stop emailing you. Some senders take an email from your account or open their page in your browser. Your old emails stay where they are.`, 'Unsubscribe'))) return;
+  let ok = 0, page = 0;
+  const failed = [];
+  const note = toast(`Unsubscribing\u2026 0 of ${can.length}`, { ms: 60000 });
+  for (const x of can) {
+    try {
+      const res = await api.call('unsubscribe', x.unsubscribeId);
+      if (res && res.done === 'browser') page += 1; else ok += 1;
+    } catch { failed.push(x); }
+    note.setText(`Unsubscribing\u2026 ${ok + page + failed.length} of ${can.length}`);
+  }
+  note.remove();
+  S.subPick.clear();
+  await reloadSubs();
+  const parts = [];
+  if (ok) parts.push(`Unsubscribed from ${ok}`);
+  if (page) parts.push(`${page} opened their page to finish`);
+  if (failed.length) parts.push(`${failed.length} didn\u2019t answer, try Filter instead`);
+  toast(parts.join('. ') + '.', { error: !ok && !page, action: ok || page ? 'Tidy old mail' : null, onAction: () => filterMenu(document.querySelector('#list') || document.body, can.filter(x => !failed.includes(x))), ms: 8000 });
+}
+
+/** Choose what happens to a sender's email from now on; their mail already in the inbox follows too. */
+function filterMenu(anchor, list) {
+  const go = action => filterMany(list, action);
+  const any = list.some(x => x.filter);
+  popover(anchor, [
+    { title: list.length === 1 ? 'Their email from now on' : `Email from these ${list.length} from now on` },
+    { label: 'Move to a Newsletters folder', icon: 'folder', run: () => go('folder') },
+    { label: 'Skip the inbox (archive)', icon: 'archive', run: () => go('archive') },
+    { label: 'Keep it, but mark it read', icon: 'mailOpen', run: () => go('read') },
+    { label: 'Send it to Trash', icon: 'trash', run: () => go('trash') },
+    any ? '-' : null,
+    any ? { label: 'Stop filtering', icon: 'x', run: () => go('none') } : null
+  ].filter(Boolean), { width: 260 });
+}
+
+async function filterMany(list, action) {
+  if (action === 'trash' && !(await api.confirm(list.length === 1 ? `Send ${list[0].name || list[0].address} to Trash?` : `Send these ${list.length} senders to Trash?`,
+    'Their email in your inbox goes to Trash now, and new email from them goes there too. You can stop this here any time.', 'Send to Trash'))) return;
+  let moved = 0;
+  const failed = [];
+  for (const x of list) {
+    try { moved += (await api.call('filterSender', x.address, action, { accountIds: x.accountIds })).moved || 0; }
+    catch (err) { failed.push(err); }
+  }
+  S.subPick.clear();
+  await reloadSubs();
+  for (const a of S.accounts) if (S.expanded.has(a.id)) loadFolders(a.id);
+  if (failed.length) { toast(cleanErr(failed[0]), { error: true }); return; }
+  const where = { folder: 'go to Newsletters', archive: 'skip the inbox', read: 'come in already read', trash: 'go to Trash', none: 'come to your inbox again' }[action];
+  toast(`${list.length === 1 ? 'Their email' : 'Email from these senders'} will ${where}.${moved ? ` ${moved} email${moved === 1 ? '' : 's'} moved now.` : ''}`, { ms: 6000 });
 }
 
 function renderScheduled(list) {
@@ -507,6 +680,7 @@ function markArrivals(list) {
 function renderRows() {
   const list = $('list');
   if (S.view.kind === 'unified' && S.view.box === 'scheduled' && !S.searchMode) { if (list) renderScheduled(list); return; }
+  if (isSubsView()) { if (list) renderSubscriptions(list); return; }
   if (!list) return;
   const threads = visibleThreads();
   if (!threads.length) {

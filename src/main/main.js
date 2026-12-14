@@ -27,7 +27,7 @@ const API_METHODS = new Set([
   'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking', 'copyToAccount',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
-  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow', 'undoMove', 'refreshAllFolders', 'person'
+  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow', 'undoMove', 'refreshAllFolders', 'person', 'subscriptions', 'filterSender'
 ]);
 
 function safeUrl(url) {
