@@ -176,11 +176,11 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await win.locator('.nav-item', { hasText: 'VIP' }).click();
     await win.waitForSelector('.row', { timeout: 5000 });
     await win.locator('.row').first().click();
-    await win.waitForSelector('.vip-btn.on', { timeout: 5000 });
+    await win.waitForSelector('.msg-head .vip-mark', { timeout: 5000 });
     await shot('13-vip.png');
     await win.locator('.nav-item', { hasText: 'Inbox' }).first().click();
     await win.locator('.row', { hasText: 'LinkedIn' }).first().click();
-    await win.waitForSelector('.chip.unsub', { timeout: 5000 });
+    await win.waitForSelector('.unsub-bar', { timeout: 5000 });
     await shot('14-unsubscribe.png');
 
     const newMessage = async () => {
@@ -188,6 +188,7 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       await win.waitForSelector('.compose', { timeout: 5000 });
       await win.locator('.compose .recips input').first().fill('sara@client.ae');
       await win.keyboard.press('Enter');
+      await pause(300); // let the form settle after the recipient is added, as a person would
       await win.locator('.compose input[placeholder="Subject"]').fill('Revised quote');
       await win.locator('.compose .editor').click();
       await win.keyboard.type('Hi Sara, ');

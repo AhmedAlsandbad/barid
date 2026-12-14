@@ -76,7 +76,7 @@ async function until(what, fn, ms = 15000) {
     await win.waitForLoadState('load');
     await win.setViewportSize({ width: 1360, height: 840 });
     const errors = [];
-    win.on('pageerror', e => errors.push(String(e)));
+    win.on('pageerror', e => { errors.push(String(e)); console.log('  window error:', e.stack || String(e)); });
     win.on('console', m => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(m.text()); });
     await win.evaluate(() => {
       new MutationObserver(list => {
@@ -224,6 +224,58 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.compose .split-main').click();
     const sentReply = await until('the reply arrived', async () => srv.received.find(m => /Re: Quote request/.test(m.parsed.subject || '')), 20000).catch(() => null);
     check(Boolean(sentReply), 'the reply is delivered with Re: in the subject');
+
+    console.log('Row buttons and right-click');
+    await win.keyboard.press('Escape').catch(() => {});
+    await until('compose closed', async () => !(await win.locator('.compose').count()), 8000).catch(() => {});
+    await until('order row is back', async () => rowCount('Your order shipped'));
+    await row('Your order shipped').hover();
+    const boxes = await win.locator('.row', { hasText: 'Your order shipped' }).first().locator('.hover-actions .icon-btn').evaluateAll(els => els.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right]; }));
+    check(boxes.length >= 4 && boxes.every((b, i) => i === 0 || b[0] >= boxes[i - 1][1] - 0.5), 'the buttons on a row sit side by side without covering each other');
+    await shot('real-hover');
+    const seenNow = (await has('INBOX', 'Your order shipped')).seen;
+    await win.locator('.row', { hasText: 'Your order shipped' }).first().locator('.hover-actions [data-act="unread"]').click();
+    check(await until('read state flipped on the server', async () => (await has('INBOX', 'Your order shipped')).seen === !seenNow).catch(() => false), 'the read / unread button on a row changes it on the server');
+
+    await row('Your order shipped').click({ button: 'right' });
+    await until('row menu opens', async () => win.locator('.popover button', { hasText: 'Make a rule' }).count());
+    await shot('real-row-menu');
+    await win.locator('.popover button').filter({ has: win.locator('span', { hasText: /^Star$/ }) }).click();
+    check(await until('starred from the menu', async () => (await has('INBOX', 'Your order shipped')).flagged).catch(() => false), 'Star from the right-click menu stars it on the server');
+    await row('Your order shipped').click({ button: 'right' });
+    await win.locator('.popover button', { hasText: 'Move to' }).click();
+    await until('folder list opens', async () => win.locator('.popover .pop-title', { hasText: 'Move to' }).count());
+    await win.locator('.popover button', { hasText: 'Archive' }).first().click();
+    check(await until('moved from the menu', async () => (await has('Archive', 'Your order shipped')) && !(await has('INBOX', 'Your order shipped'))).catch(() => false), 'Move to… from the right-click menu moves it on the server');
+
+    console.log('Make a rule from an email');
+    await row('Quote request').click({ button: 'right' });
+    await win.locator('.popover button', { hasText: 'Make a rule' }).click();
+    await until('rules open', async () => win.locator('.settings .rule-form').count());
+    const ruleText = await win.locator('.settings .rule-form input.input').first().inputValue();
+    check(ruleText === 'sara@client.test', 'Make a rule opens Rules with the sender already filled in');
+    await shot('real-rule');
+    await win.keyboard.press('Escape');
+    await until('settings closed', async () => !(await win.locator('.settings').count()), 5000).catch(() => {});
+
+    console.log('Reading view');
+    await row('Quote request').click();
+    await until('message open', async () => win.locator('#reader .msg-actions').count());
+    check((await win.locator('#reader .msg:not(.collapsed) .msg-actions .icon-btn').count()) >= 3, 'each open message has its own reply, forward and more buttons');
+    const frameH = await win.locator('#reader iframe.mail-frame').last().evaluate(f => f.getBoundingClientRect().height);
+    check(frameH < 110, `a one-line email leaves no big empty space under it (${Math.round(frameH)}px)`);
+    await win.locator('#reader .to-line').last().click();
+    check(await until('details show', async () => win.locator('#reader .msg-details').count(), 3000).catch(() => false), 'clicking "to …" shows who it was sent to and when');
+    await shot('real-reader');
+
+    console.log('Everything with one person');
+    await win.locator('#reader .msg-head .sender-link.name', { hasText: 'Sara' }).first().click();
+    check(await until('person card shows', async () => win.locator('.person-card', { hasText: 'sara@client.test' }).count()).catch(() => false), 'clicking the sender shows their card');
+    check(await until('their mail in every folder', async () => (await rowCount('Filed elsewhere')) && (await rowCount('Quote request'))).catch(() => false), 'it lists their mail from every folder, not only the inbox');
+    check(!(await rowCount('Fresh one')), 'and nobody else\'s mail');
+    await shot('real-person');
+    await win.locator('.person-card [title="Close"]').click();
+    check(await until('back to the inbox', async () => !(await win.locator('.person-card').count()) && (await rowCount('Quote request'))).catch(() => false), 'closing the card goes back to the inbox');
 
     console.log('Settings stay after a restart');
     await win.keyboard.press('Meta+,').catch(() => {});

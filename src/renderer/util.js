@@ -128,38 +128,89 @@ export function initials(name, address) {
   return (first + (/[؀-ۿ]/.test(first) ? '' : second)).toUpperCase();
 }
 
-const photoCache = new Map();
+// Sender photos: Gravatar first, then the company's logo for work mail. What we find is kept
+// on this Mac for two weeks, looked up only when the row scrolls into view, a few at a time,
+// so a long inbox never fires hundreds of requests at once.
+const PHOTO_KEY = 'barid.photos.v1';
+const PHOTO_TTL = 14 * 864e5, MISS_TTL = 3 * 864e5;
+let photoStore = {};
+try { photoStore = JSON.parse(localStorage.getItem(PHOTO_KEY) || '{}') || {}; } catch { photoStore = {}; }
+let photoSaveTimer = null;
+function rememberPhoto(address, src) {
+  photoStore[address] = [src, Date.now()];
+  clearTimeout(photoSaveTimer);
+  photoSaveTimer = setTimeout(() => {
+    const keys = Object.keys(photoStore);
+    if (keys.length > 3000) keys.sort((a, b) => photoStore[a][1] - photoStore[b][1]).slice(0, keys.length - 3000).forEach(k => delete photoStore[k]);
+    try { localStorage.setItem(PHOTO_KEY, JSON.stringify(photoStore)); } catch { /* storage full: keep it in memory */ }
+  }, 1500);
+}
+function knownPhoto(address) {
+  const e = photoStore[address];
+  if (!e) return undefined;
+  return Date.now() - e[1] < (e[0] ? PHOTO_TTL : MISS_TTL) ? e[0] : undefined;
+}
+const GENERIC = /^(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|protonmail|proton|pm|gmx|mail|zoho|yandex)\./;
+function probeImage(src, ms = 6000) {
+  return new Promise(resolve => {
+    const img = new Image();
+    const done = ok => { clearTimeout(timer); img.onload = img.onerror = null; resolve(ok); };
+    const timer = setTimeout(() => done(null), ms);
+    img.onload = () => done(img.naturalWidth > 1);
+    img.onerror = () => done(false);
+    img.src = src;
+  });
+}
+async function findPhoto(address) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address));
+  const hash = [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  const g = `https://www.gravatar.com/avatar/${hash}?s=128&d=404`;
+  const ok = await probeImage(g);
+  if (ok) return g;
+  if (ok === null || !navigator.onLine) return undefined; // offline or slow: try again another time
+  const domain = address.split('@')[1];
+  return GENERIC.test(domain) ? '' : `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
+}
+const photoQueue = [];
+const photoInflight = new Map();
+let photoActive = 0;
+function lookupPhoto(address) {
+  if (photoInflight.has(address)) return photoInflight.get(address);
+  const p = new Promise(resolve => { photoQueue.push({ address, resolve }); pumpPhotos(); });
+  photoInflight.set(address, p);
+  return p;
+}
+function pumpPhotos() {
+  while (photoActive < 4 && photoQueue.length) {
+    const { address, resolve } = photoQueue.shift();
+    photoActive++;
+    findPhoto(address).catch(() => undefined).then(src => {
+      if (src !== undefined) rememberPhoto(address, src);
+      resolve(src);
+    }).finally(() => { photoActive--; photoInflight.delete(address); pumpPhotos(); });
+  }
+}
+const photoWatch = typeof IntersectionObserver === 'function'
+  ? new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting) { photoWatch.unobserve(e.target); e.target._loadPhoto?.(); }
+  }, { rootMargin: '300px 0px' })
+  : null;
+
 export function avatar(person, size) {
   const key = (person && (person.address || person.name)) || '?';
   const el = h('div', { class: 'avatar', style: { background: colorFor(key), ...(size ? { width: size + 'px', height: size + 'px', fontSize: Math.round(size * 0.38) + 'px' } : {}) } }, initials(person && person.name, person && person.address));
   const address = String((person && person.address) || '').trim().toLowerCase();
-  if (address.includes('@')) {
-    // Real sender photo from Gravatar when they have one; otherwise the
-    // sending domain's logo for company mail. Initials stay underneath.
-    const show = src => {
-      if (!src) return;
-      const img = h('img', { class: 'avatar-photo', alt: '', src });
-      img.addEventListener('error', () => img.remove());
-      el.appendChild(img);
-    };
-    if (photoCache.has(address)) show(photoCache.get(address));
-    else {
-      crypto.subtle.digest('SHA-256', new TextEncoder().encode(address)).then(buf => {
-        const hash = [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
-        const domain = address.split('@')[1];
-        const generic = /^(gmail|googlemail|yahoo|hotmail|outlook|live|icloud|me|aol|protonmail|proton)\./.test(domain);
-        const src = `https://www.gravatar.com/avatar/${hash}?s=96&d=404`;
-        const probe = new Image();
-        probe.onload = () => { photoCache.set(address, src); show(src); };
-        probe.onerror = () => {
-          const fallback = generic ? '' : `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`;
-          photoCache.set(address, fallback);
-          show(fallback);
-        };
-        probe.src = src;
-      }).catch(() => {});
-    }
-  }
+  if (!address.includes('@')) return el;
+  const show = (src, fade) => {
+    if (!src) return;
+    const img = h('img', { class: 'avatar-photo' + (fade ? ' fade' : ''), alt: '', src, decoding: 'async', draggable: false });
+    img.addEventListener('error', () => img.remove());
+    el.appendChild(img);
+  };
+  const known = knownPhoto(address);
+  if (known !== undefined) { show(known, false); return el; }
+  el._loadPhoto = () => lookupPhoto(address).then(src => show(src, true));
+  if (photoWatch) photoWatch.observe(el); else el._loadPhoto();
   return el;
 }
 
@@ -212,7 +263,7 @@ export function popover(anchor, items, { width } = {}) {
     else pop.appendChild(h('button', { onclick: () => { closePopover(); it.run(); } }, it.icon ? icon(it.icon) : null, it.dot ? h('span', { class: 'dot', style: { background: it.dot } }) : null, h('span', null, it.label), it.hint ? h('span', { class: 'hint' }, it.hint) : null));
   }
   document.body.appendChild(pop);
-  const r = anchor.getBoundingClientRect();
+  const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
   const pw = pop.offsetWidth, ph = pop.offsetHeight;
   let left = Math.min(r.left, window.innerWidth - pw - 8);
   let top = r.bottom + 4;
@@ -221,6 +272,8 @@ export function popover(anchor, items, { width } = {}) {
   pop.style.top = top + 'px';
   openPop = pop;
   setTimeout(() => document.addEventListener('mousedown', function off(e) {
+    // a menu that opens another menu (Snooze…, Move to…) must not let the old listener close the new one
+    if (openPop !== pop) { document.removeEventListener('mousedown', off); return; }
     if (!pop.contains(e.target)) { closePopover(); document.removeEventListener('mousedown', off); }
   }), 0);
   return pop;

@@ -125,10 +125,18 @@ class DemoService extends EventEmitter {
     return { threads: groupThreads(list), messages: map, errors: [] };
   }
   async search(text) {
-    const q = String(text).toLowerCase();
-    const list = this.msgs.filter(m => (m.subject + m.preview + m.from.name + m.from.address).toLowerCase().includes(q));
+    const q = String(text).toLowerCase().trim();
+    const w = q.match(/^with:(\S+)/);
+    const list = w
+      ? this.msgs.filter(m => [m.from, ...(m.to || [])].some(p => p && String(p.address).toLowerCase() === w[1]))
+      : this.msgs.filter(m => (m.subject + m.preview + m.from.name + m.from.address).toLowerCase().includes(q));
     const map = {}; for (const m of list) map[m.id] = this._strip(m);
     return { threads: groupThreads(list), messages: map, errors: [] };
+  }
+  async person(address) {
+    const a = String(address || '').toLowerCase();
+    const m = this.msgs.find(x => String(x.from.address).toLowerCase() === a);
+    return { address: a, name: m ? m.from.name : '', wrote: false, vip: (this.settingsData.vip || []).includes(a), blocked: false, picturesAllowed: !!this.settingsData.loadRemoteImages };
   }
   async openMessage(id) {
     const m = this.msgs.find(x => x.id === id);

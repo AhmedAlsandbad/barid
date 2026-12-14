@@ -289,6 +289,23 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.ok(Object.values(res.messages).some(m => m.subject === 'Tucked away'), 'a message in your own folder is found');
   });
 
+  await t.test('one person\'s mail: everything to and from them, in every folder', async () => {
+    await seeder.append('Projects', await build({ from: 'Far <far@client.test>', to: srv.user, subject: 'Second from Far', text: 'hello again', date: new Date() }));
+    await seeder.append('INBOX', await build({ from: 'Someone Else <else@client.test>', to: srv.user, subject: 'Not Far', text: 'far@client.test is mentioned only in the text', date: new Date() }));
+    const res = await svc.search('with:far@client.test');
+    const subjects = Object.values(res.messages).map(m => m.subject).sort();
+    assert.deepStrictEqual(subjects, ['Second from Far', 'Tucked away']);
+  });
+
+  await t.test('pictures load by themselves from people you have written to', async () => {
+    assert.strictEqual(svc.person('sara@client.test').wrote, true, 'Sara got the quote earlier');
+    assert.strictEqual(svc.person('sara@client.test').picturesAllowed, true);
+    assert.strictEqual(svc.person('stranger@nowhere.test').picturesAllowed, false, 'strangers stay blocked');
+    await svc.setSettings({ picturesFromPeopleYouWrite: false });
+    assert.strictEqual(svc.person('sara@client.test').picturesAllowed, false, 'the setting turns it off');
+    await svc.setSettings({ picturesFromPeopleYouWrite: true });
+  });
+
   await t.test('removing the account forgets it locally only', async () => {
     const before = await seeder.status('INBOX', { messages: true });
     await svc.removeAccount(account.id);

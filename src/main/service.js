@@ -54,6 +54,9 @@ const DEFAULT_SETTINGS = {
   markReadOnOpen: true,
   pinnedIds: [],
   loadRemoteImages: false,
+  picturesFromPeopleYouWrite: true,
+  notificationPreview: true,
+  openAtLogin: false,
   trustedSenders: [],
   notifications: true,
   conversationView: true,
@@ -704,12 +707,15 @@ class MailService extends EventEmitter {
 
   _learnContacts(messages) {
     const contacts = this.config.get('contacts');
-    const mine = new Set(this.config.get('accounts').map(a => a.email));
+    const mine = new Set(this.config.get('accounts').map(a => String(a.email || '').toLowerCase()));
     for (const m of messages) {
+      // mail you sent tells Barid who you really write to, not just who writes to you
+      const fromMe = !m.from || mine.has((m.from.address || '').toLowerCase());
       for (const a of [m.from, ...(m.to || []), ...(m.cc || [])]) {
-        if (!a || !a.address || mine.has(a.address) || /no-?reply|mailer-daemon|notifications?@/i.test(a.address)) continue;
-        const cur = contacts[a.address] || { name: '', count: 0 };
-        contacts[a.address] = { name: a.name || cur.name, count: cur.count + 1, last: Math.max(cur.last || 0, m.date || 0) };
+        const addr = String((a && a.address) || '').trim().toLowerCase();
+        if (!addr || mine.has(addr) || /no-?reply|mailer-daemon|notifications?@/i.test(addr)) continue;
+        const cur = contacts[addr] || { name: '', count: 0 };
+        contacts[addr] = { name: a.name || cur.name, count: cur.count + 1, last: Math.max(cur.last || 0, m.date || 0), ...((cur.wrote || (fromMe && a !== m.from)) ? { wrote: true } : {}) };
       }
     }
     const entries = Object.entries(contacts);
@@ -719,6 +725,23 @@ class MailService extends EventEmitter {
     } else {
       this.config.set('contacts', contacts);
     }
+  }
+
+  /** Whether an email's pictures load by themselves: everyone, people you chose, or people you write to. */
+  _picturesAllowed(address) {
+    const s = this.settings();
+    if (s.loadRemoteImages || (s.trustedSenders || []).includes(address)) return true;
+    if (s.picturesFromPeopleYouWrite === false) return false;
+    const c = (this.config.get('contacts') || {})[address];
+    return !!(c && c.wrote);
+  }
+
+  /** What Barid knows about one person, for the card at the top of their mail. */
+  person(address) {
+    const a = String(address || '').toLowerCase();
+    const c = (this.config.get('contacts') || {})[a] || {};
+    const s = this.settings();
+    return { address: a, name: c.name || '', wrote: !!c.wrote, vip: (s.vip || []).includes(a), blocked: (s.blockedSenders || []).includes(a), picturesAllowed: this._picturesAllowed(a) };
   }
 
   suggestContacts(prefix) {
@@ -993,7 +1016,7 @@ class MailService extends EventEmitter {
       date: parsed.date ? parsed.date.getTime() : summary.date,
       html: body.html,
       remoteCount: body.remoteCount,
-      trustedSender: settings.loadRemoteImages || settings.trustedSenders.includes((from.address || '').toLowerCase()),
+      trustedSender: this._picturesAllowed((from.address || '').toLowerCase()),
       text: (parsed.text || '').slice(0, 20000),
       attachments: attachments.filter(a => !a.inline),
       messageId: parsed.messageId || summary.messageId || null,

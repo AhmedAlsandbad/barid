@@ -174,7 +174,7 @@ async function runSearch(q) {
   S.loading = true;
   renderListHead();
   try {
-    const res = await api.call('search', q, S.view.kind === 'folder' ? S.view.accountId : S.accountFilter);
+    const res = await api.call('search', q, S.person ? null : S.view.kind === 'folder' ? S.view.accountId : S.accountFilter);
     applyResult(res);
   } catch (err) {
     toast(cleanErr(err), { error: true });
@@ -189,7 +189,7 @@ export function setView(view) {
   S.renderLimit = 200;
   S.view = view;
   S.selected = null; S.multi.clear(); S.thread = null; S.threadFor = null;
-  S.searchMode = false; S.query = '';
+  S.searchMode = false; S.query = ''; S.person = null;
   S.threads = []; S.messages = {};
   renderAll();
   loadView({ cachedFirst: true });
@@ -383,6 +383,7 @@ async function checkForUpdates() {
 // ---------------------------------------------------------------- list
 
 function viewTitle() {
+  if (S.person) return 'Email with ' + String(S.person.name || S.person.address).split(/[\s@]/)[0];
   if (S.searchMode) return 'Search';
   if (S.view.kind === 'folder') return S.view.name === 'INBOX' ? 'Inbox' : (S.view.name || S.view.path);
   return (BOXES.find(b => b.box === S.view.box) || {}).label || 'Inbox';
@@ -416,7 +417,7 @@ export function renderList() {
   const threads = visibleThreads();
   const searchInput = h('input', {
     id: 'searchInput', placeholder: 'Search mail (from:, has:attachment, is:unread\u2026)', value: S.query, spellcheck: false,
-    oninput: e => { S.query = e.target.value; if (!S.query) { S.searchMode = false; loadView({ silent: true }); } else renderRows(); },
+    oninput: e => { S.query = e.target.value; S.person = null; if (!S.query) { S.searchMode = false; loadView({ silent: true }); } else renderRows(); },
     onkeydown: e => {
       if (e.key === 'Enter' && S.query.trim()) runSearch(S.query.trim());
       if (e.key === 'Escape') { clearSearch(); e.target.blur(); }
@@ -431,7 +432,8 @@ export function renderList() {
       h('button', { class: 'chip' + (!S.accountFilter ? ' on' : ''), onclick: () => { S.accountFilter = null; renderList(); } }, 'All'),
       S.accounts.map(a => h('button', { class: 'chip' + (S.accountFilter === a.id ? ' on' : ''), onclick: () => { S.accountFilter = S.accountFilter === a.id ? null : a.id; renderList(); } },
         h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email))) : null,
-    S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`)) : null,
+    S.person ? personCard(threads.length)
+      : S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`)) : null,
     !navigator.onLine ? h('div', { class: 'banner' }, icon('info'), h('span', null, 'You are offline. Your mail is still here, and Barid catches up when you are back online.'), fixButton('offline', null)) :
     S.errors.length ? h('div', { class: 'banner' }, icon('spam'),
       h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked: ${S.errors.map(e => (acct(e.accountId) || {}).label || 'an account').join(', ')}.`),
@@ -452,7 +454,7 @@ export function renderList() {
 }
 
 function clearSearch() {
-  S.query = ''; S.searchMode = false;
+  S.query = ''; S.searchMode = false; S.person = null;
   renderList();
   loadView({ silent: true });
 }
@@ -587,14 +589,17 @@ function threadRow(t, multiAccount) {
     h('div', { class: 'prev', dir: 'auto' },
       latest.snoozedUntil ? h('span', { class: 'snz' }, `Back ${fmtDate(latest.snoozedUntil, true)} · `) : null,
       latest.preview || '')),
-  h('div', { class: 'hover-actions', onclick: e => e.stopPropagation() },
-    S.view.box === 'snoozed'
-      ? h('button', { class: 'icon-btn', title: 'Unsnooze', onclick: () => act('unsnooze', [t]) }, icon('inbox'))
-      : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
-    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
-    h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive'), h('span', { class: 'tb-label' }, 'Archive')),
-    h('button', { class: 'icon-btn', title: 'Delete (#)', onclick: () => act('trash', [t]) }, icon('trash')))
+  h('div', { class: 'hover-actions', onclick: e => e.stopPropagation(), ondblclick: e => e.stopPropagation() },
+    h('button', { class: 'icon-btn', title: t.unread ? 'Mark as read (u)' : 'Mark as unread (u)', dataset: { act: 'unread' }, onclick: () => act(t.unread ? 'read' : 'unread', [t]) }, icon(t.unread ? 'mailOpen' : 'unread')),
+    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: t.flagged ? 'Remove star (s)' : 'Star (s)', dataset: { act: 'star' }, onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
+    h('button', { class: 'icon-btn', title: 'Archive (e)', dataset: { act: 'archive' }, onclick: () => act('archive', [t]) }, icon('archive')),
+    h('button', { class: 'icon-btn', title: 'Delete (#)', dataset: { act: 'trash' }, onclick: () => act('trash', [t]) }, icon('trash')),
+    h('button', { class: 'icon-btn', title: 'More: move, snooze, rules… (or right-click)', dataset: { act: 'more' }, onclick: e => rowMenu(e.currentTarget, t) }, icon('more')))
   );
+  row.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    rowMenu({ x: e.clientX, y: e.clientY }, t);
+  });
   row.addEventListener('dragstart', e => {
     const threads = S.multi.has(t.id) && S.multi.size > 1 ? selectedThreads() : [t];
     e.dataTransfer.setData('application/x-barid-threads', JSON.stringify({ accountId: t.accountId, ids: idsOf(threads) }));
@@ -843,24 +848,45 @@ function renderReader(loading = false) {
 function messageCard(m, expanded) {
   if (m.error && !m.from) return h('div', { class: 'msg' }, h('div', { class: 'error-box' }, m.error));
   const card = h('div', { class: 'msg' + (expanded ? '' : ' collapsed') });
-  const recipients = [...(m.to || []), ...(m.cc || [])].map(displayName).join(', ');
-  const searchSender = e => {
-    e.stopPropagation();
-    if (!m.from?.address) return;
-    S.query = `from:${m.from.address}`;
-    runSearch(S.query);
-  };
+  const redraw = () => card.replaceWith(messageCard(m, true));
+  const isMe = p => !!p?.address && S.accounts.some(a => sameAddress(a.email, p.address));
+  const nameOf = p => (isMe(p) ? 'me' : displayName(p));
+  const recipients = [...(m.to || []), ...(m.cc || [])];
+  const fromAddr = m.from?.address || '';
+  const openPerson = e => { e.stopPropagation(); if (fromAddr) showPerson(m.from); };
+  const personTitle = fromAddr ? `All email with ${fromAddr}` : '';
+  const msgBtn = (ic, title, run, cls = '') => h('button', { class: 'icon-btn ' + cls, title, onclick: e => { e.stopPropagation(); run(e); } }, icon(ic));
   const head = h('div', { class: 'msg-head' },
-    h('button', { class: 'sender-link', title: m.from?.address ? `Show all mail from ${m.from.address}` : '', onclick: searchSender }, avatar(m.from)),
+    h('button', { class: 'sender-link', title: personTitle, onclick: openPerson }, avatar(m.from, expanded ? 40 : 32)),
     h('div', { class: 'who' },
-      h('div', null, h('button', { class: 'sender-link name', dir: 'auto', title: m.from?.address ? `Show all mail from ${m.from.address}` : '', onclick: searchSender }, displayName(m.from)), m.from?.name ? h('span', { class: 'addr' }, m.from.address) : null),
-      expanded ? h('div', { class: 'to', dir: 'auto' }, recipients ? `To ${recipients}` : '') : h('div', { class: 'snip', dir: 'auto' }, (m.text || '').replace(/\s+/g, ' ').slice(0, 140))),
-    expanded && m.unsubscribe ? h('button', { class: 'chip unsub', title: 'Stop getting these emails', onclick: () => unsubscribe(m) }, icon('unsubscribe'), 'Unsubscribe') : null,
-    expanded && m.from?.address && !S.accounts.some(a => a.email === m.from.address)
-      ? h('button', { class: 'icon-btn vip-btn' + (isVip(m.from) ? ' on' : ''), title: isVip(m.from) ? 'Remove from VIPs' : 'Make a VIP: their mail gets its own list and can notify you on its own', onclick: () => toggleVip(m.from).then(() => { card.replaceWith(messageCard(m, true)); }) }, icon('crown'))
-      : null,
-    h('div', { class: 'date' }, fmtDate(m.date, expanded)));
+      h('div', { class: 'from-line' },
+        h('button', { class: 'sender-link name', dir: 'auto', title: personTitle, onclick: openPerson }, displayName(m.from) || '(unknown sender)'),
+        m.from?.name && fromAddr ? h('span', { class: 'addr' }, fromAddr) : null,
+        isVip(m.from) ? icon('crown', 'vip-mark') : null),
+      expanded
+        ? h('button', { class: 'to-line', dir: 'auto', title: 'Show details', onclick: e => { e.stopPropagation(); m._details = !m._details; redraw(); } },
+          h('span', null, recipients.length ? `to ${recipients.map(nameOf).join(', ')}` : 'to undisclosed recipients'), icon('down', m._details ? 'flip' : ''))
+        : h('div', { class: 'snip', dir: 'auto' }, (m.text || '').replace(/\s+/g, ' ').slice(0, 140))),
+    h('div', { class: 'msg-side' },
+      m.attachments?.length && !expanded ? icon('clip', 'side-clip') : null,
+      h('div', { class: 'date', title: fmtDate(m.date, true) }, fmtDate(m.date, expanded)),
+      expanded && !m.error ? h('div', { class: 'msg-actions' },
+        msgBtn('reply', 'Reply', () => openCompose({ mode: 'reply', message: m, accountId: m.accountId })),
+        recipients.some(p => !isMe(p) && !sameAddress(p.address, fromAddr)) ? msgBtn('replyAll', 'Reply all', () => openCompose({ mode: 'replyAll', message: m, accountId: m.accountId })) : null,
+        msgBtn('forward', 'Forward', () => openCompose({ mode: 'forward', message: m, accountId: m.accountId })),
+        msgBtn('more', 'More', e => messageMenu(e.currentTarget, m, redraw))) : null));
+  if (expanded && m._details) {
+    const row = (label, list) => list && list.length ? h('div', { class: 'd-row' }, h('span', { class: 'd-k' }, label), h('span', { class: 'd-v', dir: 'auto' }, list.map(p => p.name ? `${p.name} <${p.address}>` : p.address).join(', '))) : null;
+    const a = acct(m.accountId) || {};
+    card._details = h('div', { class: 'msg-details' },
+      row('From', m.from ? [m.from] : []), row('Reply to', (m.replyTo || []).filter(r => !sameAddress(r.address, fromAddr))), row('To', m.to), row('Cc', m.cc),
+      h('div', { class: 'd-row' }, h('span', { class: 'd-k' }, 'Date'), h('span', { class: 'd-v' }, new Date(m.date).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))),
+      h('div', { class: 'd-row' }, h('span', { class: 'd-k' }, 'Account'), h('span', { class: 'd-v' }, h('span', { class: 'dot', style: { background: a.color } }), ' ', a.email || '')));
+  }
+  if (expanded && m.unsubscribe) card._unsub = h('div', { class: 'unsub-bar' }, icon('unsubscribe'), h('span', { class: 'grow' }, 'This is a mailing list.'), h('button', { class: 'link-btn', onclick: () => unsubscribe(m) }, 'Unsubscribe'));
   card.appendChild(head);
+  if (card._details) card.appendChild(card._details);
+  if (card._unsub) card.appendChild(card._unsub);
   if (!expanded) {
     card.addEventListener('click', () => card.replaceWith(messageCard(m, true)));
     return card;
@@ -874,7 +900,13 @@ function messageCard(m, expanded) {
     if (m.remoteCount && !allow) {
       bodyEl.appendChild(h('div', { class: 'img-banner' }, icon('image'), h('span', { class: 'grow' }, 'Pictures from the internet are blocked to protect your privacy.'),
         h('button', { class: 'link-btn', onclick: () => { m._allowRemote = true; card.replaceWith(messageCard(m, true)); } }, 'Show'),
-        m.from?.address ? h('button', { class: 'link-btn', onclick: async () => { await api.call('trustSender', m.from.address); m.trustedSender = true; card.replaceWith(messageCard(m, true)); } }, 'Always from this sender') : null));
+        m.from?.address ? h('button', { class: 'link-btn', onclick: async () => { await api.call('trustSender', m.from.address); m.trustedSender = true; card.replaceWith(messageCard(m, true)); } }, 'Always from this sender') : null,
+        h('button', { class: 'link-btn', title: 'Show pictures in every email from now on', onclick: async () => {
+          S.settings = await api.call('setSettings', { loadRemoteImages: true });
+          for (const x of S.thread || []) x.trustedSender = true;
+          renderReader();
+          toast('Pictures now show in every email. You can change this in Settings, Reading.');
+        } }, 'Always for everyone')));
     }
     if (m.offline) bodyEl.appendChild(h('div', { class: 'img-banner' }, icon('info'), h('span', { class: 'grow' }, 'Showing the copy saved on this Mac (you are offline).')));
     if (m._showHeaders && m.headers) bodyEl.appendChild(h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '11px', color: 'var(--muted)', overflowX: 'auto' } }, m.headers));
@@ -893,6 +925,25 @@ function messageCard(m, expanded) {
   }
   card.appendChild(bodyEl);
   return card;
+}
+
+function messageMenu(anchor, m, redraw) {
+  const from = m.from || {};
+  const mine = !from.address || S.accounts.some(a => sameAddress(a.email, from.address));
+  const blocked = (S.settings.blockedSenders || []).includes(from.address);
+  popover(anchor, [
+    ...(from.address ? [
+      { label: `All email with ${displayName(from)}`, icon: 'user', run: () => showPerson(from) },
+      mine ? null : { label: isVip(from) ? 'Remove from VIPs' : 'Make a VIP', icon: 'crown', run: () => toggleVip(from).then(redraw) },
+      { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(from, m.accountId) },
+      { label: 'Copy sender address', icon: 'clip', run: () => navigator.clipboard.writeText(from.address).then(() => toast('Address copied')).catch(() => {}) },
+      mine ? null : { label: blocked ? `Unblock ${from.address}` : 'Block this sender', icon: 'spam', run: () => toggleBlock(from.address) },
+      '-'] : []),
+    { label: 'Print', icon: 'external', run: () => api.printMessage(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: 'Save as PDF', icon: 'download', run: () => api.savePdf(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: 'Export .eml', icon: 'download', run: () => api.exportEml(m.id).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: m._showHeaders ? 'Hide headers' : 'Show headers', icon: 'info', run: () => { m._showHeaders = !m._showHeaders; redraw(); } }
+  ].filter(Boolean), { width: 270 });
 }
 
 async function unsubscribe(m) {
@@ -928,7 +979,9 @@ img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg
   frame.addEventListener('load', () => {
     const d = frame.contentDocument;
     if (!d) return;
-    const fit = () => { frame.style.height = Math.min(Math.max(d.documentElement.scrollHeight, 40), 20000) + 'px'; };
+    // measure the body, not the page: the page is never shorter than the frame, which left a big gap under short emails
+    const fit = () => { const b = d.body; frame.style.height = Math.min(Math.max(b ? Math.max(b.scrollHeight, b.offsetHeight) : d.documentElement.scrollHeight, 24), 20000) + 'px'; };
+    collapseQuote(d, m, fit);
     fit();
     new ResizeObserver(fit).observe(d.body);
     setTimeout(fit, 300);
@@ -943,6 +996,26 @@ img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg
     d.addEventListener('keydown', e => document.dispatchEvent(new KeyboardEvent('keydown', e)));
   });
   return frame;
+}
+
+// Replies carry the whole conversation under them. In a thread you already see it above,
+// so fold the old part behind a small ••• button, like Gmail and Mailbird.
+function collapseQuote(d, m, fit) {
+  if (m._showQuote || !S.thread || S.thread.length < 2) return;
+  const q = d.querySelector('.gmail_quote, .yahoo_quoted, blockquote[type="cite"], .moz-cite-prefix');
+  if (!q || !q.parentNode) return;
+  const before = document.createRange();
+  before.setStart(d.body, 0); before.setEndBefore(q);
+  if (!before.toString().trim()) return; // the quote is all there is: keep it
+  const parts = [q];
+  if (q.classList.contains('moz-cite-prefix') && q.nextElementSibling) parts.push(q.nextElementSibling);
+  parts.forEach(el => { el.style.display = 'none'; });
+  const btn = d.createElement('button');
+  btn.textContent = '•••';
+  btn.title = 'Show the earlier messages';
+  btn.setAttribute('style', 'display:block;margin:8px 0;padding:0 8px;height:18px;line-height:14px;border:1px solid #d9d5cd;border-radius:9px;background:#f2f0ec;color:#55585e;font:600 12px/14px -apple-system,sans-serif;cursor:pointer');
+  btn.addEventListener('click', () => { m._showQuote = true; parts.forEach(el => { el.style.display = ''; }); btn.remove(); fit(); });
+  q.parentNode.insertBefore(btn, q);
 }
 
 function reply(mode) {
@@ -1012,7 +1085,7 @@ export async function act(kind, threads) {
     } else if (kind === 'unread' || kind === 'read') {
       const seen = kind === 'read';
       threads.forEach(t => { t.unread = seen ? 0 : 1; t.messageIds.forEach(id => { if (S.messages[id]) S.messages[id].flags.seen = seen; }); });
-      if (!seen) { S.selected = null; S.thread = null; }
+      if (!seen && threads.some(x => x.id === S.selected)) { S.selected = null; S.thread = null; }
       renderRows(); renderReader();
       await api.call('setFlags', seen ? ids : [threads[0].latestId, ...threads.slice(1).map(t => t.latestId)], { seen });
     } else if (kind === 'unsnooze') {
@@ -1050,12 +1123,9 @@ function moreMenu(anchor, t) {
   const muted = (S.settings.mutedThreads || []).includes(muteKeyOf(latest));
   const m = (S.thread || []).filter(x => !x.error).pop() || {};
   popover(anchor, [
-    { label: blocked ? `Unblock ${from}` : `Block ${from}`, icon: 'spam', run: async () => {
-      const list = S.settings.blockedSenders || [];
-      await api.call('setSettings', { blockedSenders: blocked ? list.filter(x => x !== from) : [...list, from] });
-      toast(blocked ? `${from} unblocked` : `${from} blocked. Their mail goes to Junk.`);
-      loadView({ silent: true });
-    } },
+    from ? { label: `All email with ${displayName(latest.from)}`, icon: 'user', run: () => showPerson(latest.from) } : null,
+    from ? { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(latest.from, t.accountId) } : null,
+    from ? { label: blocked ? `Unblock ${from}` : `Block ${from}`, icon: 'spam', run: () => toggleBlock(from) } : null,
     { label: muted ? 'Unmute this conversation' : 'Mute this conversation', icon: 'clock', run: async () => {
       const list = S.settings.mutedThreads || [];
       const key = muteKeyOf(latest);
@@ -1068,7 +1138,96 @@ function moreMenu(anchor, t) {
     { label: 'Save as PDF', icon: 'download', run: () => api.savePdf(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
     { label: 'Export .eml', icon: 'download', run: () => api.exportEml(m.id || t.latestId).catch(e => toast(cleanErr(e), { error: true })) },
     { label: m._showHeaders ? 'Hide headers' : 'Show headers', icon: 'info', run: () => { m._showHeaders = !m._showHeaders; renderReader(); } }
-  ], { width: 280 });
+  ].filter(Boolean), { width: 280 });
+}
+
+// Right-click on a row (or its ••• button): everything you can do to it, like Mail and Mailbird.
+function rowMenu(anchor, t) {
+  const threads = S.multi.has(t.id) && S.multi.size > 1 ? selectedThreads() : [t];
+  const many = threads.length > 1;
+  const latest = S.messages[t.latestId] || {};
+  const from = latest.from || {};
+  const mine = !from.address || S.accounts.some(a => sameAddress(a.email, from.address));
+  const blocked = (S.settings.blockedSenders || []).includes(from.address);
+  const inTrash = S.view.box === 'trash';
+  const anyUnread = threads.some(x => x.unread);
+  const allStarred = threads.every(x => x.flagged);
+  const openThen = mode => async () => {
+    if (S.selected !== t.id || !S.thread) await openThread(t);
+    if (S.selected === t.id) reply(mode);
+  };
+  popover(anchor, [
+    ...(many ? [{ title: `${threads.length} conversations` }] : [
+      { label: 'Reply', icon: 'reply', hint: 'R', run: openThen('reply') },
+      { label: 'Reply all', icon: 'replyAll', hint: 'A', run: openThen('replyAll') },
+      { label: 'Forward', icon: 'forward', hint: 'F', run: openThen('forward') },
+      '-']),
+    { label: anyUnread ? 'Mark as read' : 'Mark as unread', icon: anyUnread ? 'mailOpen' : 'unread', hint: 'U', run: () => act(anyUnread ? 'read' : 'unread', threads) },
+    { label: allStarred ? 'Remove star' : 'Star', icon: allStarred ? 'starFill' : 'star', hint: 'S', run: () => act('star', threads) },
+    S.view.box === 'snoozed'
+      ? { label: 'Unsnooze', icon: 'inbox', run: () => act('unsnooze', threads) }
+      : { label: 'Snooze…', icon: 'clock', hint: 'B', run: () => snoozeMenu(anchor, threads) },
+    { label: 'Move to…', icon: 'move', hint: 'V', run: () => moveMenu(anchor, threads) },
+    '-',
+    { label: 'Archive', icon: 'archive', hint: 'E', run: () => act('archive', threads) },
+    { label: 'Junk', icon: 'spam', hint: '!', run: () => act('spam', threads) },
+    { label: inTrash ? 'Delete forever' : 'Delete', icon: 'trash', hint: '#', run: () => act(inTrash ? 'deleteForever' : 'trash', threads) },
+    ...(many || !from.address ? [] : [
+      '-',
+      { label: `All email with ${displayName(from)}`, icon: 'user', run: () => showPerson(from) },
+      { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(from, t.accountId) },
+      mine ? null : { label: blocked ? `Unblock ${from.address}` : 'Block this sender', icon: 'spam', run: () => toggleBlock(from.address) }
+    ])
+  ].filter(Boolean), { width: 270 });
+}
+
+const sameAddress = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+function makeRule(person, accountId) {
+  openSettings('rules', null, { rule: { field: 'from', contains: person.address, accountId: accountId || '' } });
+}
+
+async function toggleBlock(address) {
+  const list = S.settings.blockedSenders || [];
+  const blocked = list.includes(address);
+  if (!blocked && !(await api.confirm(`Block ${address}?`, 'Their new email goes straight to Junk. You can unblock them any time.', 'Block'))) return;
+  await api.call('setSettings', { blockedSenders: blocked ? list.filter(x => x !== address) : [...list, address] });
+  toast(blocked ? `${address} unblocked` : `${address} blocked. Their mail goes to Junk.`);
+  loadView({ silent: true });
+}
+
+// ---------------------------------------------------------------- one person's mail
+// Click a sender's name or picture: every email to or from them, in every account.
+export async function showPerson(p) {
+  const address = String(p?.address || '').trim();
+  if (!address) return;
+  closeApp();
+  S.person = { address, name: p.name || '' };
+  S.personInfo = null;
+  S.query = `with:${address}`;
+  S.selected = null; S.thread = null; S.multi.clear();
+  renderList(); renderReader();
+  api.call('person', address).then(info => { if (S.person?.address === address) { S.personInfo = info; renderList(); } }).catch(() => {});
+  await runSearch(S.query);
+}
+
+function personCard(count) {
+  const p = S.person;
+  const info = S.personInfo || {};
+  const name = p.name || info.name || p.address;
+  const vip = isVip(p);
+  return h('div', { class: 'person-card' },
+    avatar({ name, address: p.address }, 46),
+    h('div', { class: 'grow' },
+      h('div', { class: 'pname', dir: 'auto' }, name),
+      name !== p.address ? h('div', { class: 'paddr' }, p.address) : null,
+      h('div', { class: 'pmeta' }, `${count} conversation${count === 1 ? '' : 's'}`, info.wrote ? ' · you have written to them' : '', info.blocked ? ' · blocked' : '')),
+    h('div', { class: 'person-actions' },
+      h('button', { class: 'btn small primary', title: `Write to ${name}`, onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), 'Email'),
+      h('button', { class: 'icon-btn' + (vip ? ' on vip-btn' : ''), title: vip ? 'Remove from VIPs' : 'Make a VIP', onclick: () => toggleVip({ name, address: p.address }).then(() => renderList()) }, icon('crown')),
+      h('button', { class: 'icon-btn', title: 'Make a rule for this sender', onclick: () => makeRule(p, '') }, icon('rules')),
+      h('button', { class: 'icon-btn', title: 'Copy address', onclick: () => { navigator.clipboard.writeText(p.address).then(() => toast('Address copied')).catch(() => {}); } }, icon('clip')),
+      h('button', { class: 'icon-btn', title: 'Close', onclick: clearSearch }, icon('x'))));
 }
 
 function snoozeMenu(anchor, threads) {
@@ -1234,8 +1393,15 @@ async function boot() {
     S.status[st.accountId] = st;
     if (!prev || prev.state !== st.state) renderSidebar();
   });
-  api.on('open-message', id => {
-    const t = S.threads.find(x => x.messageIds.includes(id));
+  api.on('open-message', async id => {
+    let t = S.threads.find(x => x.messageIds.includes(id));
+    // the email may be in the inbox while another folder is on screen
+    if (!t) {
+      closeApp();
+      if (S.view.kind !== 'unified' || S.view.box !== 'inbox' || S.searchMode) { setView({ kind: 'unified', box: 'inbox' }); }
+      await loadView({ silent: true });
+      t = S.threads.find(x => x.messageIds.includes(id));
+    }
     if (t) openThread(t);
   });
   api.on('mailto', url => handleMailto(url));

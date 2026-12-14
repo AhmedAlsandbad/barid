@@ -27,7 +27,7 @@ const API_METHODS = new Set([
   'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking', 'copyToAccount',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
-  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow', 'undoMove', 'refreshAllFolders'
+  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow', 'undoMove', 'refreshAllFolders', 'person'
 ]);
 
 function safeUrl(url) {
@@ -89,11 +89,53 @@ async function notifyNew() {
   const vip = new Set(service.settings().vip || []);
   const onlyVip = service.settings().notifyOnlyVip;
   const fresh = threads.map(t => messages[t.latestId]).filter(m => m && !m.flags.seen && !notified.has(m.id) && !mutedAccounts.has(m.accountId) && Date.now() - m.date < 30 * 60 * 1000 && (!onlyVip || vip.has(m.from && m.from.address)));
-  for (const m of fresh.slice(0, 3)) {
+  const preview = service.settings().notificationPreview !== false;
+  // a burst of mail gets two notifications and one line for the rest, not a pile of banners
+  const shown = fresh.length > 3 ? fresh.slice(0, 2) : fresh;
+  for (const m of shown) {
     notified.add(m.id);
-    const n = new Notification({ title: m.from.name || m.from.address, subtitle: m.subject || '(no subject)', body: m.preview || '', silent: false });
-    n.on('click', () => { if (win) { win.show(); win.focus(); send('open-message', m.id); } });
+    const n = new Notification({
+      title: (m.from && (m.from.name || m.from.address)) || 'New email', subtitle: m.subject || '(no subject)', body: preview ? (m.preview || '') : '', silent: false,
+      // buttons on the banner itself (macOS shows them when banners are set to Alerts, or under Options)
+      actions: process.platform === 'darwin' ? [{ type: 'button', text: 'Mark as read' }, { type: 'button', text: 'Archive' }] : []
+    });
+    n.on('click', () => showMessage(m.id));
+    n.on('action', (_e, index) => {
+      const done = index === 1 ? service.archive([m.id]) : service.setFlags([m.id], { seen: true });
+      Promise.resolve(done).then(() => { send('mail-changed', {}); countUnread(); }).catch(e => log.write('error', 'notification action', e));
+    });
     n.show();
+  }
+  if (fresh.length > shown.length) {
+    const rest = fresh.slice(shown.length);
+    for (const m of rest) notified.add(m.id);
+    const names = [...new Set(rest.map(m => (m.from && (m.from.name || m.from.address)) || '').filter(Boolean))].slice(0, 3).join(', ');
+    const n = new Notification({ title: `${rest.length} more new emails`, body: preview ? names : '', silent: true });
+    n.on('click', () => showMessage(null));
+    n.show();
+  }
+}
+
+// Open at login: Barid starts quietly in the menu bar and keeps checking mail, with no window
+function applyLoginItem(s) {
+  if (process.platform !== 'darwin' || !app.isPackaged) return;
+  const want = !!s.openAtLogin;
+  try {
+    if (app.getLoginItemSettings().openAtLogin !== want) app.setLoginItemSettings({ openAtLogin: want, openAsHidden: true });
+  } catch (e) { log.write('error', 'login item', e); }
+}
+
+// opens Barid on one email (or on the inbox), even when its window was closed
+let pendingOpen;
+function showMessage(id) {
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+    if (id) send('open-message', id);
+    else send('command', 'go-inbox');
+  } else {
+    pendingOpen = id || '';
+    createWindow();
   }
 }
 
@@ -213,7 +255,7 @@ function wireService() {
     send('folders-changed', list);
     if (list.some(c => c.inView)) send('mail-changed', { fromServer: true });
   });
-  service.on('settings', s => { webApps.setCustomApps(s.customApps); applyTheme(); send('settings', s); syncTray(); });
+  service.on('settings', s => { webApps.setCustomApps(s.customApps); applyTheme(); send('settings', s); syncTray(); applyLoginItem(s); });
   service.on('unread', () => countUnread());
   service.on('snooze-woke', list => {
     send('mail-changed', {});
@@ -258,6 +300,12 @@ function wireService() {
 }
 
 function registerIpc() {
+  ipcMain.on('renderer:ready', () => {
+    if (pendingOpen === undefined) return;
+    const id = pendingOpen;
+    pendingOpen = undefined;
+    if (id) setTimeout(() => send('open-message', id), 300);
+  });
   const allowedFiles = new Set();
   ipcMain.handle('api', async (_e, method, args) => {
     if (!API_METHODS.has(method)) throw new Error(`Unknown method ${method}`);
@@ -572,7 +620,10 @@ if (!app.requestSingleInstanceLock()) {
     wireService();
     registerIpc();
     menu();
-    createWindow();
+    // started by the Mac at login: stay in the menu bar and check mail, open the window when asked
+    const atLogin = process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin;
+    if (!atLogin || !service.settings().openAtLogin) createWindow();
+    applyLoginItem(service.settings());
     service.startWatching().catch(() => {});
     // opening Barid brings every folder up to date (after the first screen has drawn)
     setTimeout(() => refreshAll(60 * 1000), 4000);
