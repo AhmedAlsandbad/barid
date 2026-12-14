@@ -408,6 +408,20 @@ class MailAccount extends EventEmitter {
     }
   }
 
+  /**
+   * A cheap look at one folder: how many messages, the next UID, how many are unread and,
+   * where the server keeps one, a counter that moves whenever anything in it changes.
+   */
+  async folderStatus(path) {
+    const c = await this.client();
+    // STATUS on the folder this connection has open can answer from the session's old view;
+    // a NOOP first makes the server report what changed since
+    if (c.mailbox && c.mailbox.path === path) await c.noop();
+    const st = await c.status(path, { messages: true, uidNext: true, unseen: true, highestModseq: true });
+    if (!st) throw new Error(`No status for ${path}`);
+    return { messages: st.messages || 0, uidNext: st.uidNext || 0, unseen: st.unseen || 0, modseq: st.highestModseq ? String(st.highestModseq) : '' };
+  }
+
   /** Keep a second connection idling on INBOX; emits 'inbox-changed' when mail arrives. */
   async watch() {
     if (this.closed || this.watcher) return;

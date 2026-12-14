@@ -20,6 +20,7 @@ npm install
 npm run demo        # the app with made-up mail, no accounts needed
 npm test            # unit tests, run them before every pull request
 npm run test:imap   # engine tests against a local Dovecot server (Linux, needs dovecot and root)
+npm run test:ui     # drives the real window against that practice server (Linux, needs xvfb too)
 ```
 
 - Keep pull requests small and about one thing, and say in the description what a user would notice before and after.

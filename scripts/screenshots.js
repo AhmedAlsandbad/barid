@@ -26,6 +26,14 @@ async function launch(env) {
   win.on('pageerror', e => errors.push(String(e)));
   // sender photos ask Gravatar and favicon services, which answer 404 when there is no photo; that's expected
   win.on('console', m => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(m.text()); });
+  // a red error message in the window is a failure too, not just a console error
+  await win.evaluate(() => {
+    new MutationObserver(list => {
+      for (const r of list) for (const n of r.addedNodes) {
+        if (n.classList && n.classList.contains('toast') && n.classList.contains('err')) console.error(`Error message shown: ${n.textContent}`);
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
   await win.setViewportSize({ width: 1360, height: 840 });
   await win.emulateMedia({ colorScheme: null }); // follow the app's own theme setting
   return { app, win, errors };
@@ -203,7 +211,8 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await pause(300);
     if (!(await win.locator('.compose').isHidden())) errors.push('Send did not hide the message for undo');
     await shot('18-undo-send.png');
-    await win.locator('.toast button', { hasText: 'Undo' }).last().click();
+    // the scheduling toast also has an Undo button for a few seconds: press the one on "Sending in…"
+    await win.locator('.toast', { hasText: 'Sending in' }).locator('button', { hasText: 'Undo' }).click();
     await pause(300);
     if (!(await win.locator('.compose').isVisible())) errors.push('Undo did not bring the message back');
     allErrors.push(...errors);

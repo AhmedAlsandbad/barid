@@ -89,8 +89,19 @@ export function cleanErr(err) {
   return String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
+// many changes can arrive at once (a rule, a phone, a full sync): refresh once, then once more if needed
+let quietLoad = null;
+let quietAgain = false;
+function refreshQuietly() {
+  if (quietLoad) { quietAgain = true; return; }
+  quietLoad = loadView({ silent: true, skipSame: true }).finally(() => {
+    quietLoad = null;
+    if (quietAgain) { quietAgain = false; refreshQuietly(); }
+  });
+}
+
 let loadSeq = 0;
-export async function loadView({ silent = false, cachedFirst = false } = {}) {
+export async function loadView({ silent = false, cachedFirst = false, skipSame = false } = {}) {
   const seq = ++loadSeq;
   if (S.searchMode && S.query) return runSearch(S.query);
   if (S.view.kind === 'unified' && S.view.box === 'scheduled') {
@@ -105,8 +116,13 @@ export async function loadView({ silent = false, cachedFirst = false } = {}) {
       const cached = await api.call('loadView', S.view, { cachedOnly: true });
       if (seq === loadSeq && Object.keys(cached.messages).length) applyResult(cached);
     }
-    const res = await api.call('loadView', S.view);
+    const viewKey = JSON.stringify(S.view);
+    const since = skipSame && S.viewSig && S.viewSig.key === viewKey ? S.viewSig.sig : undefined;
+    const res = await api.call('loadView', S.view, since ? { since } : {});
     if (seq !== loadSeq) return;
+    S.viewSig = res.sig ? { key: viewKey, sig: res.sig } : null;
+    // nothing changed since the last look: keep the list as it is, no redraw, no flicker
+    if (res.unchanged) { S.lastSync = Date.now(); return; }
     applyResult(res);
     S.lastSync = Date.now();
     // read the newest conversations ahead of time so they open instantly
@@ -194,6 +210,14 @@ function renderAppsNav() {
   ];
 }
 
+// unread counts give a small bump when they go up, so new mail is easy to spot in a folder
+const lastCounts = new Map();
+function countBadge(key, n) {
+  const before = lastCounts.get(key);
+  lastCounts.set(key, n);
+  return h('span', { class: 'count' + (before !== undefined && n > before ? ' bump' : '') }, n);
+}
+
 function renderSidebar() {
   const sb = $('sidebar');
   fill(sb, 
@@ -207,7 +231,7 @@ function renderSidebar() {
         if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
         if (b.box === 'gatekeeper' && !(S.settings.gatekeeper && S.settings.gatekeeper.on) && !active) return null;
         return h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
-          icon(b.icon), h('span', { class: 'label' }, b.label), count ? h('span', { class: 'count' }, count) : null);
+          icon(b.icon), h('span', { class: 'label' }, b.label), count ? countBadge('box:' + b.box, count) : null);
       }),
       (S.settings.snippets || []).length ? [
         h('h6', null, 'Snippets'),
@@ -259,7 +283,7 @@ function renderAccountNav(a) {
     },
     icon('chevron', 'chev'), h('span', { class: 'dot', style: { background: a.color } }),
     h('span', { class: 'label' }, a.label || a.email),
-    st.state === 'error' ? h('span', { class: 'acct-err', title: st.error }, '!') : (inbox && inbox.unseen ? h('span', { class: 'count' }, inbox.unseen) : null)),
+    st.state === 'error' ? h('span', { class: 'acct-err', title: st.error }, '!') : (inbox && inbox.unseen ? countBadge('acct:' + a.id, inbox.unseen) : null)),
     open ? folders.map(f => folderNavItem(a, f)) : null,
     open && st.state === 'error' ? h('div', { class: 'acct-err', style: { padding: '2px 12px 6px 32px' } }, st.error, ' ', fixButton(st.error, a.id)) : null
   ];
@@ -290,7 +314,7 @@ function folderNavItem(a, f, inFavorites = false) {
   },
   meta.color ? h('span', { class: 'dot', style: { background: meta.color } }) : icon(SPECIAL_ICON[f.specialUse] || 'folder'),
   h('span', { class: 'label' }, folderLabel(f) + (inFavorites && S.accounts.length > 1 ? ` · ${a.label || a.email}` : '')),
-  f.unseen && f.specialUse !== '\\Sent' && f.specialUse !== '\\Trash' ? h('span', { class: 'count' }, f.unseen) : null);
+  f.unseen && f.specialUse !== '\\Sent' && f.specialUse !== '\\Trash' ? countBadge('f:' + a.id + '|' + f.path, f.unseen) : null);
   item.addEventListener('contextmenu', e => { e.preventDefault(); folderMenu(e.currentTarget, a, f); });
   item.addEventListener('dragover', e => { e.preventDefault(); item.classList.add('drop-target'); });
   item.addEventListener('dragleave', () => item.classList.remove('drop-target'));
@@ -300,9 +324,8 @@ function folderNavItem(a, f, inFavorites = false) {
     try {
       const data = JSON.parse(e.dataTransfer.getData('application/x-barid-threads') || '{}');
       if (!data.ids || !data.ids.length) return;
-      if (data.accountId === a.id) await api.call('moveTo', data.ids, f.path);
-      else await api.call('copyToAccount', data.ids, a.id, f.path, true);
-      toast(`Moved to ${folderLabel(f)}`);
+      if (data.accountId === a.id) undoable(`Moved to ${folderLabel(f)}`, await api.call('moveTo', data.ids, f.path));
+      else { await api.call('copyToAccount', data.ids, a.id, f.path, true); toast(`Moved to ${folderLabel(f)}`); }
       loadView({ silent: true });
     } catch (err) { toast(cleanErr(err), { error: true }); }
   });
@@ -340,8 +363,8 @@ function renderSidebarFoot() {
   if (!foot) return;
   fill(foot, 
     h('button', { class: 'icon-btn', title: 'Settings (⌘,)', onclick: () => openSettings() }, icon('settings')),
-    h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh')),
-    h('span', { class: 'sync-note' }, S.loading ? 'Checking mail…' : (S.lastSync ? `Updated ${fmtDate(S.lastSync)}` : ''))
+    h('button', { class: 'icon-btn refresh-btn' + (S.loading || S.refreshingAll ? ' spinning' : ''), title: 'Check for new mail', onclick: () => refresh() }, icon('refresh')),
+    h('span', { class: 'sync-note' }, S.loading ? 'Checking mail…' : S.refreshingAll ? 'Updating every folder…' : (S.lastSync ? `Updated ${fmtDate(S.lastSync)}` : ''))
   );
   const u = S.update || {};
   if (u.state === 'ready') {
@@ -382,7 +405,7 @@ function renderListHead() {
     S.threads.some(t => t.unread) && !S.searchMode
       ? h('button', { class: 'btn small', title: 'Mark every conversation here as read', onclick: () => act('read', S.threads.filter(t => t.unread)) }, 'Mark all read')
       : null,
-    h('button', { class: 'icon-btn', title: 'Check for new mail', onclick: () => refresh() }, icon('refresh'))
+    h('button', { class: 'icon-btn refresh-btn' + (S.loading || S.refreshingAll ? ' spinning' : ''), title: 'Check for new mail', onclick: () => refresh() }, icon('refresh'))
   );
   const bar = $('loadingBar');
   if (bar) bar.classList.toggle('hidden', !S.loading);
@@ -415,6 +438,7 @@ export function renderList() {
       fixButton(S.errors[0].error, S.errors[0].accountId)) : null,
     h('div', { class: 'list', id: 'list', tabIndex: 0, onwheel: onListWheel, onscroll: e => {
       const el = e.currentTarget;
+      if (el.scrollTop > 0) pull.lastScroll = Date.now();
       if (el.scrollTop + el.clientHeight > el.scrollHeight - 600 && S.renderLimit < visibleThreads().length) {
         S.renderLimit += 300;
         const top = el.scrollTop;
@@ -458,6 +482,22 @@ function renderScheduled(list) {
 /** A message taken back from the outbox, ready to edit again. */
 export function draftToCompose(d) {
   return { mode: 'new', restore: d, accountId: d.accountId };
+}
+
+// what the list showed last time, so new mail can slide in and a new folder can fade in
+const shown = { key: '', ids: new Set() };
+function markArrivals(list) {
+  const key = JSON.stringify(S.view) + '|' + (S.searchMode ? S.query : '');
+  const rows = [...list.querySelectorAll('.row[data-id]')];
+  if (key !== shown.key) {
+    list.classList.remove('enter'); void list.offsetWidth; list.classList.add('enter');
+  } else if (shown.ids.size) {
+    // new mail lands near the top; rows loaded further down as you scroll just appear
+    const fresh = rows.slice(0, 20).filter(r => !shown.ids.has(r.dataset.id));
+    if (fresh.length <= 6) for (const r of fresh) r.classList.add('arrived');
+  }
+  shown.key = key;
+  shown.ids = new Set(rows.map(r => r.dataset.id));
 }
 
 function renderRows() {
@@ -509,6 +549,7 @@ function renderRows() {
     frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Loading all your mail\u2026 ${S.sync.loaded.toLocaleString()} of ${S.sync.total.toLocaleString()} messages so far.`));
   }
   fill(list, frag);
+  markArrivals(list);
 }
 
 const isVip = p => !!(p && p.address && (S.settings.vip || []).includes(p.address));
@@ -597,7 +638,47 @@ function endSwipe(commit) {
   if (t) act(kind === 'read' ? (t.unread ? 'read' : 'unread') : kind, [t]);
 }
 
+// Pull down at the top of the list to check for new mail, like on a phone.
+const pull = { y: 0, timer: null, el: null, lastScroll: 0 };
+const PULL_AT = 64;
+function onPull(e) {
+  const list = e.currentTarget;
+  if (swipe.row || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return false;
+  // only once the list has come to rest at the top, so a fast scroll up doesn't set it off
+  const resting = Date.now() - pull.lastScroll > 280;
+  if (!(pull.y > 0 || (list.scrollTop <= 0 && e.deltaY < 0 && resting))) return false;
+  e.preventDefault();
+  pull.y = Math.max(0, Math.min(110, pull.y - e.deltaY * 0.4));
+  drawPull();
+  clearTimeout(pull.timer);
+  pull.timer = setTimeout(releasePull, 170);
+  return true;
+}
+function drawPull(state) {
+  const pane = $('listPane');
+  if (!pane) return;
+  if (!pull.el || !pull.el.isConnected) { pull.el = h('div', { class: 'pull' }, h('span', { class: 'pull-icon' }, icon('refresh')), h('span', { class: 'pull-text' })); pane.appendChild(pull.el); }
+  const armed = pull.y >= PULL_AT;
+  pull.el.className = 'pull' + (pull.y > 2 || state ? ' show' : '') + (armed ? ' armed' : '') + (state ? ' ' + state : '');
+  pull.el.style.setProperty('--pull', (state === 'busy' ? PULL_AT : pull.y) + 'px');
+  pull.el.querySelector('.pull-text').textContent = state === 'busy' ? 'Checking for new mail' : armed ? 'Release to check for new mail' : 'Pull to check for new mail';
+  const list = $('list');
+  if (!list) return;
+  // the list slides down and the circle sits in the gap it leaves
+  pull.el.style.top = list.offsetTop + 'px';
+  const gap = state === 'busy' ? PULL_AT * 0.5 : pull.y * 0.5;
+  list.style.transform = gap > 0 ? `translateY(${gap}px)` : '';
+}
+async function releasePull() {
+  const go = pull.y >= PULL_AT;
+  pull.y = 0;
+  if (!go) { drawPull(); return; }
+  drawPull('busy');
+  try { await refresh(); } finally { pull.y = 0; drawPull(); }
+}
+
 function onListWheel(e) {
+  if (onPull(e)) return;
   if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2 && !swipe.row) return;
   const row = swipe.row || e.target.closest('.row[data-id]');
   if (!row || row.classList.contains('sched')) return;
@@ -900,6 +981,15 @@ function dropThreads(threads) {
   } else { renderRows(); renderReader(); }
 }
 
+// a message that offers to put the mail back where it was, for a slip of the finger
+function undoable(text, token) {
+  if (typeof token !== 'string') { toast(text); return; }
+  toast(text, { action: 'Undo', ms: 7000, onAction: async () => {
+    try { await api.call('undoMove', token); toast('Put back'); } catch (err) { toast(cleanErr(err), { error: true }); }
+    refreshQuietly();
+  } });
+}
+
 export async function act(kind, threads) {
   if (!threads.length) return;
   const ids = idsOf(threads);
@@ -911,8 +1001,8 @@ export async function act(kind, threads) {
       toast('Deleted forever');
     } else if (kind === 'archive' || kind === 'trash' || kind === 'spam') {
       removeThreads(threads);
-      await api.call(kind, ids);
-      toast(kind === 'archive' ? `Archived ${threads.length > 1 ? threads.length + ' conversations' : ''}`.trim() : kind === 'trash' ? 'Moved to Trash' : 'Marked as junk');
+      const token = await api.call(kind, ids);
+      undoable(kind === 'archive' ? `Archived ${threads.length > 1 ? threads.length + ' conversations' : ''}`.trim() : kind === 'trash' ? 'Moved to Trash' : 'Marked as junk', token);
     } else if (kind === 'star') {
       const on = !threads.every(t => t.flagged);
       threads.forEach(t => { t.flagged = on; });
@@ -1015,7 +1105,7 @@ async function moveMenu(anchor, threads) {
   const items = (S.folders[accountId] || []).filter(f => f.path !== fromPath && f.specialUse !== '\\Flagged' && f.specialUse !== '\\All')
     .map(f => ({ label: folderLabel(f), icon: SPECIAL_ICON[f.specialUse] || 'folder', run: async () => {
       removeThreads(threads);
-      try { await api.call('moveTo', idsOf(threads), f.path); toast(`Moved to ${folderLabel(f)}`); } catch (err) { toast(cleanErr(err), { error: true }); loadView({ silent: true }); }
+      try { undoable(`Moved to ${folderLabel(f)}`, await api.call('moveTo', idsOf(threads), f.path)); } catch (err) { toast(cleanErr(err), { error: true }); loadView({ silent: true }); }
     } }));
   for (const other of S.accounts.filter(x => x.id !== accountId)) {
     if (!S.folders[other.id]) await loadFolders(other.id);
@@ -1032,8 +1122,22 @@ async function moveMenu(anchor, threads) {
 }
 
 export async function refresh() {
+  const all = refreshEveryFolder();
   await loadView();
   for (const a of S.accounts) if (S.expanded.has(a.id) || !S.folders[a.id]) loadFolders(a.id);
+  await all;
+}
+
+// the refresh button also catches up every folder, not only the one on screen
+async function refreshEveryFolder() {
+  if (S.refreshingAll || !S.accounts.length) return;
+  S.refreshingAll = true;
+  renderListHead(); renderSidebarFoot();
+  try { await api.call('refreshAllFolders'); } catch { /* the view itself still refreshed */ }
+  S.refreshingAll = false;
+  S.lastSync = Date.now();
+  renderListHead(); renderSidebarFoot();
+  refreshQuietly();
 }
 
 // ---------------------------------------------------------------- keyboard
@@ -1114,7 +1218,16 @@ async function boot() {
   await reloadAccounts();
   if (S.accounts.length) loadView({ cachedFirst: true });
 
-  api.on('mail-changed', () => loadView({ silent: true }));
+  api.on('mail-changed', () => refreshQuietly());
+  // unread counts for any folder that changed on the server, without asking for the whole list again
+  api.on('folders-changed', list => {
+    let touched = false;
+    for (const c of list || []) {
+      const f = (S.folders[c.accountId] || []).find(x => x.path === c.path);
+      if (f && (f.unseen !== c.unseen || f.total !== c.total)) { f.unseen = c.unseen; f.total = c.total; touched = true; }
+    }
+    if (touched) renderSidebar();
+  });
   api.on('settings', s => { applySettings(s); renderRows(); });
   api.on('account-status', st => {
     const prev = S.status[st.accountId];
@@ -1148,16 +1261,16 @@ async function boot() {
   const pending = await api.takeMailto();
   if (pending) handleMailto(pending);
 
-  // every minute while you're using Barid (cheap: only changes are downloaded), every 3 minutes otherwise
+  // a safety net only: the Inbox updates the moment mail arrives and every other folder is
+  // checked by the mail engine, so a full look is needed just every few minutes
   setInterval(() => {
     if (!S.accounts.length || S.searchMode) return;
-    const busy = document.hasFocus();
-    if (busy || Date.now() - S.lastSync > 3 * 60 * 1000) loadView({ silent: true });
+    if (Date.now() - S.lastSync > 4 * 60 * 1000) refreshQuietly();
   }, 60 * 1000);
   // back online after Wi-Fi drops or changes: reconnect straight away
-  window.addEventListener('online', () => { renderList(); if (S.accounts.length) api.call('reconnect').then(() => loadView({ silent: true })).catch(() => {}); });
+  window.addEventListener('online', () => { renderList(); if (S.accounts.length) api.call('reconnect').then(() => refreshQuietly()).catch(() => {}); });
   window.addEventListener('offline', () => renderList());
-  window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) loadView({ silent: true }); });
+  window.addEventListener('focus', () => { if (S.accounts.length && Date.now() - S.lastSync > 60 * 1000 && !S.searchMode) refreshQuietly(); });
 }
 
 window.addEventListener('error', e => window.barid.log('error', `${e.message} at ${e.filename || ''}:${e.lineno || ''}`));

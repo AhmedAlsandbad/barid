@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const EVENTS = ['account-status', 'mail-changed', 'settings', 'command', 'open-message', 'mailto', 'outbox', 'scheduled-sent', 'update', 'app-badge', 'rules-paused'];
+const EVENTS = ['account-status', 'mail-changed', 'settings', 'command', 'open-message', 'mailto', 'outbox', 'scheduled-sent', 'update', 'app-badge', 'rules-paused', 'folders-changed'];
 
 contextBridge.exposeInMainWorld('barid', {
   call: (method, ...args) => ipcRenderer.invoke('api', method, args),

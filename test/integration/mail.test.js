@@ -197,6 +197,98 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     svc.setSettings({ rules: [] });
   });
 
+  await t.test('folders other than the Inbox update by themselves', async () => {
+    // the window shows Archive; mail lands there from another device
+    const folder = { kind: 'folder', accountId: account.id, path: 'Archive' };
+    const before = await svc.loadView(folder);
+    svc.setActiveView(folder);
+    await svc._checkFolders({ wide: true }); // first look: nothing changed yet
+    const unreadBefore = (await seeder.status('Archive', { unseen: true })).unseen;
+    await seeder.append('Archive', await build({ from: 'lina@team.test', to: srv.user, subject: 'Filed from my phone', text: 'Archived on the go.' }));
+    const changed = await svc._checkFolders();
+    const hit = changed.find(c => c.accountId === account.id && c.path === 'Archive');
+    assert.ok(hit, 'the Archive change is noticed');
+    assert.ok(hit.inView, 'it is the folder on screen, so the window refreshes');
+    assert.strictEqual(hit.unseen, unreadBefore + 1, 'its unread count comes along');
+    const after = await svc.loadView(folder);
+    assert.strictEqual(Object.keys(after.messages).length, Object.keys(before.messages).length + 1);
+    assert.ok(Object.values(after.messages).some(m => m.subject === 'Filed from my phone'));
+
+    // a folder that isn't on screen only reports its count, and deletions are noticed too
+    svc.setActiveView({ kind: 'unified', box: 'inbox' });
+    const lock = await seeder.getMailboxLock('Archive');
+    try { await seeder.messageDelete({ subject: 'Filed from my phone' }); } finally { lock.release(); }
+    const again = await svc._checkFolders({ wide: true });
+    const gone = again.find(c => c.path === 'Archive');
+    assert.ok(gone && !gone.inView && gone.unseen === unreadBefore, 'the deletion is noticed without refreshing a view that does not show it');
+    assert.deepStrictEqual(await svc._checkFolders({ wide: true }), [], 'nothing reported when nothing changed');
+  });
+
+  await t.test('a refresh with nothing new sends nothing back', async () => {
+    const inbox = { kind: 'unified', box: 'inbox' };
+    const first = await svc.loadView(inbox);
+    assert.ok(first.sig && first.threads.length);
+    const same = await svc.loadView(inbox, { since: first.sig });
+    assert.strictEqual(same.unchanged, true);
+    assert.strictEqual(same.threads, undefined, 'no list is sent when nothing changed');
+    await seeder.append('INBOX', await build({ from: 'omar@team.test', to: srv.user, subject: 'One more thing', text: 'Bring the slides.' }));
+    const changed = await svc.loadView(inbox, { since: first.sig });
+    assert.ok(!changed.unchanged && Object.values(changed.messages).some(m => m.subject === 'One more thing'));
+  });
+
+  await t.test('opening Barid brings every folder up to date', async () => {
+    await seeder.mailboxCreate('Projects').catch(() => {});
+    await seeder.append('Projects', await build({ from: 'dana@team.test', to: srv.user, subject: 'Q2 plan', text: 'Draft attached soon.' }));
+    await seeder.append('Junk', await build({ from: 'promo@spam.test', to: srv.user, subject: 'You won', text: 'Click.' }));
+    const reported = [];
+    svc.on('folders-changed', list => reported.push(...list));
+    const n = await svc.refreshAllFolders();
+    assert.ok(n >= 6, `every folder was looked at (${n})`);
+    const cache = svc.cache.get(account.id);
+    assert.ok(Object.values(cache.Projects.messages).some(m => m.subject === 'Q2 plan'), 'a folder never opened is loaded');
+    assert.ok(Object.values(cache.Junk.messages).some(m => m.subject === 'You won'));
+    assert.ok(reported.some(c => c.path === 'Projects' && c.unseen === 1), 'its unread count reaches the sidebar');
+    // opening the folder now shows its mail straight from what was loaded, before any server trip
+    const quick = await svc.loadView({ kind: 'folder', accountId: account.id, path: 'Projects' }, { cachedOnly: true });
+    assert.ok(Object.values(quick.messages).some(m => m.subject === 'Q2 plan'));
+    svc.removeAllListeners('folders-changed');
+  });
+
+  await t.test('the cache is saved whole, even right before quitting', async () => {
+    svc._saveCache(account.id);
+    svc._flushCaches();
+    const file = svc._cacheFile(account.id);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.ok(saved.INBOX && Object.keys(saved.INBOX.messages).length > 0);
+    assert.ok(!fs.existsSync(file + '.tmp'), 'no half-written file is left behind');
+  });
+
+  await t.test('archiving can be undone, and the mail goes back where it was', async () => {
+    await seeder.append('INBOX', await build({ from: 'Undo <undo@client.test>', to: srv.user, subject: 'Oops archived', text: 'Bring me back.', date: new Date() }));
+    const v = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    const id = Object.values(v.messages).find(m => m.subject === 'Oops archived').id;
+    const token = await svc.archive([id]);
+    assert.strictEqual(typeof token, 'string', 'archiving returns something to undo it with');
+    const where = async subject => {
+      const found = [];
+      for (const box of ['INBOX', 'Archive']) {
+        const lock = await seeder.getMailboxLock(box);
+        try { for await (const m of seeder.fetch('1:*', { envelope: true })) if (m.envelope.subject === subject) found.push(box); } finally { lock.release(); }
+      }
+      return found;
+    };
+    assert.deepStrictEqual(await where('Oops archived'), ['Archive']);
+    await svc.undoMove(token);
+    assert.deepStrictEqual(await where('Oops archived'), ['INBOX']);
+    await assert.rejects(svc.undoMove(token), /no longer/, 'the same undo only works once');
+  });
+
+  await t.test('search looks in every folder when there is no All Mail', async () => {
+    await seeder.append('Projects', await build({ from: 'Far <far@client.test>', to: srv.user, subject: 'Tucked away', text: 'zebracrossing is the word', date: new Date() }));
+    const res = await svc.search('zebracrossing');
+    assert.ok(Object.values(res.messages).some(m => m.subject === 'Tucked away'), 'a message in your own folder is found');
+  });
+
   await t.test('removing the account forgets it locally only', async () => {
     const before = await seeder.status('INBOX', { messages: true });
     await svc.removeAccount(account.id);

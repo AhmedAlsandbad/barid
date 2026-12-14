@@ -608,3 +608,30 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
 .rescue-error { text-align: left; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; font-size: 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2, rgba(127,127,127,.12)); margin: 0 0 18px; user-select: text; }
 .rescue-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .help.warn { color: var(--danger, #c0392b); }
+
+/* first-run tiles: the small add-account tiles stack icon over name at a fixed height;
+   on the welcome screen they lie flat (icon, name, arrow) and grow with their text */
+.welcome .provider { flex-direction: row; height: auto; min-height: 72px; }
+/* the privacy line sits on the blue panel, so it needs light text, not the grey used elsewhere */
+.welcome p.welcome-privacy { margin: 0; color: rgba(234,246,251,.82); }
+
+/* ---- motion: refresh, pull to refresh, new mail, counts ---- */
+.refresh-btn.spinning svg { animation: spin .9s linear infinite; }
+.refresh-btn.spinning { color: var(--accent); }
+.pull { position: absolute; left: 0; right: 0; top: 52px; z-index: 3; display: flex; align-items: flex-start; justify-content: center; gap: 8px; height: 0; overflow: visible; pointer-events: none; color: var(--muted); font-size: 12px; font-weight: 500; opacity: 0; transition: opacity .15s; }
+.pull.show { opacity: 1; }
+.pull .pull-icon, .pull .pull-text { transform: translateY(calc(var(--pull, 0px) * .25 - 13px)); transition: transform .12s ease-out; }
+.pull .pull-text { line-height: 26px; }
+.pull .pull-icon { display: inline-flex; width: 26px; height: 26px; border-radius: 50%; align-items: center; justify-content: center; background: var(--raised); border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+.pull .pull-icon svg { width: 15px; height: 15px; transform: rotate(calc(var(--pull, 0px) * 4deg)); transition: transform .08s linear; }
+.pull.armed { color: var(--accent); }
+.pull.armed .pull-icon { border-color: var(--accent); }
+.pull.busy .pull-icon svg { animation: spin .8s linear infinite; }
+.list { transition: transform .22s cubic-bezier(.2,.8,.25,1); }
+.list.enter { animation: listIn .2s ease-out; }
+@keyframes listIn { from { opacity: 0; transform: translateY(6px); } }
+.row.arrived { animation: arrive .45s cubic-bezier(.2,.8,.25,1); }
+@keyframes arrive { from { opacity: 0; transform: translateY(-10px); background: var(--accent-soft); } 60% { opacity: 1; background: var(--accent-soft); } }
+.count.bump { display: inline-block; animation: bump .5s cubic-bezier(.3,1.6,.5,1); }
+@keyframes bump { 0% { transform: scale(1); } 35% { transform: scale(1.35); } 100% { transform: scale(1); } }
+.nav-item { transition: background-color .15s, color .15s; }
