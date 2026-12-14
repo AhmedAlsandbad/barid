@@ -21,6 +21,14 @@ test('search operators become IMAP criteria', () => {
   assert.deepStrictEqual(plain.or[0], { subject: 'hello world' });
 });
 
+test('with: finds mail to or from one person', () => {
+  const q = parseSearchQuery('with:far@client.test');
+  assert.deepStrictEqual(q.or, [{ from: 'far@client.test' }, { to: 'far@client.test' }, { cc: 'far@client.test' }]);
+  assert.strictEqual(q.text, undefined);
+  const words = parseSearchQuery('with:far@client.test invoice');
+  assert.strictEqual(words.text, 'invoice', 'other words still narrow it down');
+});
+
 const { muteKey } = require('../../src/main/service');
 test('mute key ignores Re:/Fwd: prefixes', () => {
   assert.strictEqual(

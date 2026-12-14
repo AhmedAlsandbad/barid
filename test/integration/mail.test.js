@@ -289,6 +289,67 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.ok(Object.values(res.messages).some(m => m.subject === 'Tucked away'), 'a message in your own folder is found');
   });
 
+  await t.test('one person\'s mail: everything to and from them, in every folder', async () => {
+    await seeder.append('Projects', await build({ from: 'Far <far@client.test>', to: srv.user, subject: 'Second from Far', text: 'hello again', date: new Date() }));
+    await seeder.append('INBOX', await build({ from: 'Someone Else <else@client.test>', to: srv.user, subject: 'Not Far', text: 'far@client.test is mentioned only in the text', date: new Date() }));
+    const res = await svc.search('with:far@client.test');
+    const subjects = Object.values(res.messages).map(m => m.subject).sort();
+    assert.deepStrictEqual(subjects, ['Second from Far', 'Tucked away']);
+  });
+
+  await t.test('pictures load by themselves from people you have written to', async () => {
+    assert.strictEqual(svc.person('sara@client.test').wrote, true, 'Sara got the quote earlier');
+    assert.strictEqual(svc.person('sara@client.test').picturesAllowed, true);
+    assert.strictEqual(svc.person('stranger@nowhere.test').picturesAllowed, false, 'strangers stay blocked');
+    await svc.setSettings({ picturesFromPeopleYouWrite: false });
+    assert.strictEqual(svc.person('sara@client.test').picturesAllowed, false, 'the setting turns it off');
+    await svc.setSettings({ picturesFromPeopleYouWrite: true });
+  });
+
+  await t.test('subscriptions: list the newsletters, unsubscribe in one click, filter the rest', async () => {
+    // the sender's one-click page is played by a stand-in, so nothing leaves this computer
+    const hits = [];
+    const realFetch = global.fetch;
+    global.fetch = async (u, opts = {}) => { hits.push({ url: String(u), method: opts.method, body: opts.body }); return { ok: true, status: 200 }; };
+    t.after(() => { global.fetch = realFetch; });
+    const url = 'https://unsubscribe.shop.test/stop?u=1';
+    for (let i = 0; i < 3; i++) {
+      await seeder.append('INBOX', await build({ from: 'Deals <deals@shop.test>', to: srv.user, subject: `Sale ${i}`, text: 'Big sale', date: new Date(Date.now() - i * 86400e3),
+        headers: { 'List-Unsubscribe': `<${url}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } }));
+    }
+    for (let i = 0; i < 2; i++) {
+      await seeder.append('INBOX', await build({ from: 'Paper <news@paper.test>', to: srv.user, subject: `Issue ${i}`, text: 'Read all about it', date: new Date(Date.now() - i * 3600e3), headers: { Precedence: 'bulk', 'List-Unsubscribe': '<mailto:leave@paper.test?subject=stop>' } }));
+    }
+    await svc.loadView({ kind: 'unified', box: 'inbox' });
+    let subs = svc.subscriptions();
+    const deals = subs.find(x => x.address === 'deals@shop.test');
+    assert.ok(deals, 'the shop newsletter is listed');
+    assert.strictEqual(deals.count, 3);
+    assert.strictEqual(deals.neverOpened, true);
+    assert.ok(deals.canUnsubscribe);
+    assert.ok(!subs.some(x => x.address === 'sara@client.test'), 'people are not newsletters');
+
+    const res = await svc.unsubscribe(deals.unsubscribeId);
+    assert.strictEqual(res.done, 'one-click');
+    assert.strictEqual(hits.length, 1);
+    assert.strictEqual(hits[0].url, url);
+    assert.strictEqual(hits[0].method, 'POST');
+    assert.strictEqual(hits[0].body, 'List-Unsubscribe=One-Click');
+    subs = svc.subscriptions();
+    assert.ok(subs.find(x => x.address === 'deals@shop.test').unsubscribedAt, 'Barid remembers it unsubscribed');
+
+    const out = await svc.filterSender('news@paper.test', 'folder');
+    assert.strictEqual(out.moved, 2, 'both issues left the inbox');
+    const boxes = (await svc.folders(account.id)).map(f => f.path);
+    assert.ok(boxes.some(p => /Newsletters$/.test(p)), 'a Newsletters folder was made');
+    const st = await seeder.status(boxes.find(p => /Newsletters$/.test(p)), { messages: true });
+    assert.strictEqual(st.messages, 2);
+    assert.deepStrictEqual(svc.subscriptions().find(x => x.address === 'news@paper.test').filter.action, 'move');
+    assert.strictEqual(svc.settings().rules.filter(r => r.contains === 'news@paper.test').length, 1, 'one rule, not a pile of them');
+    await svc.filterSender('news@paper.test', 'none');
+    assert.strictEqual(svc.settings().rules.filter(r => r.contains === 'news@paper.test').length, 0, 'filtering can be stopped');
+  });
+
   await t.test('removing the account forgets it locally only', async () => {
     const before = await seeder.status('INBOX', { messages: true });
     await svc.removeAccount(account.id);

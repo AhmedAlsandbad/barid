@@ -7,6 +7,8 @@ const { EventEmitter } = require('events');
 const { groupThreads } = require('./threads');
 const { sanitizeEmail, textToHtml } = require('./sanitize');
 const { DEFAULT_SETTINGS } = require('./service');
+const { classify } = require('./smart');
+const { listSubscriptions } = require('./subscriptions');
 
 const H = 3600 * 1000;
 
@@ -25,7 +27,7 @@ function build(now) {
       id, accountId, path: extra.path || 'INBOX', uid, gmThreadId: extra.thread || null, messageId: `m${uid}@demo`,
       inReplyTo: extra.reply || null, references: extra.reply ? [extra.reply] : [], subject, from, to: [{ name: 'You', address: accounts.find(a => a.id === accountId).email }], cc: [],
       date: now - hoursAgo * H, flags: { seen: !!extra.seen, flagged: !!extra.flagged, answered: false, draft: false },
-      hasAttachments: !!extra.attach, size: 2000, preview, _body: body, _attach: extra.attach || []
+      hasAttachments: !!extra.attach, bulk: !!extra.bulk, size: 2000, preview, _body: body, _attach: extra.attach || []
     });
     return `m${uid}@demo`;
   };
@@ -55,6 +57,23 @@ function build(now) {
     '<div dir="rtl">السلام عليكم،<br>كم يوم ياخذ الشحن للدمام؟ وهل فيه دفع عند الاستلام؟<br>شكراً</div>');
   add('w', 50, { name: 'LinkedIn', address: 'messages-noreply@linkedin.example' }, 'You appeared in 34 searches this week', 'See who is looking at your profile and how you compare with others in Telecom sales.',
     '<p>You appeared in 34 searches this week.</p>', { seen: true });
+  // newsletters, so the Subscriptions page and the filters have something to show
+  const lists = [
+    ['p', 'ShopNow Deals', 'deals@shopnow.example', ['Flash sale: up to 70% off headphones', 'Your weekend deals are here', 'Last chance: free delivery ends tonight'], 9, 0],
+    ['w', 'Telecom Weekly', 'newsletter@telecomweekly.example', ['5G in the Gulf: what changed this quarter', 'Fibre prices are falling', 'Who is buying private networks'], 6, 3],
+    ['p', 'FoodRun', 'offers@foodrun.example', ['20% off your next order', 'New restaurants near you', 'Free delivery all week'], 12, 0],
+    ['s', 'Store Growth Tips', 'hello@storegrowth.example', ['3 ways to bring back abandoned carts', 'Write product pages that sell'], 4, 1],
+    ['p', 'Learn Daily', 'digest@learndaily.example', ['Today: negotiation basics', 'Today: reading a P&L'], 8, 0],
+    ['w', 'Events Hub', 'info@eventshub.example', ['GITEX week: your invitation', 'Webinar: AI for sales teams'], 3, 2]
+  ];
+  for (const [accountId, name, address, subjects, n, opened] of lists) {
+    for (let i = 0; i < n; i++) {
+      const subject = subjects[i % subjects.length];
+      add(accountId, 60 + i * 70 + address.length, { name, address }, subject, `${subject}. Open to read more, or unsubscribe at the bottom.`,
+        `<p>${subject}.</p><p>You are getting this because you signed up for ${name}.</p>`, { seen: i < opened, bulk: true });
+    }
+  }
+  for (const m of msgs) if (/linkedin|emirates/.test(m.from.address)) m.bulk = true;
   return { accounts, msgs };
 }
 
@@ -111,7 +130,7 @@ class DemoService extends EventEmitter {
 
   async loadView(view) {
     let list = this.msgs.filter(m => !this.snoozed[m.id]);
-    if (view.kind === 'folder') list = list.filter(m => m.accountId === view.accountId && (view.path === 'INBOX' || m.path === view.path));
+    if (view.kind === 'folder') list = list.filter(m => m.accountId === view.accountId && m.path === view.path);
     else if (view.box === 'flagged') list = list.filter(m => m.flags.flagged);
     else if (view.box === 'unread') list = list.filter(m => !m.flags.seen);
     else if (view.box === 'snoozed') list = this.msgs.filter(m => this.snoozed[m.id]).map(m => ({ ...m, snoozedUntil: this.snoozed[m.id] }));
@@ -119,23 +138,56 @@ class DemoService extends EventEmitter {
     else if (view.box === 'vip') list = list.filter(m => (this.settingsData.vip || []).includes(m.from.address));
     else if (view.box === 'attachments') list = list.filter(m => m.hasAttachments);
     else if (['drafts', 'trash', 'archive'].includes(view.box)) list = list.filter(m => m.path === view.box[0].toUpperCase() + view.box.slice(1));
+    else if (view.kind !== 'folder') list = list.filter(m => m.path === 'INBOX');
     const map = {};
     for (const m of list) map[m.id] = this._strip(m);
     this.emit('unread', this.msgs.filter(m => !m.flags.seen).length);
-    return { threads: groupThreads(list), messages: map, errors: [] };
+    const threads = groupThreads(list);
+    for (const t of threads) t.category = classify({ from: t.from, subject: t.subject, bulk: t.bulk });
+    return { threads, messages: map, errors: [] };
+  }
+  subscriptions() {
+    const s = this.settingsData;
+    return listSubscriptions(this.msgs, { mine: this.accountsList.map(a => a.email), unsubscribed: s.unsubscribed || {}, blocked: s.blockedSenders || [], rules: s.rules || [] });
+  }
+  async filterSender(address, action, { accountIds } = {}) {
+    const rules = require('./rules');
+    const a = String(address).toLowerCase();
+    const keep = (this.settingsData.rules || []).filter(r => !(r.field === 'from' && String(r.contains).toLowerCase() === a));
+    if (action === 'none') { this.setSettings({ rules: keep }); return { moved: 0, rules: [] }; }
+    const made = (accountIds || this.accountsList.map(x => x.id)).map(accountId => rules.clean({ field: 'from', contains: a, action: action === 'folder' ? 'move' : action, folder: action === 'folder' ? 'Newsletters' : '', accountId }));
+    this.setSettings({ rules: [...keep, ...made] });
+    // the demo keeps the mail and only changes its folder, so the sender stays on the page
+    let moved = 0;
+    for (const m of this.msgs) {
+      if (String(m.from.address).toLowerCase() !== a || m.path !== 'INBOX') continue;
+      if (action === 'read') { if (!m.flags.seen) { m.flags.seen = true; moved += 1; } continue; }
+      m.path = { folder: 'Newsletters', archive: 'Archive', trash: 'Trash' }[action];
+      moved += 1;
+    }
+    this.emit('changed', {});
+    return { moved, rules: made };
   }
   async search(text) {
-    const q = String(text).toLowerCase();
-    const list = this.msgs.filter(m => (m.subject + m.preview + m.from.name + m.from.address).toLowerCase().includes(q));
+    const q = String(text).toLowerCase().trim();
+    const w = q.match(/^with:(\S+)/);
+    const list = w
+      ? this.msgs.filter(m => [m.from, ...(m.to || [])].some(p => p && String(p.address).toLowerCase() === w[1]))
+      : this.msgs.filter(m => (m.subject + m.preview + m.from.name + m.from.address).toLowerCase().includes(q));
     const map = {}; for (const m of list) map[m.id] = this._strip(m);
     return { threads: groupThreads(list), messages: map, errors: [] };
+  }
+  async person(address) {
+    const a = String(address || '').toLowerCase();
+    const m = this.msgs.find(x => String(x.from.address).toLowerCase() === a);
+    return { address: a, name: m ? m.from.name : '', wrote: false, vip: (this.settingsData.vip || []).includes(a), blocked: false, picturesAllowed: !!this.settingsData.loadRemoteImages };
   }
   async openMessage(id) {
     const m = this.msgs.find(x => x.id === id);
     if (!m) throw new Error('Not found');
     if (this.settingsData.markReadOnOpen) m.flags.seen = true;
     const body = /<[a-z]/i.test(m._body) ? sanitizeEmail(m._body) : { html: textToHtml(m._body), remoteCount: 0 };
-    return { id, accountId: m.accountId, subject: m.subject, from: m.from, to: m.to, cc: [], replyTo: [], date: m.date, html: body.html, remoteCount: body.remoteCount, trustedSender: false, text: m.preview, attachments: m._attach.map((a, index) => ({ index, ...a, inline: false })), messageId: m.messageId, references: m.references, flags: m.flags, unsubscribe: /linkedin|emirates/.test(m.from.address) ? { oneClick: true, mail: false, web: true } : null };
+    return { id, accountId: m.accountId, subject: m.subject, from: m.from, to: m.to, cc: [], replyTo: [], date: m.date, html: body.html, remoteCount: body.remoteCount, trustedSender: false, text: m.preview, attachments: m._attach.map((a, index) => ({ index, ...a, inline: false })), messageId: m.messageId, references: m.references, flags: m.flags, unsubscribe: m.bulk ? { oneClick: true, mail: false, web: true } : null };
   }
   async openThread(ids) { const list = ids.map(id => this.msgs.find(m => m.id === id)).filter(Boolean).sort((a, b) => a.date - b.date); return Promise.all(list.map(m => this.openMessage(m.id))); }
   trustSender() { return true; }
@@ -154,7 +206,12 @@ class DemoService extends EventEmitter {
   scheduleSend(draft, at) { const id = 'o' + Date.now(); this.outbox[id] = { id, at, draft }; this.emit('outbox', this.listScheduled()); return { id, at }; }
   cancelScheduled(id) { const o = this.outbox[id]; delete this.outbox[id]; this.emit('outbox', this.listScheduled()); return o ? o.draft : null; }
   async sendScheduledNow(id) { delete this.outbox[id]; this.emit('outbox', this.listScheduled()); return true; }
-  async unsubscribe() { await new Promise(r => setTimeout(r, 300)); return { done: 'one-click' }; }
+  async unsubscribe(id) {
+    await new Promise(r => setTimeout(r, 300));
+    const m = this.msgs.find(x => x.id === id);
+    if (m) this.setSettings({ unsubscribed: { ...(this.settingsData.unsubscribed || {}), [m.from.address.toLowerCase()]: { at: Date.now(), how: 'one-click' } } });
+    return { done: 'one-click' };
+  }
   deleteForever(ids) { return this._remove(ids); }
   async emptyTrash() { const n = this.msgs.filter(m => m.path === 'Trash').length; this.msgs = this.msgs.filter(m => m.path !== 'Trash'); this.emit('changed', {}); return n; }
   reorderAccount() { return this.listAccounts(); }

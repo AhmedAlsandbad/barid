@@ -12,6 +12,7 @@ const smtp = require('./smtp');
 const oauth = require('./oauth');
 const { JsonStore, SecretStore } = require('./store');
 const { unsubscribeInfo, parseMailto } = require('./unsubscribe');
+const { listSubscriptions } = require('./subscriptions');
 const { classify } = require('./smart');
 const { detectProvider, guessCustom, PROVIDERS } = require('./presets');
 const rules = require('./rules');
@@ -54,12 +55,16 @@ const DEFAULT_SETTINGS = {
   markReadOnOpen: true,
   pinnedIds: [],
   loadRemoteImages: false,
+  picturesFromPeopleYouWrite: true,
+  notificationPreview: true,
+  openAtLogin: false,
   trustedSenders: [],
   notifications: true,
   conversationView: true,
   oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' }, yahoo: { clientId: '', clientSecret: '' } },
   composeDraft: null,
   blockedSenders: [],
+  unsubscribed: {},
   mutedThreads: [],
   defaultAccountId: '',
   quietHours: null,
@@ -704,12 +709,15 @@ class MailService extends EventEmitter {
 
   _learnContacts(messages) {
     const contacts = this.config.get('contacts');
-    const mine = new Set(this.config.get('accounts').map(a => a.email));
+    const mine = new Set(this.config.get('accounts').map(a => String(a.email || '').toLowerCase()));
     for (const m of messages) {
+      // mail you sent tells Barid who you really write to, not just who writes to you
+      const fromMe = !m.from || mine.has((m.from.address || '').toLowerCase());
       for (const a of [m.from, ...(m.to || []), ...(m.cc || [])]) {
-        if (!a || !a.address || mine.has(a.address) || /no-?reply|mailer-daemon|notifications?@/i.test(a.address)) continue;
-        const cur = contacts[a.address] || { name: '', count: 0 };
-        contacts[a.address] = { name: a.name || cur.name, count: cur.count + 1, last: Math.max(cur.last || 0, m.date || 0) };
+        const addr = String((a && a.address) || '').trim().toLowerCase();
+        if (!addr || mine.has(addr) || /no-?reply|mailer-daemon|notifications?@/i.test(addr)) continue;
+        const cur = contacts[addr] || { name: '', count: 0 };
+        contacts[addr] = { name: a.name || cur.name, count: cur.count + 1, last: Math.max(cur.last || 0, m.date || 0), ...((cur.wrote || (fromMe && a !== m.from)) ? { wrote: true } : {}) };
       }
     }
     const entries = Object.entries(contacts);
@@ -719,6 +727,23 @@ class MailService extends EventEmitter {
     } else {
       this.config.set('contacts', contacts);
     }
+  }
+
+  /** Whether an email's pictures load by themselves: everyone, people you chose, or people you write to. */
+  _picturesAllowed(address) {
+    const s = this.settings();
+    if (s.loadRemoteImages || (s.trustedSenders || []).includes(address)) return true;
+    if (s.picturesFromPeopleYouWrite === false) return false;
+    const c = (this.config.get('contacts') || {})[address];
+    return !!(c && c.wrote);
+  }
+
+  /** What Barid knows about one person, for the card at the top of their mail. */
+  person(address) {
+    const a = String(address || '').toLowerCase();
+    const c = (this.config.get('contacts') || {})[a] || {};
+    const s = this.settings();
+    return { address: a, name: c.name || '', wrote: !!c.wrote, vip: (s.vip || []).includes(a), blocked: (s.blockedSenders || []).includes(a), picturesAllowed: this._picturesAllowed(a) };
   }
 
   suggestContacts(prefix) {
@@ -993,7 +1018,7 @@ class MailService extends EventEmitter {
       date: parsed.date ? parsed.date.getTime() : summary.date,
       html: body.html,
       remoteCount: body.remoteCount,
-      trustedSender: settings.loadRemoteImages || settings.trustedSenders.includes((from.address || '').toLowerCase()),
+      trustedSender: this._picturesAllowed((from.address || '').toLowerCase()),
       text: (parsed.text || '').slice(0, 20000),
       attachments: attachments.filter(a => !a.inline),
       messageId: parsed.messageId || summary.messageId || null,
@@ -1312,23 +1337,83 @@ class MailService extends EventEmitter {
     const parsed = await this._parsed(id);
     const info = unsubscribeInfo(parsed.headerLines);
     if (!info) throw new Error('This email has no unsubscribe link.');
+    const sender = String(((parsed.from && parsed.from.value && parsed.from.value[0]) || {}).address || ((this._findSummary(id) || {}).from || {}).address || '').toLowerCase();
+    const remember = how => {
+      if (sender) this.setSettings({ unsubscribed: { ...(this.settings().unsubscribed || {}), [sender]: { at: Date.now(), how } } });
+      return { done: how };
+    };
     if (info.oneClick) {
       const res = await fetch(info.http, {
         method: 'POST', redirect: 'follow', signal: AbortSignal.timeout(15000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click'
-      });
-      if (res.ok) return { done: 'one-click' };
+      }).catch(() => null);
+      if (res && res.ok) return remember('one-click');
     }
     if (info.mailto) {
       const m = parseMailto(info.mailto);
       if (/^[^@\s]+@[^@\s]+$/.test(m.address)) {
         const { accountId } = splitId(id);
         await this.send({ accountId, to: [{ address: m.address }], subject: m.subject, text: m.body, html: `<p>${m.body.replace(/[<>&]/g, '')}</p>`, noLearn: true });
-        return { done: 'email' };
+        return remember('email');
       }
     }
-    if (info.http) { await this.openExternal(info.http); return { done: 'browser' }; }
+    if (info.http) { await this.openExternal(info.http); return remember('browser'); }
     throw new Error('The sender did not accept the request. Try the link at the bottom of the email.');
+  }
+
+  // ---------- subscriptions ----------
+
+  /** Every newsletter and mailing list in the mail Barid has, one line per sender. */
+  subscriptions() {
+    const all = [];
+    for (const accountId of this.accounts.keys()) {
+      const c = this.cache.get(accountId) || {};
+      for (const folder of Object.keys(c)) for (const m of Object.values((c[folder] && c[folder].messages) || {})) all.push(m);
+    }
+    const s = this.settings();
+    return listSubscriptions(all, {
+      mine: this.config.get('accounts').map(a => a.email),
+      unsubscribed: s.unsubscribed || {}, blocked: s.blockedSenders || [], rules: s.rules || []
+    });
+  }
+
+  /**
+   * Filter one sender from now on, and tidy what is already in the inbox:
+   * 'folder' moves their mail to a Newsletters folder (made if missing), 'archive', 'read' or 'trash'.
+   * 'none' stops filtering them. Returns how many emails moved and the rules made.
+   */
+  async filterSender(address, action, { accountIds, folderName = 'Newsletters' } = {}) {
+    const a = String(address || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+$/.test(a)) throw new Error('That is not an email address.');
+    const keep = (this.settings().rules || []).filter(r => !(r.field === 'from' && String(r.contains || '').trim().toLowerCase() === a));
+    if (action === 'none') { this.setSettings({ rules: keep }); return { moved: 0, rules: [] }; }
+    if (!['folder', 'archive', 'read', 'trash'].includes(action)) throw new Error('Choose what to do with their email.');
+    const ids = (accountIds && accountIds.length ? accountIds : [...this.accounts.keys()]).filter(id => this.accounts.has(id));
+    const made = [];
+    for (const accountId of ids) {
+      let folder = '';
+      if (action === 'folder') {
+        const named = list => (list || []).find(f => String(f.name || '').toLowerCase() === folderName.toLowerCase() || String(f.path || '').toLowerCase() === folderName.toLowerCase());
+        const found = named(await this.folders(accountId).catch(() => [])) || named(await this.createFolder(accountId, folderName));
+        folder = found ? found.path : folderName;
+      }
+      made.push(rules.clean({ field: 'from', contains: a, action: action === 'folder' ? 'move' : action, folder, accountId, enabled: true }));
+    }
+    this.setSettings({ rules: [...keep, ...made] });
+    let moved = 0;
+    let firstError = null;
+    for (const r of made) {
+      try { moved += await this.runRuleNow(r); } catch (err) { firstError = firstError || err; continue; }
+      // read the folder the mail went to, so the sender stays on the Subscriptions page
+      const acc = this.accounts.get(r.accountId);
+      const dest = r.action === 'move' ? r.folder
+        : r.action === 'archive' ? (await acc.folderFor('\\Archive').catch(() => null)) || (await acc.folderFor('\\All').catch(() => null))
+          : r.action === 'trash' ? await acc.folderFor('\\Trash').catch(() => null) : null;
+      if (dest) await this._syncFolder(r.accountId, dest, 200, { previews: false }).catch(() => {});
+    }
+    // the rule is saved either way; say so if the mail already there could not be moved
+    if (firstError && !moved) throw new Error(`New email will be filtered, but the email already there could not be moved: ${friendlyError(firstError)}`);
+    return { moved, rules: made };
   }
 
   // ---------- send later ----------

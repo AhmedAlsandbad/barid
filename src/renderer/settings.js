@@ -258,8 +258,9 @@ const TABS = [
   ['about', 'About', 'info']
 ];
 
-export function openSettings(tab = 'accounts', accountId = null) {
+export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
   let current = tab;
+  let ruleDraft = opts.rule || null; // filled in from an email's "Make a rule"
   const nav = h('nav');
   const pane = h('div', { class: 'pane' });
   const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), onclick: () => { current = k; accountId = null; drawNav(); draw(); } }, icon(ic), h('span', { class: 'label' }, label))));
@@ -607,6 +608,15 @@ export function openSettings(tab = 'accounts', accountId = null) {
     };
     action.addEventListener('change', syncForm);
     account.addEventListener('change', syncForm);
+    if (ruleDraft) {
+      fieldSel.value = ruleDraft.field || 'from';
+      text.value = ruleDraft.contains || '';
+      if (ruleDraft.accountId) account.value = ruleDraft.accountId;
+      if (ruleDraft.action) action.value = ruleDraft.action;
+      ruleDraft = null;
+      syncForm();
+      setTimeout(() => { text.closest('.rule-form')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); text.focus(); text.select(); }, 60);
+    }
     const add = h('button', { class: 'btn primary', onclick: async () => {
       if (!text.value.trim()) { text.focus(); return toast('Type what the email should contain'); }
       if (action.value === 'move' && !folder.value) return toast('Pick a folder');
@@ -656,6 +666,7 @@ export function openSettings(tab = 'accounts', accountId = null) {
         h('span', null, 'Right'), swipeSel('swipeRight', s.swipeRight ?? 'read')), 'On a trackpad or Magic Mouse, like Mail on the Mac.'),
       toggle('Dark background for emails in dark mode', s.darkMessages !== false, v => save({ darkMessages: v }), 'Turn off to always see emails on white, the way the sender designed them.'),
       toggle('Show pictures from the internet in every email', s.loadRemoteImages, v => save({ loadRemoteImages: v }), 'Off is safer: senders can tell when you open their email if pictures load.'),
+      s.loadRemoteImages ? null : toggle('Always show pictures from people you write to', s.picturesFromPeopleYouWrite !== false, v => save({ picturesFromPeopleYouWrite: v }), 'People you have sent email to are trusted, so their pictures load by themselves.'),
       field('Senders whose pictures always show', list),
       h('h3', { style: { marginTop: '22px' } }, 'Open tracking'),
       h('div', { class: 'help', style: { color: 'var(--muted)', marginBottom: '8px' } },
@@ -734,6 +745,8 @@ export function openSettings(tab = 'accounts', accountId = null) {
       h('h3', null, 'Notifications'),
       toggle('Notify me about new mail in the inbox', s.notifications, v => save({ notifications: v })),
       toggle('Only notify me about mail from VIPs', s.notifyOnlyVip, v => save({ notifyOnlyVip: v }), `${(s.vip || []).length} VIP${(s.vip || []).length === 1 ? '' : 's'}. Open a message and press the crown to add someone.`),
+      toggle('Show the first line of the email', s.notificationPreview !== false, v => save({ notificationPreview: v }), 'Turn off to see only who it is from, for example when you share your screen.'),
+      window.barid.platform === 'darwin' ? toggle('Open Barid when you log in', !!s.openAtLogin, v => save({ openAtLogin: v }), 'It opens in the background, so new mail and notifications arrive from the start of your day.') : null,
       window.barid.platform === 'darwin' ? toggle('Show Barid in the menu bar', s.menuBar !== false, v => save({ menuBar: v }), 'A small envelope at the top of the screen with your unread count, the newest unread email and New Message.') : null,
       h('div', { class: 'note' }, 'Barid also puts the unread count on its Dock icon, and lets you know when snoozed mail comes back.'),
       h('h3', { style: { marginTop: '22px' } }, 'Quiet hours'),

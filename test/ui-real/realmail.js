@@ -76,7 +76,7 @@ async function until(what, fn, ms = 15000) {
     await win.waitForLoadState('load');
     await win.setViewportSize({ width: 1360, height: 840 });
     const errors = [];
-    win.on('pageerror', e => errors.push(String(e)));
+    win.on('pageerror', e => { errors.push(String(e)); console.log('  window error:', e.stack || String(e)); });
     win.on('console', m => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(m.text()); });
     await win.evaluate(() => {
       new MutationObserver(list => {
@@ -168,14 +168,21 @@ async function until(what, fn, ms = 15000) {
     console.log('Pull to refresh');
     await win.evaluate(() => {
       window.__sawBusy = false;
-      new MutationObserver(() => { if (document.querySelector('.pull.busy')) window.__sawBusy = true; }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+      window.__pullSaid = '';
+      new MutationObserver(() => {
+        if (document.querySelector('.pull.busy')) window.__sawBusy = true;
+        const done = document.querySelector('.pull.done .pull-text');
+        if (done) window.__pullSaid = done.textContent;
+      }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
     });
     await win.locator('#list').hover();
     await pause(400);
     for (let i = 0; i < 8; i++) { await win.mouse.wheel(0, -40); await pause(20); }
-    check(await until('the pull shows', async () => win.locator('.pull.show').count(), 3000).catch(() => false), 'pulling down at the top shows the refresh circle');
+    check(await until('the pull shows', async () => win.locator('.pull.show').count(), 3000).catch(() => false), 'pulling down at the top brings down the envelope');
+    await shot('real-pull');
     check(await until('pull refreshes', async () => win.evaluate(() => window.__sawBusy), 3000).catch(() => false), 'letting go checks for new mail');
-    check(await until('pull settles', async () => !(await win.locator('.pull.show').count()), 20000).catch(() => false), 'the circle goes away when it is done');
+    check(await until('pull reports', async () => win.evaluate(() => /caught up|new email/.test(window.__pullSaid)), 20000).catch(() => false), 'when it is done it says what it found');
+    check(await until('pull settles', async () => !(await win.locator('.pull.show').count()), 20000).catch(() => false), 'the envelope goes away when it is done');
 
     console.log('Move to a folder');
     await row('Logo drafts').click();
@@ -224,6 +231,86 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.compose .split-main').click();
     const sentReply = await until('the reply arrived', async () => srv.received.find(m => /Re: Quote request/.test(m.parsed.subject || '')), 20000).catch(() => null);
     check(Boolean(sentReply), 'the reply is delivered with Re: in the subject');
+
+    console.log('Row buttons and right-click');
+    await win.keyboard.press('Escape').catch(() => {});
+    await until('compose closed', async () => !(await win.locator('.compose').count()), 8000).catch(() => {});
+    await until('order row is back', async () => rowCount('Your order shipped'));
+    await row('Your order shipped').hover();
+    const boxes = await win.locator('.row', { hasText: 'Your order shipped' }).first().locator('.hover-actions .icon-btn').evaluateAll(els => els.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right]; }));
+    check(boxes.length >= 4 && boxes.every((b, i) => i === 0 || b[0] >= boxes[i - 1][1] - 0.5), 'the buttons on a row sit side by side without covering each other');
+    await shot('real-hover');
+    const seenNow = (await has('INBOX', 'Your order shipped')).seen;
+    await win.locator('.row', { hasText: 'Your order shipped' }).first().locator('.hover-actions [data-act="unread"]').click();
+    check(await until('read state flipped on the server', async () => (await has('INBOX', 'Your order shipped')).seen === !seenNow).catch(() => false), 'the read / unread button on a row changes it on the server');
+
+    await row('Your order shipped').click({ button: 'right' });
+    await until('row menu opens', async () => win.locator('.popover button', { hasText: 'Make a rule' }).count());
+    await shot('real-row-menu');
+    await win.locator('.popover button').filter({ has: win.locator('span', { hasText: /^Star$/ }) }).click();
+    check(await until('starred from the menu', async () => (await has('INBOX', 'Your order shipped')).flagged).catch(() => false), 'Star from the right-click menu stars it on the server');
+    await row('Your order shipped').click({ button: 'right' });
+    await win.locator('.popover button', { hasText: 'Move to' }).click();
+    await until('folder list opens', async () => win.locator('.popover .pop-title', { hasText: 'Move to' }).count());
+    await win.locator('.popover button', { hasText: 'Archive' }).first().click();
+    check(await until('moved from the menu', async () => (await has('Archive', 'Your order shipped')) && !(await has('INBOX', 'Your order shipped'))).catch(() => false), 'Move to… from the right-click menu moves it on the server');
+
+    console.log('Make a rule from an email');
+    await row('Quote request').click({ button: 'right' });
+    await win.locator('.popover button', { hasText: 'Make a rule' }).click();
+    await until('rules open', async () => win.locator('.settings .rule-form').count());
+    const ruleText = await win.locator('.settings .rule-form input.input').first().inputValue();
+    check(ruleText === 'sara@client.test', 'Make a rule opens Rules with the sender already filled in');
+    await shot('real-rule');
+    await win.keyboard.press('Escape');
+    await until('settings closed', async () => !(await win.locator('.settings').count()), 5000).catch(() => {});
+
+    console.log('Reading view');
+    await row('Quote request').click();
+    await until('message open', async () => win.locator('#reader .msg-actions').count());
+    check((await win.locator('#reader .msg:not(.collapsed) .msg-actions .icon-btn').count()) >= 3, 'each open message has its own reply, forward and more buttons');
+    const frameH = await win.locator('#reader iframe.mail-frame').last().evaluate(f => f.getBoundingClientRect().height);
+    check(frameH < 110, `a one-line email leaves no big empty space under it (${Math.round(frameH)}px)`);
+    await win.locator('#reader .to-line').last().click();
+    check(await until('details show', async () => win.locator('#reader .msg-details').count(), 3000).catch(() => false), 'clicking "to …" shows who it was sent to and when');
+    await shot('real-reader');
+
+    console.log('Everything with one person');
+    await win.locator('#reader .msg-head .sender-link.name', { hasText: 'Sara' }).first().click();
+    check(await until('person card shows', async () => win.locator('.person-card', { hasText: 'sara@client.test' }).count()).catch(() => false), 'clicking the sender shows their card');
+    check(await until('their mail in every folder', async () => (await rowCount('Filed elsewhere')) && (await rowCount('Quote request'))).catch(() => false), 'it lists their mail from every folder, not only the inbox');
+    check(!(await rowCount('Fresh one')), 'and nobody else\'s mail');
+    await shot('real-person');
+    await win.locator('.person-card [title="Close"]').click();
+    check(await until('back to the inbox', async () => !(await win.locator('.person-card').count()) && (await rowCount('Quote request'))).catch(() => false), 'closing the card goes back to the inbox');
+
+    console.log('Subscriptions and quick filters');
+    for (let i = 0; i < 2; i++) {
+      await seeder.append('INBOX', await build({ from: 'Deals <deals@shop.test>', to: srv.user, subject: `Weekend sale ${i}`, text: 'Big sale', date: new Date(Date.now() - i * 3600e3),
+        headers: { 'List-Unsubscribe': '<https://unsubscribe.shop.test/stop>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } }));
+    }
+    await win.locator('#listHead .refresh-btn').click();
+    check(await until('newsletter arrives', async () => rowCount('Weekend sale')).catch(() => false), 'the newsletter shows in the inbox');
+    await win.locator('.filters.quick .chip[data-filter="newsletters"]').click();
+    check(await until('only newsletters', async () => (await rowCount('Weekend sale')) && !(await rowCount('Quote request'))).catch(() => false), 'the Newsletters filter shows only newsletters');
+    await win.locator('.filters.quick .chip[data-filter="newsletters"]').click();
+    check(await until('filter off', async () => rowCount('Quote request')).catch(() => false), 'tapping it again shows everything');
+    await win.locator('.nav-item', { hasText: 'Subscriptions' }).click();
+    const subRow = win.locator('.sub-row[data-address="deals@shop.test"]');
+    check(await until('subscriptions page', async () => subRow.count()).catch(() => false), 'Subscriptions lists the newsletter');
+    check(/2 emails/.test(await subRow.innerText()) && /never opened/.test(await subRow.innerText()), 'it says how many came and that none were opened');
+    check(!(await win.locator('.sub-row[data-address="sara@client.test"]').count()), 'people are not listed as newsletters');
+    await shot('real-subscriptions');
+    await subRow.locator('[data-act="filter"]').click();
+    await win.locator('.popover button', { hasText: 'Newsletters folder' }).click();
+    check(await until('filtered', async () => /Goes to Newsletters/.test(await subRow.innerText())).catch(() => false), 'filtering moves them to a Newsletters folder and says so');
+    const cfg = JSON.parse(fs.readFileSync(path.join(userData, 'config.json'), 'utf8'));
+    check((cfg.settings.rules || []).some(r => r.contains === 'deals@shop.test' && r.action === 'move'), 'a rule keeps filtering new ones');
+    const inNews = await seeder.status('Newsletters', { messages: true }).catch(() => ({ messages: 0 }));
+    check(inNews.messages === 2, 'both emails are in the Newsletters folder on the server');
+    await shot('real-subscriptions-filtered');
+    await win.locator('.nav-item', { hasText: 'Inbox' }).first().click();
+    check(await until('inbox back', async () => (await rowCount('Quote request')) && !(await rowCount('Weekend sale'))).catch(() => false), 'the inbox no longer has them');
 
     console.log('Settings stay after a restart');
     await win.keyboard.press('Meta+,').catch(() => {});

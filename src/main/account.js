@@ -359,7 +359,7 @@ class MailAccount extends EventEmitter {
     const lock = await c.getMailboxLock(path);
     try {
       const q = this.isGmail() && c.capabilities.has('X-GM-EXT-1')
-        ? { gmraw: text }
+        ? { gmraw: String(text).replace(/\bwith:(\S+)/gi, '{from:$1 to:$1 cc:$1}') }
         : parseSearchQuery(text);
       const wantAttachment = !!q.hasAttachment;
       if (wantAttachment) { delete q.hasAttachment; if (!Object.keys(q).length) q.all = true; }
@@ -482,11 +482,12 @@ function parseSearchQuery(text) {
   const criteria = {};
   const rest = [];
   for (const token of String(text || '').match(/(\w+):("[^"]+"|\S+)|"[^"]+"|\S+/g) || []) {
-    const m = token.match(/^(from|to|subject|has|is|before|after):"?([^"]+)"?$/i);
+    const m = token.match(/^(from|to|with|subject|has|is|before|after):"?([^"]+)"?$/i);
     if (!m) { rest.push(token.replace(/"/g, '')); continue; }
     const [, key, value] = m;
     const k = key.toLowerCase();
     if (k === 'from' || k === 'to' || k === 'subject') criteria[k] = value;
+    else if (k === 'with') criteria.or = [{ from: value }, { to: value }, { cc: value }];
     else if (k === 'has' && /attach/i.test(value)) criteria.hasAttachment = true;
     else if (k === 'is' && /unread/i.test(value)) criteria.seen = false;
     else if (k === 'is' && /read/i.test(value)) criteria.seen = true;
@@ -496,7 +497,8 @@ function parseSearchQuery(text) {
     else rest.push(token);
   }
   const free = rest.join(' ').trim();
-  if (free) criteria.or = [{ subject: free }, { from: free }, { to: free }, { body: free }];
+  if (free && criteria.or) criteria.text = free; // already looking at one person: the words can be anywhere in their mail
+  else if (free) criteria.or = [{ subject: free }, { from: free }, { to: free }, { body: free }];
   return criteria;
 }
 

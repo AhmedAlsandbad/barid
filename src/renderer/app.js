@@ -12,7 +12,10 @@ export const S = {
   settings: {},
   view: { kind: 'unified', box: 'inbox' },
   accountFilter: null,
-  listFilter: 'all', // all | unread | starred
+  listFilter: 'all', // all | unread | starred | files | people | newsletters
+  subs: null,              // the Subscriptions page: one line per newsletter sender
+  subFilter: 'all',        // all | never | done
+  subPick: new Set(),
   threads: [],
   messages: {},
   errors: [],
@@ -45,7 +48,8 @@ const BOXES = [
   { box: 'sent', label: 'Sent', icon: 'send' },
   { box: 'archive', label: 'Archive', icon: 'archive' },
   { box: 'trash', label: 'Trash', icon: 'trash' },
-  { box: 'attachments', label: 'Attachments', icon: 'clip' }
+  { box: 'attachments', label: 'Attachments', icon: 'clip' },
+  { box: 'subscriptions', label: 'Subscriptions', icon: 'unsubscribe' }
 ];
 const SPECIAL_ICON = { '\\Inbox': 'inbox', '\\Sent': 'send', '\\Drafts': 'draft', '\\Trash': 'trash', '\\Junk': 'spam', '\\Archive': 'archive', '\\All': 'archive', '\\Flagged': 'star' };
 
@@ -104,6 +108,13 @@ let loadSeq = 0;
 export async function loadView({ silent = false, cachedFirst = false, skipSame = false } = {}) {
   const seq = ++loadSeq;
   if (S.searchMode && S.query) return runSearch(S.query);
+  if (S.view.kind === 'unified' && S.view.box === 'subscriptions') {
+    if (!silent) { S.loading = true; renderListHead(); }
+    try { S.subs = await api.call('subscriptions'); } catch (err) { toast(cleanErr(err), { error: true }); S.subs = S.subs || []; }
+    S.loading = false; S.threads = []; S.errors = [];
+    if (seq === loadSeq) { renderListHead(); renderRows(); }
+    return;
+  }
   if (S.view.kind === 'unified' && S.view.box === 'scheduled') {
     S.scheduled = await api.call('listScheduled');
     S.threads = []; S.errors = [];
@@ -156,6 +167,9 @@ function visibleThreads() {
   let list = S.threads;
   if (S.listFilter === 'unread') list = list.filter(t => t.unread);
   if (S.listFilter === 'starred') list = list.filter(t => t.flagged);
+  if (S.listFilter === 'files') list = list.filter(t => t.hasAttachments);
+  if (S.listFilter === 'people') list = list.filter(t => (t.category || 'people') === 'people');
+  if (S.listFilter === 'newsletters') list = list.filter(t => t.category === 'newsletters');
   if (S.accountFilter && S.view.kind === 'unified') list = list.filter(t => t.accountId === S.accountFilter);
   const pinned = new Set(S.settings.pinnedIds || []);
   if (pinned.size) list = [...list].sort((a, b) => (b.messageIds.some(id => pinned.has(id)) ? 1 : 0) - (a.messageIds.some(id => pinned.has(id)) ? 1 : 0));
@@ -174,7 +188,7 @@ async function runSearch(q) {
   S.loading = true;
   renderListHead();
   try {
-    const res = await api.call('search', q, S.view.kind === 'folder' ? S.view.accountId : S.accountFilter);
+    const res = await api.call('search', q, S.person ? null : S.view.kind === 'folder' ? S.view.accountId : S.accountFilter);
     applyResult(res);
   } catch (err) {
     toast(cleanErr(err), { error: true });
@@ -189,8 +203,9 @@ export function setView(view) {
   S.renderLimit = 200;
   S.view = view;
   S.selected = null; S.multi.clear(); S.thread = null; S.threadFor = null;
-  S.searchMode = false; S.query = '';
+  S.searchMode = false; S.query = ''; S.person = null;
   S.threads = []; S.messages = {};
+  S.subPick.clear();
   renderAll();
   loadView({ cachedFirst: true });
 }
@@ -383,6 +398,7 @@ async function checkForUpdates() {
 // ---------------------------------------------------------------- list
 
 function viewTitle() {
+  if (S.person) return 'Email with ' + String(S.person.name || S.person.address).split(/[\s@]/)[0];
   if (S.searchMode) return 'Search';
   if (S.view.kind === 'folder') return S.view.name === 'INBOX' ? 'Inbox' : (S.view.name || S.view.path);
   return (BOXES.find(b => b.box === S.view.box) || {}).label || 'Inbox';
@@ -415,10 +431,10 @@ export function renderList() {
   const pane = $('listPane');
   const threads = visibleThreads();
   const searchInput = h('input', {
-    id: 'searchInput', placeholder: 'Search mail (from:, has:attachment, is:unread\u2026)', value: S.query, spellcheck: false,
-    oninput: e => { S.query = e.target.value; if (!S.query) { S.searchMode = false; loadView({ silent: true }); } else renderRows(); },
+    id: 'searchInput', placeholder: isSubsView() ? 'Find a newsletter' : 'Search mail (from:, has:attachment, is:unread\u2026)', value: S.query, spellcheck: false,
+    oninput: e => { S.query = e.target.value; S.person = null; if (!S.query) { S.searchMode = false; loadView({ silent: true }); } else renderRows(); },
     onkeydown: e => {
-      if (e.key === 'Enter' && S.query.trim()) runSearch(S.query.trim());
+      if (e.key === 'Enter' && S.query.trim() && !isSubsView()) runSearch(S.query.trim());
       if (e.key === 'Escape') { clearSearch(); e.target.blur(); }
       if (e.key === 'ArrowDown') { e.preventDefault(); e.target.blur(); move(1); }
     }
@@ -427,11 +443,9 @@ export function renderList() {
     h('div', { class: 'loading-bar' + (S.loading ? '' : ' hidden'), id: 'loadingBar' }),
     h('div', { class: 'list-head drag', id: 'listHead' }),
     h('div', { class: 'search' }, icon('search'), searchInput, S.query ? h('button', { class: 'icon-btn clear', title: 'Clear', onclick: clearSearch }, icon('x')) : null),
-    S.view.kind === 'unified' && S.accounts.length > 1 && !S.searchMode ? h('div', { class: 'filters' },
-      h('button', { class: 'chip' + (!S.accountFilter ? ' on' : ''), onclick: () => { S.accountFilter = null; renderList(); } }, 'All'),
-      S.accounts.map(a => h('button', { class: 'chip' + (S.accountFilter === a.id ? ' on' : ''), onclick: () => { S.accountFilter = S.accountFilter === a.id ? null : a.id; renderList(); } },
-        h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email))) : null,
-    S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`)) : null,
+    filterRow(),
+    S.person ? personCard(threads.length)
+      : S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`)) : null,
     !navigator.onLine ? h('div', { class: 'banner' }, icon('info'), h('span', null, 'You are offline. Your mail is still here, and Barid catches up when you are back online.'), fixButton('offline', null)) :
     S.errors.length ? h('div', { class: 'banner' }, icon('spam'),
       h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked: ${S.errors.map(e => (acct(e.accountId) || {}).label || 'an account').join(', ')}.`),
@@ -449,12 +463,175 @@ export function renderList() {
   );
   renderListHead();
   renderRows();
+  // a redraw while Barid is checking keeps the envelope where it was
+  if (pull.state && pull.state !== 'leaving') { pull.el = null; drawPull(pull.state, pull.message); }
 }
 
 function clearSearch() {
-  S.query = ''; S.searchMode = false;
+  S.query = ''; S.searchMode = false; S.person = null;
   renderList();
   loadView({ silent: true });
+}
+
+// ---------------------------------------------------------------- quick filters
+
+const QUICK = [['unread', 'Unread'], ['files', 'Files'], ['people', 'People'], ['newsletters', 'Newsletters']];
+
+/** One row under the search box: which account, then a tap to narrow the list. */
+function filterRow() {
+  if (S.searchMode || S.person || (S.view.kind === 'unified' && S.view.box === 'scheduled')) return null;
+  const multi = S.view.kind === 'unified' && S.accounts.length > 1;
+  const a = S.accountFilter && acct(S.accountFilter);
+  const subs = isSubsView();
+  if (subs && !multi) return null;
+  return h('div', { class: 'filters quick' },
+    multi ? h('button', { class: 'chip acct-chip' + (a ? ' on' : ''), title: 'Show one account', onclick: e => popover(e.currentTarget, [
+      { label: 'All accounts', icon: S.accountFilter ? null : 'check', run: () => { S.accountFilter = null; renderList(); } },
+      '-',
+      ...S.accounts.map(x => ({ label: x.label || x.email, dot: x.color, hint: S.accountFilter === x.id ? '\u2713' : '', run: () => { S.accountFilter = x.id; renderList(); } }))
+    ], { width: 220 }) }, a ? h('span', { class: 'dot', style: { background: a.color } }) : null, a ? (a.label || a.email) : 'All', icon('down')) : null,
+    subs ? null : QUICK.map(([k, label]) => h('button', {
+      class: 'chip' + (S.listFilter === k ? ' on' : ''), 'data-filter': k,
+      onclick: () => { S.listFilter = S.listFilter === k ? 'all' : k; S.renderLimit = 200; renderList(); }
+    }, label)));
+}
+
+// ---------------------------------------------------------------- subscriptions
+
+function isSubsView() { return S.view.kind === 'unified' && S.view.box === 'subscriptions' && !S.searchMode; }
+
+function visibleSubs() {
+  let list = S.subs || [];
+  if (S.accountFilter) list = list.filter(x => x.accountIds.includes(S.accountFilter));
+  const q = S.query.trim().toLowerCase();
+  if (q) list = list.filter(x => `${x.name} ${x.address} ${x.subject}`.toLowerCase().includes(q));
+  if (S.subFilter === 'never') list = list.filter(x => x.neverOpened && !x.unsubscribedAt);
+  if (S.subFilter === 'done') list = list.filter(x => x.unsubscribedAt || x.filter || x.blocked);
+  if (S.subFilter === 'all') list = [...list].sort((x, y) => (x.unsubscribedAt || x.blocked ? 1 : 0) - (y.unsubscribedAt || y.blocked ? 1 : 0));
+  return list;
+}
+
+const FILTER_WORDS = { move: 'Goes to', archive: 'Archived by itself', read: 'Marked read by itself', trash: 'Goes to Trash' };
+function filterWords(f) { return f.action === 'move' ? `Goes to ${f.folder.split(/[/.]/).pop() || 'a folder'}` : FILTER_WORDS[f.action] || 'Filtered'; }
+
+function renderSubscriptions(list) {
+  if (!S.subs) { fill(list, h('div', { class: 'empty' }, 'Finding your newsletters\u2026')); return; }
+  const all = S.subs.filter(x => !S.accountFilter || x.accountIds.includes(S.accountFilter));
+  if (!all.length) {
+    fill(list, h('div', { class: 'empty' }, icon('unsubscribe'), h('b', null, 'No newsletters yet'), 'Newsletters and mailing lists in your mail show up here, so you can stop the ones you don\u2019t read.'));
+    return;
+  }
+  const never = all.filter(x => x.neverOpened && !x.unsubscribedAt);
+  const done = all.filter(x => x.unsubscribedAt || x.filter || x.blocked);
+  const emails = all.reduce((n, x) => n + x.count, 0);
+  const shownList = visibleSubs();
+  const picked = shownList.filter(x => S.subPick.has(x.address));
+  const tab = (k, label, n) => h('button', { class: 'tab' + (S.subFilter === k ? ' on' : ''), 'data-sub': k, onclick: () => { S.subFilter = k; S.subPick.clear(); renderRows(); } }, label, n != null ? h('span', { class: 'n' }, String(n)) : null);
+  fill(list,
+    h('div', { class: 'subs-hero' },
+      h('div', { class: 'subs-big' }, h('b', null, String(all.length)), h('span', null, all.length === 1 ? 'newsletter' : 'newsletters'), h('i', null, '\u00b7'), h('b', null, String(emails)), h('span', null, 'emails')),
+      h('div', { class: 'subs-line' }, never.length ? `You never opened ${never.length} of them. Stopping those is a quick win.` : 'You open something from all of them. Nice.')),
+    h('div', { class: 'filters tabs subs-tabs' }, tab('all', 'All', all.length), tab('never', 'Never opened', never.length), tab('done', 'Handled', done.length)),
+    picked.length ? h('div', { class: 'subs-bulk' },
+      h('span', { class: 'grow' }, `${picked.length} selected`),
+      h('button', { class: 'btn small primary', onclick: () => unsubscribeMany(picked) }, 'Unsubscribe'),
+      h('button', { class: 'btn small', onclick: e => filterMenu(e.currentTarget, picked) }, 'Filter', icon('down')),
+      h('button', { class: 'icon-btn', title: 'Clear selection', onclick: () => { S.subPick.clear(); renderRows(); } }, icon('x'))) : null,
+    shownList.length ? shownList.map(subRow) : h('div', { class: 'empty small' }, S.subFilter === 'never' ? 'Nothing here: you have opened mail from every newsletter.' : S.subFilter === 'done' ? 'Newsletters you unsubscribe from or filter show up here.' : 'No newsletter matches that.'));
+}
+
+function subRow(x) {
+  const pickedNow = S.subPick.has(x.address);
+  const status = x.blocked ? ['bad', 'Blocked']
+    : x.stillSending ? ['warn', 'Still sending since you unsubscribed']
+    : x.unsubscribedAt ? ['ok', x.unsubscribeHow === 'browser' ? 'Finish on their page' : 'Unsubscribed ' + fmtDate(x.unsubscribedAt)]
+    : x.filter ? ['ok', filterWords(x.filter)] : null;
+  const openShare = x.count ? Math.round((x.opened / x.count) * 100) : 0;
+  return h('div', { class: 'sub-row' + (pickedNow ? ' picked' : '') + (x.unsubscribedAt || x.blocked ? ' quiet' : ''), 'data-address': x.address },
+    h('label', { class: 'pick', title: 'Select' }, h('input', { type: 'checkbox', checked: pickedNow, onchange: e => { if (e.target.checked) S.subPick.add(x.address); else S.subPick.delete(x.address); renderRows(); } })),
+    avatar({ name: x.name, address: x.address }, 36),
+    h('div', { class: 'main' },
+      h('div', { class: 'top' },
+        h('button', { class: 'who link-btn', dir: 'auto', title: 'See all their email', onclick: () => showPerson({ name: x.name, address: x.address }) }, x.name || x.address),
+        h('span', { class: 'when' }, fmtDate(x.last))),
+      h('div', { class: 'sub-meta' },
+        h('span', null, `${x.count} email${x.count === 1 ? '' : 's'} \u00b7 about ${x.perMonth} a month`),
+        h('span', { class: 'opened' + (x.opened ? '' : ' none') }, x.opened ? h('span', { class: 'meter', title: `You opened ${openShare}%` }, h('span', { style: { width: Math.max(openShare, 8) + '%' } })) : null, x.opened ? `opened ${x.opened}` : 'never opened')),
+      status ? h('div', { class: 'sub-status ' + status[0] }, status[1]) : h('div', { class: 'prev', dir: 'auto' }, x.subject),
+      h('div', { class: 'sub-actions' },
+        x.unsubscribedAt && !x.stillSending ? null
+          : x.canUnsubscribe && !x.stillSending ? h('button', { class: 'btn small primary', 'data-act': 'unsub', onclick: () => unsubscribeMany([x]) }, 'Unsubscribe')
+            : h('button', { class: 'btn small' + (x.blocked ? '' : ' danger'), onclick: () => toggleBlock(x.address).then(reloadSubs) }, x.blocked ? 'Unblock' : 'Block'),
+        h('button', { class: 'btn small', 'data-act': 'filter', onclick: e => filterMenu(e.currentTarget, [x]) }, x.filter ? 'Filtered' : 'Filter', icon('down')),
+        h('button', { class: 'icon-btn', title: 'More', onclick: e => popover(e.currentTarget, [
+          { label: 'All email from them', icon: 'search', run: () => showPerson({ name: x.name, address: x.address }) },
+          '-',
+          { label: x.blocked ? 'Unblock this sender' : 'Block this sender', icon: 'spam', run: () => toggleBlock(x.address).then(reloadSubs) }
+        ], { width: 230 }) }, icon('more')))));
+}
+
+async function reloadSubs() {
+  try { S.subs = await api.call('subscriptions'); } catch { /* keep what is on screen */ }
+  if (isSubsView()) renderRows();
+}
+
+/** Unsubscribe from one or many: one-click where the sender allows it, otherwise their way. */
+async function unsubscribeMany(list) {
+  const can = list.filter(x => x.canUnsubscribe && !x.unsubscribedAt);
+  if (!can.length) { toast('These newsletters have no unsubscribe link. Filter or block them instead.'); return; }
+  const names = can.slice(0, 3).map(x => x.name || x.address).join(', ') + (can.length > 3 ? ` and ${can.length - 3} more` : '');
+  if (!(await api.confirm(can.length === 1 ? `Unsubscribe from ${names}?` : `Unsubscribe from ${can.length} newsletters?`,
+    `Barid asks ${names} to stop emailing you. Some senders take an email from your account or open their page in your browser. Your old emails stay where they are.`, 'Unsubscribe'))) return;
+  let ok = 0, page = 0;
+  const failed = [];
+  const note = toast(`Unsubscribing\u2026 0 of ${can.length}`, { ms: 60000 });
+  for (const x of can) {
+    try {
+      const res = await api.call('unsubscribe', x.unsubscribeId);
+      if (res && res.done === 'browser') page += 1; else ok += 1;
+    } catch { failed.push(x); }
+    note.setText(`Unsubscribing\u2026 ${ok + page + failed.length} of ${can.length}`);
+  }
+  note.remove();
+  S.subPick.clear();
+  await reloadSubs();
+  const parts = [];
+  if (ok) parts.push(`Unsubscribed from ${ok}`);
+  if (page) parts.push(`${page} opened their page to finish`);
+  if (failed.length) parts.push(`${failed.length} didn\u2019t answer, try Filter instead`);
+  toast(parts.join('. ') + '.', { error: !ok && !page, action: ok || page ? 'Tidy old mail' : null, onAction: () => filterMenu(document.querySelector('#list') || document.body, can.filter(x => !failed.includes(x))), ms: 8000 });
+}
+
+/** Choose what happens to a sender's email from now on; their mail already in the inbox follows too. */
+function filterMenu(anchor, list) {
+  const go = action => filterMany(list, action);
+  const any = list.some(x => x.filter);
+  popover(anchor, [
+    { title: list.length === 1 ? 'Their email from now on' : `Email from these ${list.length} from now on` },
+    { label: 'Move to a Newsletters folder', icon: 'folder', run: () => go('folder') },
+    { label: 'Skip the inbox (archive)', icon: 'archive', run: () => go('archive') },
+    { label: 'Keep it, but mark it read', icon: 'mailOpen', run: () => go('read') },
+    { label: 'Send it to Trash', icon: 'trash', run: () => go('trash') },
+    any ? '-' : null,
+    any ? { label: 'Stop filtering', icon: 'x', run: () => go('none') } : null
+  ].filter(Boolean), { width: 260 });
+}
+
+async function filterMany(list, action) {
+  if (action === 'trash' && !(await api.confirm(list.length === 1 ? `Send ${list[0].name || list[0].address} to Trash?` : `Send these ${list.length} senders to Trash?`,
+    'Their email in your inbox goes to Trash now, and new email from them goes there too. You can stop this here any time.', 'Send to Trash'))) return;
+  let moved = 0;
+  const failed = [];
+  for (const x of list) {
+    try { moved += (await api.call('filterSender', x.address, action, { accountIds: x.accountIds })).moved || 0; }
+    catch (err) { failed.push(err); }
+  }
+  S.subPick.clear();
+  await reloadSubs();
+  for (const a of S.accounts) if (S.expanded.has(a.id)) loadFolders(a.id);
+  if (failed.length) { toast(cleanErr(failed[0]), { error: true }); return; }
+  const where = { folder: 'go to Newsletters', archive: 'skip the inbox', read: 'come in already read', trash: 'go to Trash', none: 'come to your inbox again' }[action];
+  toast(`${list.length === 1 ? 'Their email' : 'Email from these senders'} will ${where}.${moved ? ` ${moved} email${moved === 1 ? '' : 's'} moved now.` : ''}`, { ms: 6000 });
 }
 
 function renderScheduled(list) {
@@ -503,6 +680,7 @@ function markArrivals(list) {
 function renderRows() {
   const list = $('list');
   if (S.view.kind === 'unified' && S.view.box === 'scheduled' && !S.searchMode) { if (list) renderScheduled(list); return; }
+  if (isSubsView()) { if (list) renderSubscriptions(list); return; }
   if (!list) return;
   const threads = visibleThreads();
   if (!threads.length) {
@@ -587,14 +765,17 @@ function threadRow(t, multiAccount) {
     h('div', { class: 'prev', dir: 'auto' },
       latest.snoozedUntil ? h('span', { class: 'snz' }, `Back ${fmtDate(latest.snoozedUntil, true)} · `) : null,
       latest.preview || '')),
-  h('div', { class: 'hover-actions', onclick: e => e.stopPropagation() },
-    S.view.box === 'snoozed'
-      ? h('button', { class: 'icon-btn', title: 'Unsnooze', onclick: () => act('unsnooze', [t]) }, icon('inbox'))
-      : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
-    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
-    h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive'), h('span', { class: 'tb-label' }, 'Archive')),
-    h('button', { class: 'icon-btn', title: 'Delete (#)', onclick: () => act('trash', [t]) }, icon('trash')))
+  h('div', { class: 'hover-actions', onclick: e => e.stopPropagation(), ondblclick: e => e.stopPropagation() },
+    h('button', { class: 'icon-btn', title: t.unread ? 'Mark as read (u)' : 'Mark as unread (u)', dataset: { act: 'unread' }, onclick: () => act(t.unread ? 'read' : 'unread', [t]) }, icon(t.unread ? 'mailOpen' : 'unread')),
+    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: t.flagged ? 'Remove star (s)' : 'Star (s)', dataset: { act: 'star' }, onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
+    h('button', { class: 'icon-btn', title: 'Archive (e)', dataset: { act: 'archive' }, onclick: () => act('archive', [t]) }, icon('archive')),
+    h('button', { class: 'icon-btn', title: 'Delete (#)', dataset: { act: 'trash' }, onclick: () => act('trash', [t]) }, icon('trash')),
+    h('button', { class: 'icon-btn', title: 'More: move, snooze, rules… (or right-click)', dataset: { act: 'more' }, onclick: e => rowMenu(e.currentTarget, t) }, icon('more')))
   );
+  row.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    rowMenu({ x: e.clientX, y: e.clientY }, t);
+  });
   row.addEventListener('dragstart', e => {
     const threads = S.multi.has(t.id) && S.multi.size > 1 ? selectedThreads() : [t];
     e.dataTransfer.setData('application/x-barid-threads', JSON.stringify({ accountId: t.accountId, ids: idsOf(threads) }));
@@ -639,42 +820,80 @@ function endSwipe(commit) {
 }
 
 // Pull down at the top of the list to check for new mail, like on a phone.
-const pull = { y: 0, timer: null, el: null, lastScroll: 0 };
+// Barid's little envelope drops in as you pull, flies off to fetch while it checks,
+// and comes back to say what it found.
+const pull = { y: 0, timer: null, el: null, lastScroll: 0, doneTimer: null };
 const PULL_AT = 64;
+const PULL_GAP = 84; // room the list makes for the envelope and its line while it works
+const MASCOT = `<svg class="mascot" viewBox="0 0 72 48" aria-hidden="true">
+  <g class="speed"><path d="M2 20h11"/><path d="M5 27h9"/><path d="M1 34h12"/></g>
+  <g class="bob">
+    <path class="wing wl" d="M20 26c-6-1-11-5-12-10 5 0 10 2 13 6z"/>
+    <path class="wing wr" d="M52 26c6-1 11-5 12-10-5 0-10 2-13 6z"/>
+    <rect class="body" x="18" y="14" width="36" height="25" rx="6"/>
+    <path class="flap" d="M21 18l15 10 15-10"/>
+    <g class="eyes"><circle cx="31" cy="33" r="1.7"/><circle cx="41" cy="33" r="1.7"/></g>
+  </g>
+</svg>`;
 function onPull(e) {
   const list = e.currentTarget;
   if (swipe.row || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return false;
+  if (pull.el && /\b(busy|done|leaving)\b/.test(pull.el.className)) return false; // already checking
   // only once the list has come to rest at the top, so a fast scroll up doesn't set it off
   const resting = Date.now() - pull.lastScroll > 280;
   if (!(pull.y > 0 || (list.scrollTop <= 0 && e.deltaY < 0 && resting))) return false;
   e.preventDefault();
-  pull.y = Math.max(0, Math.min(110, pull.y - e.deltaY * 0.4));
+  pull.y = Math.max(0, Math.min(120, pull.y - e.deltaY * 0.4));
   drawPull();
   clearTimeout(pull.timer);
   pull.timer = setTimeout(releasePull, 170);
   return true;
 }
-function drawPull(state) {
+function drawPull(state, message) {
+  pull.state = state; pull.message = message;
   const pane = $('listPane');
   if (!pane) return;
-  if (!pull.el || !pull.el.isConnected) { pull.el = h('div', { class: 'pull' }, h('span', { class: 'pull-icon' }, icon('refresh')), h('span', { class: 'pull-text' })); pane.appendChild(pull.el); }
+  if (!pull.el || !pull.el.isConnected) {
+    pull.el = h('div', { class: 'pull' }, h('span', { class: 'pull-icon' }), h('span', { class: 'pull-text' }));
+    pull.el.firstChild.innerHTML = MASCOT;
+    pane.appendChild(pull.el);
+  }
   const armed = pull.y >= PULL_AT;
-  pull.el.className = 'pull' + (pull.y > 2 || state ? ' show' : '') + (armed ? ' armed' : '') + (state ? ' ' + state : '');
-  pull.el.style.setProperty('--pull', (state === 'busy' ? PULL_AT : pull.y) + 'px');
-  pull.el.querySelector('.pull-text').textContent = state === 'busy' ? 'Checking for new mail' : armed ? 'Release to check for new mail' : 'Pull to check for new mail';
+  pull.el.className = 'pull' + (pull.y > 2 || state ? ' show' : '') + (armed && !state ? ' armed' : '') + (state ? ' ' + state : '');
+  const y = state ? PULL_GAP : pull.y;
+  pull.el.style.setProperty('--pull', y + 'px');
+  pull.el.style.setProperty('--gap', (state === 'leaving' ? 0 : state ? PULL_GAP : pull.y * 0.7) + 'px');
+  pull.el.style.setProperty('--pull-p', Math.min(1, pull.y / PULL_AT).toFixed(3));
+  pull.el.querySelector('.pull-text').textContent = message
+    || (state === 'busy' ? 'Barid is bringing your mail…' : armed ? 'Let go to check for new mail' : 'Pull to check for new mail');
   const list = $('list');
   if (!list) return;
-  // the list slides down and the circle sits in the gap it leaves
+  // the list slides down and the envelope sits in the gap it leaves
   pull.el.style.top = list.offsetTop + 'px';
-  const gap = state === 'busy' ? PULL_AT * 0.5 : pull.y * 0.5;
-  list.style.transform = gap > 0 ? `translateY(${gap}px)` : '';
+  const gap = state ? PULL_GAP : pull.y * 0.7;
+  list.style.transition = state === 'leaving' || (!state && !pull.y) ? 'transform .28s cubic-bezier(.2,.8,.2,1)' : '';
+  list.style.transform = gap > 0 && state !== 'leaving' ? `translateY(${gap}px)` : '';
 }
 async function releasePull() {
   const go = pull.y >= PULL_AT;
   pull.y = 0;
   if (!go) { drawPull(); return; }
+  clearTimeout(pull.doneTimer);
   drawPull('busy');
-  try { await refresh(); } finally { pull.y = 0; drawPull(); }
+  const before = new Set(S.threads.filter(t => t.unread).map(t => t.id));
+  const started = Date.now();
+  let failed = false;
+  try { await refresh(); } catch { failed = true; }
+  // let the envelope finish at least one trip, so a fast check doesn't just flash
+  const wait = 900 - (Date.now() - started);
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  const fresh = S.threads.filter(t => t.unread && !before.has(t.id)).length;
+  const offline = !navigator.onLine;
+  drawPull('done', failed || offline ? 'Could not check right now' : fresh ? `${fresh} new email${fresh === 1 ? '' : 's'}` : 'You’re all caught up');
+  pull.doneTimer = setTimeout(() => {
+    drawPull('leaving');
+    pull.doneTimer = setTimeout(() => { pull.y = 0; drawPull(); }, 280);
+  }, 1100);
 }
 
 function onListWheel(e) {
@@ -843,24 +1062,45 @@ function renderReader(loading = false) {
 function messageCard(m, expanded) {
   if (m.error && !m.from) return h('div', { class: 'msg' }, h('div', { class: 'error-box' }, m.error));
   const card = h('div', { class: 'msg' + (expanded ? '' : ' collapsed') });
-  const recipients = [...(m.to || []), ...(m.cc || [])].map(displayName).join(', ');
-  const searchSender = e => {
-    e.stopPropagation();
-    if (!m.from?.address) return;
-    S.query = `from:${m.from.address}`;
-    runSearch(S.query);
-  };
+  const redraw = () => card.replaceWith(messageCard(m, true));
+  const isMe = p => !!p?.address && S.accounts.some(a => sameAddress(a.email, p.address));
+  const nameOf = p => (isMe(p) ? 'me' : displayName(p));
+  const recipients = [...(m.to || []), ...(m.cc || [])];
+  const fromAddr = m.from?.address || '';
+  const openPerson = e => { e.stopPropagation(); if (fromAddr) showPerson(m.from); };
+  const personTitle = fromAddr ? `All email with ${fromAddr}` : '';
+  const msgBtn = (ic, title, run, cls = '') => h('button', { class: 'icon-btn ' + cls, title, onclick: e => { e.stopPropagation(); run(e); } }, icon(ic));
   const head = h('div', { class: 'msg-head' },
-    h('button', { class: 'sender-link', title: m.from?.address ? `Show all mail from ${m.from.address}` : '', onclick: searchSender }, avatar(m.from)),
+    h('button', { class: 'sender-link', title: personTitle, onclick: openPerson }, avatar(m.from, expanded ? 40 : 32)),
     h('div', { class: 'who' },
-      h('div', null, h('button', { class: 'sender-link name', dir: 'auto', title: m.from?.address ? `Show all mail from ${m.from.address}` : '', onclick: searchSender }, displayName(m.from)), m.from?.name ? h('span', { class: 'addr' }, m.from.address) : null),
-      expanded ? h('div', { class: 'to', dir: 'auto' }, recipients ? `To ${recipients}` : '') : h('div', { class: 'snip', dir: 'auto' }, (m.text || '').replace(/\s+/g, ' ').slice(0, 140))),
-    expanded && m.unsubscribe ? h('button', { class: 'chip unsub', title: 'Stop getting these emails', onclick: () => unsubscribe(m) }, icon('unsubscribe'), 'Unsubscribe') : null,
-    expanded && m.from?.address && !S.accounts.some(a => a.email === m.from.address)
-      ? h('button', { class: 'icon-btn vip-btn' + (isVip(m.from) ? ' on' : ''), title: isVip(m.from) ? 'Remove from VIPs' : 'Make a VIP: their mail gets its own list and can notify you on its own', onclick: () => toggleVip(m.from).then(() => { card.replaceWith(messageCard(m, true)); }) }, icon('crown'))
-      : null,
-    h('div', { class: 'date' }, fmtDate(m.date, expanded)));
+      h('div', { class: 'from-line' },
+        h('button', { class: 'sender-link name', dir: 'auto', title: personTitle, onclick: openPerson }, displayName(m.from) || '(unknown sender)'),
+        m.from?.name && fromAddr ? h('span', { class: 'addr' }, fromAddr) : null,
+        isVip(m.from) ? icon('crown', 'vip-mark') : null),
+      expanded
+        ? h('button', { class: 'to-line', dir: 'auto', title: 'Show details', onclick: e => { e.stopPropagation(); m._details = !m._details; redraw(); } },
+          h('span', null, recipients.length ? `to ${recipients.map(nameOf).join(', ')}` : 'to undisclosed recipients'), icon('down', m._details ? 'flip' : ''))
+        : h('div', { class: 'snip', dir: 'auto' }, (m.text || '').replace(/\s+/g, ' ').slice(0, 140))),
+    h('div', { class: 'msg-side' },
+      m.attachments?.length && !expanded ? icon('clip', 'side-clip') : null,
+      h('div', { class: 'date', title: fmtDate(m.date, true) }, fmtDate(m.date, expanded)),
+      expanded && !m.error ? h('div', { class: 'msg-actions' },
+        msgBtn('reply', 'Reply', () => openCompose({ mode: 'reply', message: m, accountId: m.accountId })),
+        recipients.some(p => !isMe(p) && !sameAddress(p.address, fromAddr)) ? msgBtn('replyAll', 'Reply all', () => openCompose({ mode: 'replyAll', message: m, accountId: m.accountId })) : null,
+        msgBtn('forward', 'Forward', () => openCompose({ mode: 'forward', message: m, accountId: m.accountId })),
+        msgBtn('more', 'More', e => messageMenu(e.currentTarget, m, redraw))) : null));
+  if (expanded && m._details) {
+    const row = (label, list) => list && list.length ? h('div', { class: 'd-row' }, h('span', { class: 'd-k' }, label), h('span', { class: 'd-v', dir: 'auto' }, list.map(p => p.name ? `${p.name} <${p.address}>` : p.address).join(', '))) : null;
+    const a = acct(m.accountId) || {};
+    card._details = h('div', { class: 'msg-details' },
+      row('From', m.from ? [m.from] : []), row('Reply to', (m.replyTo || []).filter(r => !sameAddress(r.address, fromAddr))), row('To', m.to), row('Cc', m.cc),
+      h('div', { class: 'd-row' }, h('span', { class: 'd-k' }, 'Date'), h('span', { class: 'd-v' }, new Date(m.date).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))),
+      h('div', { class: 'd-row' }, h('span', { class: 'd-k' }, 'Account'), h('span', { class: 'd-v' }, h('span', { class: 'dot', style: { background: a.color } }), ' ', a.email || '')));
+  }
+  if (expanded && m.unsubscribe) card._unsub = h('div', { class: 'unsub-bar' }, icon('unsubscribe'), h('span', { class: 'grow' }, 'This is a mailing list.'), h('button', { class: 'link-btn', onclick: () => unsubscribe(m) }, 'Unsubscribe'));
   card.appendChild(head);
+  if (card._details) card.appendChild(card._details);
+  if (card._unsub) card.appendChild(card._unsub);
   if (!expanded) {
     card.addEventListener('click', () => card.replaceWith(messageCard(m, true)));
     return card;
@@ -874,7 +1114,13 @@ function messageCard(m, expanded) {
     if (m.remoteCount && !allow) {
       bodyEl.appendChild(h('div', { class: 'img-banner' }, icon('image'), h('span', { class: 'grow' }, 'Pictures from the internet are blocked to protect your privacy.'),
         h('button', { class: 'link-btn', onclick: () => { m._allowRemote = true; card.replaceWith(messageCard(m, true)); } }, 'Show'),
-        m.from?.address ? h('button', { class: 'link-btn', onclick: async () => { await api.call('trustSender', m.from.address); m.trustedSender = true; card.replaceWith(messageCard(m, true)); } }, 'Always from this sender') : null));
+        m.from?.address ? h('button', { class: 'link-btn', onclick: async () => { await api.call('trustSender', m.from.address); m.trustedSender = true; card.replaceWith(messageCard(m, true)); } }, 'Always from this sender') : null,
+        h('button', { class: 'link-btn', title: 'Show pictures in every email from now on', onclick: async () => {
+          S.settings = await api.call('setSettings', { loadRemoteImages: true });
+          for (const x of S.thread || []) x.trustedSender = true;
+          renderReader();
+          toast('Pictures now show in every email. You can change this in Settings, Reading.');
+        } }, 'Always for everyone')));
     }
     if (m.offline) bodyEl.appendChild(h('div', { class: 'img-banner' }, icon('info'), h('span', { class: 'grow' }, 'Showing the copy saved on this Mac (you are offline).')));
     if (m._showHeaders && m.headers) bodyEl.appendChild(h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '11px', color: 'var(--muted)', overflowX: 'auto' } }, m.headers));
@@ -893,6 +1139,25 @@ function messageCard(m, expanded) {
   }
   card.appendChild(bodyEl);
   return card;
+}
+
+function messageMenu(anchor, m, redraw) {
+  const from = m.from || {};
+  const mine = !from.address || S.accounts.some(a => sameAddress(a.email, from.address));
+  const blocked = (S.settings.blockedSenders || []).includes(from.address);
+  popover(anchor, [
+    ...(from.address ? [
+      { label: `All email with ${displayName(from)}`, icon: 'user', run: () => showPerson(from) },
+      mine ? null : { label: isVip(from) ? 'Remove from VIPs' : 'Make a VIP', icon: 'crown', run: () => toggleVip(from).then(redraw) },
+      { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(from, m.accountId) },
+      { label: 'Copy sender address', icon: 'clip', run: () => navigator.clipboard.writeText(from.address).then(() => toast('Address copied')).catch(() => {}) },
+      mine ? null : { label: blocked ? `Unblock ${from.address}` : 'Block this sender', icon: 'spam', run: () => toggleBlock(from.address) },
+      '-'] : []),
+    { label: 'Print', icon: 'external', run: () => api.printMessage(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: 'Save as PDF', icon: 'download', run: () => api.savePdf(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: 'Export .eml', icon: 'download', run: () => api.exportEml(m.id).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: m._showHeaders ? 'Hide headers' : 'Show headers', icon: 'info', run: () => { m._showHeaders = !m._showHeaders; redraw(); } }
+  ].filter(Boolean), { width: 270 });
 }
 
 async function unsubscribe(m) {
@@ -928,7 +1193,9 @@ img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg
   frame.addEventListener('load', () => {
     const d = frame.contentDocument;
     if (!d) return;
-    const fit = () => { frame.style.height = Math.min(Math.max(d.documentElement.scrollHeight, 40), 20000) + 'px'; };
+    // measure the body, not the page: the page is never shorter than the frame, which left a big gap under short emails
+    const fit = () => { const b = d.body; frame.style.height = Math.min(Math.max(b ? Math.max(b.scrollHeight, b.offsetHeight) : d.documentElement.scrollHeight, 24), 20000) + 'px'; };
+    collapseQuote(d, m, fit);
     fit();
     new ResizeObserver(fit).observe(d.body);
     setTimeout(fit, 300);
@@ -943,6 +1210,26 @@ img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg
     d.addEventListener('keydown', e => document.dispatchEvent(new KeyboardEvent('keydown', e)));
   });
   return frame;
+}
+
+// Replies carry the whole conversation under them. In a thread you already see it above,
+// so fold the old part behind a small ••• button, like Gmail and Mailbird.
+function collapseQuote(d, m, fit) {
+  if (m._showQuote || !S.thread || S.thread.length < 2) return;
+  const q = d.querySelector('.gmail_quote, .yahoo_quoted, blockquote[type="cite"], .moz-cite-prefix');
+  if (!q || !q.parentNode) return;
+  const before = document.createRange();
+  before.setStart(d.body, 0); before.setEndBefore(q);
+  if (!before.toString().trim()) return; // the quote is all there is: keep it
+  const parts = [q];
+  if (q.classList.contains('moz-cite-prefix') && q.nextElementSibling) parts.push(q.nextElementSibling);
+  parts.forEach(el => { el.style.display = 'none'; });
+  const btn = d.createElement('button');
+  btn.textContent = '•••';
+  btn.title = 'Show the earlier messages';
+  btn.setAttribute('style', 'display:block;margin:8px 0;padding:0 8px;height:18px;line-height:14px;border:1px solid #d9d5cd;border-radius:9px;background:#f2f0ec;color:#55585e;font:600 12px/14px -apple-system,sans-serif;cursor:pointer');
+  btn.addEventListener('click', () => { m._showQuote = true; parts.forEach(el => { el.style.display = ''; }); btn.remove(); fit(); });
+  q.parentNode.insertBefore(btn, q);
 }
 
 function reply(mode) {
@@ -1012,7 +1299,7 @@ export async function act(kind, threads) {
     } else if (kind === 'unread' || kind === 'read') {
       const seen = kind === 'read';
       threads.forEach(t => { t.unread = seen ? 0 : 1; t.messageIds.forEach(id => { if (S.messages[id]) S.messages[id].flags.seen = seen; }); });
-      if (!seen) { S.selected = null; S.thread = null; }
+      if (!seen && threads.some(x => x.id === S.selected)) { S.selected = null; S.thread = null; }
       renderRows(); renderReader();
       await api.call('setFlags', seen ? ids : [threads[0].latestId, ...threads.slice(1).map(t => t.latestId)], { seen });
     } else if (kind === 'unsnooze') {
@@ -1050,12 +1337,9 @@ function moreMenu(anchor, t) {
   const muted = (S.settings.mutedThreads || []).includes(muteKeyOf(latest));
   const m = (S.thread || []).filter(x => !x.error).pop() || {};
   popover(anchor, [
-    { label: blocked ? `Unblock ${from}` : `Block ${from}`, icon: 'spam', run: async () => {
-      const list = S.settings.blockedSenders || [];
-      await api.call('setSettings', { blockedSenders: blocked ? list.filter(x => x !== from) : [...list, from] });
-      toast(blocked ? `${from} unblocked` : `${from} blocked. Their mail goes to Junk.`);
-      loadView({ silent: true });
-    } },
+    from ? { label: `All email with ${displayName(latest.from)}`, icon: 'user', run: () => showPerson(latest.from) } : null,
+    from ? { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(latest.from, t.accountId) } : null,
+    from ? { label: blocked ? `Unblock ${from}` : `Block ${from}`, icon: 'spam', run: () => toggleBlock(from) } : null,
     { label: muted ? 'Unmute this conversation' : 'Mute this conversation', icon: 'clock', run: async () => {
       const list = S.settings.mutedThreads || [];
       const key = muteKeyOf(latest);
@@ -1068,7 +1352,96 @@ function moreMenu(anchor, t) {
     { label: 'Save as PDF', icon: 'download', run: () => api.savePdf(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
     { label: 'Export .eml', icon: 'download', run: () => api.exportEml(m.id || t.latestId).catch(e => toast(cleanErr(e), { error: true })) },
     { label: m._showHeaders ? 'Hide headers' : 'Show headers', icon: 'info', run: () => { m._showHeaders = !m._showHeaders; renderReader(); } }
-  ], { width: 280 });
+  ].filter(Boolean), { width: 280 });
+}
+
+// Right-click on a row (or its ••• button): everything you can do to it, like Mail and Mailbird.
+function rowMenu(anchor, t) {
+  const threads = S.multi.has(t.id) && S.multi.size > 1 ? selectedThreads() : [t];
+  const many = threads.length > 1;
+  const latest = S.messages[t.latestId] || {};
+  const from = latest.from || {};
+  const mine = !from.address || S.accounts.some(a => sameAddress(a.email, from.address));
+  const blocked = (S.settings.blockedSenders || []).includes(from.address);
+  const inTrash = S.view.box === 'trash';
+  const anyUnread = threads.some(x => x.unread);
+  const allStarred = threads.every(x => x.flagged);
+  const openThen = mode => async () => {
+    if (S.selected !== t.id || !S.thread) await openThread(t);
+    if (S.selected === t.id) reply(mode);
+  };
+  popover(anchor, [
+    ...(many ? [{ title: `${threads.length} conversations` }] : [
+      { label: 'Reply', icon: 'reply', hint: 'R', run: openThen('reply') },
+      { label: 'Reply all', icon: 'replyAll', hint: 'A', run: openThen('replyAll') },
+      { label: 'Forward', icon: 'forward', hint: 'F', run: openThen('forward') },
+      '-']),
+    { label: anyUnread ? 'Mark as read' : 'Mark as unread', icon: anyUnread ? 'mailOpen' : 'unread', hint: 'U', run: () => act(anyUnread ? 'read' : 'unread', threads) },
+    { label: allStarred ? 'Remove star' : 'Star', icon: allStarred ? 'starFill' : 'star', hint: 'S', run: () => act('star', threads) },
+    S.view.box === 'snoozed'
+      ? { label: 'Unsnooze', icon: 'inbox', run: () => act('unsnooze', threads) }
+      : { label: 'Snooze…', icon: 'clock', hint: 'B', run: () => snoozeMenu(anchor, threads) },
+    { label: 'Move to…', icon: 'move', hint: 'V', run: () => moveMenu(anchor, threads) },
+    '-',
+    { label: 'Archive', icon: 'archive', hint: 'E', run: () => act('archive', threads) },
+    { label: 'Junk', icon: 'spam', hint: '!', run: () => act('spam', threads) },
+    { label: inTrash ? 'Delete forever' : 'Delete', icon: 'trash', hint: '#', run: () => act(inTrash ? 'deleteForever' : 'trash', threads) },
+    ...(many || !from.address ? [] : [
+      '-',
+      { label: `All email with ${displayName(from)}`, icon: 'user', run: () => showPerson(from) },
+      { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(from, t.accountId) },
+      mine ? null : { label: blocked ? `Unblock ${from.address}` : 'Block this sender', icon: 'spam', run: () => toggleBlock(from.address) }
+    ])
+  ].filter(Boolean), { width: 270 });
+}
+
+const sameAddress = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+function makeRule(person, accountId) {
+  openSettings('rules', null, { rule: { field: 'from', contains: person.address, accountId: accountId || '' } });
+}
+
+async function toggleBlock(address) {
+  const list = S.settings.blockedSenders || [];
+  const blocked = list.includes(address);
+  if (!blocked && !(await api.confirm(`Block ${address}?`, 'Their new email goes straight to Junk. You can unblock them any time.', 'Block'))) return;
+  await api.call('setSettings', { blockedSenders: blocked ? list.filter(x => x !== address) : [...list, address] });
+  toast(blocked ? `${address} unblocked` : `${address} blocked. Their mail goes to Junk.`);
+  loadView({ silent: true });
+}
+
+// ---------------------------------------------------------------- one person's mail
+// Click a sender's name or picture: every email to or from them, in every account.
+export async function showPerson(p) {
+  const address = String(p?.address || '').trim();
+  if (!address) return;
+  closeApp();
+  S.person = { address, name: p.name || '' };
+  S.personInfo = null;
+  S.query = `with:${address}`;
+  S.selected = null; S.thread = null; S.multi.clear();
+  renderList(); renderReader();
+  api.call('person', address).then(info => { if (S.person?.address === address) { S.personInfo = info; renderList(); } }).catch(() => {});
+  await runSearch(S.query);
+}
+
+function personCard(count) {
+  const p = S.person;
+  const info = S.personInfo || {};
+  const name = p.name || info.name || p.address;
+  const vip = isVip(p);
+  return h('div', { class: 'person-card' },
+    avatar({ name, address: p.address }, 46),
+    h('div', { class: 'grow' },
+      h('div', { class: 'pname', dir: 'auto' }, name),
+      name !== p.address ? h('div', { class: 'paddr' }, p.address) : null,
+      h('div', { class: 'pmeta' }, `${count} conversation${count === 1 ? '' : 's'}`, info.wrote ? ' · you have written to them' : '', info.blocked ? ' · blocked' : '')),
+    h('div', { class: 'person-actions' },
+      h('button', { class: 'btn small primary', title: `Write to ${name}`, onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), 'Email'),
+      h('button', { class: 'icon-btn' + (vip ? ' on vip-btn' : ''), title: vip ? 'Remove from VIPs' : 'Make a VIP', onclick: () => toggleVip({ name, address: p.address }).then(() => renderList()) }, icon('crown')),
+      h('button', { class: 'icon-btn', title: 'Make a rule for this sender', onclick: () => makeRule(p, '') }, icon('rules')),
+      h('button', { class: 'icon-btn', title: 'Copy address', onclick: () => { navigator.clipboard.writeText(p.address).then(() => toast('Address copied')).catch(() => {}); } }, icon('clip')),
+      h('button', { class: 'icon-btn', title: 'Close', onclick: clearSearch }, icon('x'))));
 }
 
 function snoozeMenu(anchor, threads) {
@@ -1234,8 +1607,15 @@ async function boot() {
     S.status[st.accountId] = st;
     if (!prev || prev.state !== st.state) renderSidebar();
   });
-  api.on('open-message', id => {
-    const t = S.threads.find(x => x.messageIds.includes(id));
+  api.on('open-message', async id => {
+    let t = S.threads.find(x => x.messageIds.includes(id));
+    // the email may be in the inbox while another folder is on screen
+    if (!t) {
+      closeApp();
+      if (S.view.kind !== 'unified' || S.view.box !== 'inbox' || S.searchMode) { setView({ kind: 'unified', box: 'inbox' }); }
+      await loadView({ silent: true });
+      t = S.threads.find(x => x.messageIds.includes(id));
+    }
     if (t) openThread(t);
   });
   api.on('mailto', url => handleMailto(url));
