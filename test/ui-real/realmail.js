@@ -37,6 +37,8 @@ async function until(what, fn, ms = 15000) {
 
   // what the server holds, read the way any other mail app would see it
   const box = async (mailbox) => {
+    // open the folder afresh each time, so the look is never an old one
+    if (seeder.mailbox && seeder.mailbox.path === mailbox) await seeder.mailboxClose().catch(() => {});
     const lock = await seeder.getMailboxLock(mailbox);
     try {
       const out = [];
@@ -311,6 +313,35 @@ async function until(what, fn, ms = 15000) {
     await shot('real-subscriptions-filtered');
     await win.locator('.nav-item', { hasText: 'Inbox' }).first().click();
     check(await until('inbox back', async () => (await rowCount('Quote request')) && !(await rowCount('Weekend sale'))).catch(() => false), 'the inbox no longer has them');
+
+    console.log('Make folders');
+    check(!(await win.locator('.nav-item', { hasText: /^VIP/ }).count()), 'there is no VIP in the sidebar any more');
+    check(!(await win.locator('.nav-item.app-item', { hasText: 'Slack' }).count()), 'Slack is not in the apps list');
+    await win.locator('.nav-item.new-folder').click();
+    await until('new folder window', async () => win.locator('.folder-sheet input.input').count(), 5000);
+    await win.locator('.folder-sheet input.input').fill('Clients');
+    await shot('real-new-folder');
+    await win.locator('.folder-sheet button[type=submit]').click();
+    const folderOnServer = async name => (await seeder.list()).some(f => f.path === name || f.name === name);
+    check(await until('folder made on the server', async () => folderOnServer('Clients')).catch(() => false), 'New folder makes the folder on the server');
+    check(await until('folder in favourites', async () => win.locator('.nav-item', { hasText: 'Clients' }).count()).catch(() => false), 'and it shows in the sidebar straight away');
+    await win.locator('.nav-item.new-folder').click();
+    await until('new folder window again', async () => win.locator('.folder-sheet input.input').count(), 5000);
+    await win.locator('.folder-sheet input.input').fill('clients');
+    await win.locator('.folder-sheet button[type=submit]').click();
+    check(await until('same name refused', async () => /already a folder/.test(await win.locator('.folder-sheet .field-err').innerText())).catch(() => false), 'a second folder with the same name is refused with a clear message');
+    await win.keyboard.press('Escape');
+    check(await until('window closes', async () => !(await win.locator('.folder-sheet').count()), 3000).catch(() => false), 'Escape closes the New folder window');
+    await seeder.append('INBOX', await build({ from: 'Billing <billing@shop.test>', to: srv.user, subject: 'Invoice 42', text: 'Your invoice.', date: new Date() }));
+    await until('invoice arrives', async () => rowCount('Invoice 42'), 20000);
+    await row('Invoice 42').click();
+    await win.keyboard.press('v');
+    await until('move menu opens again', async () => win.locator('.popover').count());
+    await win.locator('.popover button', { hasText: 'New folder' }).click();
+    await until('new folder from move', async () => win.locator('.folder-sheet input.input').count(), 5000);
+    await win.locator('.folder-sheet input.input').fill('Receipts');
+    await win.locator('.folder-sheet button[type=submit]').click();
+    check(await until('moved into the new folder', async () => (await folderOnServer('Receipts')) && (await has('Receipts', 'Invoice 42')) && !(await has('INBOX', 'Invoice 42'))).catch(() => false), 'Move to › New folder makes the folder and moves the email into it');
 
     console.log('Settings stay after a restart');
     await win.keyboard.press('Meta+,').catch(() => {});

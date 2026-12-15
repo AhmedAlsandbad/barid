@@ -62,3 +62,16 @@ test('a view that did not change answers with a tiny "unchanged"', async () => {
   assert.notStrictEqual(viewSignature([a, b], [{ accountId: 'x', error: 'offline' }], null, true), base, 'an error counts');
   assert.notStrictEqual(viewSignature([a, b], [], null, false), base, 'switching conversations off counts');
 });
+
+test('Slack is taken off once for people who had it on by default, and can be added back', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'barid-apps-'));
+  fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ accounts: [], settings: { apps: ['whatsapp', 'slack', 'gcal'] } }));
+  let svc = new MailService({ dataDir, crypto: plainCrypto });
+  assert.deepStrictEqual(svc.config.data.settings.apps, ['whatsapp', 'gcal']);
+  svc.config.data.settings.apps.push('slack');
+  svc.config.save();
+  await svc.close();
+  svc = new MailService({ dataDir, crypto: plainCrypto });
+  assert.deepStrictEqual(svc.config.data.settings.apps, ['whatsapp', 'gcal', 'slack'], 'adding Slack back by hand sticks');
+  await svc.close();
+});

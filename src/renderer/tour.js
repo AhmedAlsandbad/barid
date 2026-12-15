@@ -6,7 +6,7 @@ const STEPS = [
   { at: '#list', title: 'Clear mail fast', text: 'Point at an email to archive, star or snooze it. On a trackpad, swipe left with two fingers to archive.', side: 'right' },
   { at: '.compose-btn', title: 'Write, schedule, undo', text: 'Press C to write. Send later from the arrow next to Send, and you get a few seconds to undo.', side: 'right' },
   { at: '.list-head [title*="beside your mail"]', title: 'Your calendar, beside your mail', text: 'Check your day while you read. Pick Google or Outlook in Settings, Apps.', side: 'left' },
-  { at: '.nav-item.app-item, .nav h6:last-of-type', title: 'Chats next to your email', text: 'WhatsApp, Slack and more open right here, each signed in on its own.', side: 'right' },
+  { at: '.nav-item.app-item, .nav h6:last-of-type', title: 'Chats next to your email', text: 'WhatsApp and other chat apps open right here, each signed in on its own.', side: 'right' },
   { at: '[title^="Settings"]', title: 'Make it yours', text: 'Themes, your own colour, a background, fonts and mail rules are all in Settings.', side: 'right' }
 ];
 

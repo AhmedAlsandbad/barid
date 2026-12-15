@@ -85,7 +85,6 @@ class DemoService extends EventEmitter {
     this.msgs = msgs;
     this.settingsData = { ...DEFAULT_SETTINGS };
     this.snoozed = {};
-    this.settingsData.vip = ['sara@client.ae'];
     this.outbox = {};
   }
   listAccounts() { return this.accountsList; }

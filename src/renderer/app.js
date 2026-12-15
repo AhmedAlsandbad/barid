@@ -39,7 +39,6 @@ export const S = {
 const BOXES = [
   { box: 'inbox', label: 'Inbox', icon: 'inbox' },
   { box: 'unread', label: 'Unread', icon: 'unread' },
-  { box: 'vip', label: 'VIP', icon: 'crown' },
   { box: 'gatekeeper', label: 'Gatekeeper', icon: 'shield' },
   { box: 'flagged', label: 'Starred', icon: 'star' },
   { box: 'snoozed', label: 'Snoozed', icon: 'clock' },
@@ -245,8 +244,9 @@ function renderSidebar() {
         const count = b.box === 'inbox' ? S.inboxUnread : b.box === 'scheduled' ? S.scheduled.length : null;
         if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
         if (b.box === 'gatekeeper' && !(S.settings.gatekeeper && S.settings.gatekeeper.on) && !active) return null;
-        return h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
+        const item = h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
           icon(b.icon), h('span', { class: 'label' }, b.label), count ? countBadge('box:' + b.box, count) : null);
+        return b.box === 'unread' ? [item, h('button', { class: 'nav-item new-folder', title: 'Make a folder (Shift+N)', onclick: () => newFolderDialog() }, icon('folderPlus'), h('span', { class: 'label' }, 'New folder'))] : item;
       }),
       (S.settings.snippets || []).length ? [
         h('h6', null, 'Snippets'),
@@ -357,6 +357,7 @@ function folderMenu(anchor, a, f) {
   const colors = ['#e4574d', '#d9a83c', '#9db89a', '#5b8def', '#9b7ede', '#e07bb0', ''];
   popover(anchor, [
     { label: meta.fav ? 'Remove from Favourites' : 'Add to Favourites', icon: 'star', run: () => setMeta({ fav: !meta.fav }) },
+    { label: 'New folder…', icon: 'folderPlus', run: () => newFolderDialog({ accountId: a.id }) },
     { title: 'Folder colour' },
     { el: h('div', { style: { display: 'flex', gap: '6px', padding: '2px 4px' } },
       colors.map(c => h('button', {
@@ -365,6 +366,80 @@ function folderMenu(anchor, a, f) {
         onclick: () => { closePopover(); setMeta({ color: c }); }
       }))) }
   ], { width: 220 });
+}
+
+// ---------------------------------------------------------------- new folder
+
+/**
+ * Make a folder: pick the account and where it goes, name it, done. When emails are passed,
+ * they move into the new folder right away.
+ */
+export async function newFolderDialog({ accountId, threads } = {}) {
+  if (!S.accounts.length) return;
+  if (document.querySelector('.folder-sheet')) return;
+  let account = accountId || (threads && threads[0] && threads[0].accountId) || (S.view.kind === 'folder' && S.view.accountId) || S.accountFilter || S.accounts[0].id;
+  const nameInput = h('input', { class: 'input', placeholder: 'Folder name, like Clients or Receipts', maxLength: 120, spellcheck: false, dir: 'auto' });
+  const accountSel = h('select', { class: 'input' }, S.accounts.map(a => h('option', { value: a.id, selected: a.id === account }, a.label || a.email)));
+  const parentSel = h('select', { class: 'input' });
+  const fav = h('input', { type: 'checkbox', checked: true });
+  const err = h('div', { class: 'field-err' });
+  const createBtn = h('button', { class: 'btn primary', type: 'submit' }, threads ? `Create and move ${threads.length === 1 ? 'the email' : threads.length + ' emails'}` : 'Create folder');
+  const fillParents = async () => {
+    if (!S.folders[account]) await loadFolders(account);
+    const list = (S.folders[account] || []).filter(f => !f.specialUse || f.specialUse === '\\Inbox');
+    fill(parentSel, h('option', { value: '' }, 'Top level'), list.map(f => h('option', { value: f.path }, ' '.repeat(f.depth || 0) + folderLabel(f))));
+  };
+  accountSel.onchange = () => { account = accountSel.value; fillParents(); };
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape' && !document.querySelector('.popover')) { e.stopPropagation(); close(); } };
+  const form = h('form', { class: 'sheet folder-sheet', onsubmit: async e => {
+    e.preventDefault();
+    const name = nameInput.value.trim();
+    const all = S.folders[account] || [];
+    const parent = all.find(f => f.path === parentSel.value);
+    const delim = (parent && parent.delimiter) || (all.find(f => f.delimiter) || {}).delimiter || '/';
+    const sameLevel = all.filter(f => parent ? f.path.startsWith(parent.path + delim) && (f.depth || 0) === (parent.depth || 0) + 1 : !(f.depth || 0));
+    const problem = !name ? 'Give the folder a name.'
+      : name.includes(delim) ? `A folder name can't have "${delim}" in it.`
+        : sameLevel.some(f => String(f.name).toLowerCase() === name.toLowerCase()) ? 'There is already a folder with this name here.' : '';
+    if (problem) { err.textContent = problem; nameInput.focus(); return; }
+    err.textContent = '';
+    createBtn.disabled = true; createBtn.textContent = 'Creating…';
+    try {
+      const list = await api.call('createFolder', account, parent ? parent.path + delim + name : name);
+      const made = (list || []).find(f => String(f.name).toLowerCase() === name.toLowerCase() && (!parent || f.path.startsWith(parent.path)))
+        || { path: parent ? parent.path + delim + name : name, name };
+      if (fav.checked) await api.call('setSettings', { folderMeta: { ...(S.settings.folderMeta || {}), [account + '|' + made.path]: { ...folderMeta(account, made.path), fav: true } } });
+      close();
+      S.expanded.add(account);
+      await loadFolders(account);
+      renderSidebar();
+      if (threads && threads.length) {
+        removeThreads(threads);
+        try {
+          if (threads[0].accountId === account) undoable(`Moved to ${name}`, await api.call('moveTo', idsOf(threads), made.path));
+          else { await api.call('copyToAccount', idsOf(threads), account, made.path, true); toast(`Moved to ${name}`); }
+        } catch (er) { toast(cleanErr(er), { error: true }); loadView({ silent: true }); }
+      } else toast(`Folder “${name}” is ready. Drag emails onto it, or press V to move.`);
+    } catch (er) {
+      err.textContent = cleanErr(er);
+      createBtn.disabled = false; createBtn.textContent = 'Create folder';
+    }
+  } },
+  h('div', { class: 'sheet-head' }, icon('folderPlus'), h('h2', null, 'New folder'), h('button', { class: 'icon-btn', type: 'button', title: 'Close', onclick: close }, icon('x'))),
+  h('div', { class: 'sheet-body' },
+    h('label', { class: 'field' }, h('span', null, 'Name'), nameInput),
+    S.accounts.length > 1 ? h('label', { class: 'field' }, h('span', null, 'Account'), accountSel) : null,
+    h('label', { class: 'field' }, h('span', null, 'Inside'), parentSel),
+    h('label', { class: 'check-line' }, fav, h('span', null, 'Show it in Favourites at the top of the sidebar')),
+    err),
+  h('div', { class: 'sheet-foot' }, h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: close }, 'Cancel'), createBtn));
+  const overlay = h('div', { class: 'overlay' }, form);
+  overlay.addEventListener('mousedown', e => { if (e.target === overlay) close(); });
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(overlay);
+  nameInput.focus();
+  await fillParents();
 }
 
 function folderLabel(f) {
@@ -686,8 +761,8 @@ function renderRows() {
   if (!threads.length) {
     fill(list, S.loading && !S.threads.length ? h('div', { class: 'empty' }, 'Loading your mail…') : h('div', { class: 'empty' },
       icon(S.searchMode ? 'search' : 'mailOpen'),
-      h('b', null, S.searchMode || S.query ? 'Nothing found' : ({ snoozed: 'Nothing snoozed', vip: 'No mail from VIPs', attachments: 'No attachments' }[S.view.box] || 'All caught up')),
-      S.searchMode || S.query ? 'Try other words, or press Enter to search the server.' : ({ snoozed: 'Snooze a message and it comes back when you choose.', vip: 'Open a message and press the crown to make the sender a VIP.', attachments: 'Files in your recent mail show up here.' }[S.view.box] || 'No messages here.')));
+      h('b', null, S.searchMode || S.query ? 'Nothing found' : ({ snoozed: 'Nothing snoozed', attachments: 'No attachments' }[S.view.box] || 'All caught up')),
+      S.searchMode || S.query ? 'Try other words, or press Enter to search the server.' : ({ snoozed: 'Snooze a message and it comes back when you choose.', attachments: 'Files in your recent mail show up here.' }[S.view.box] || 'No messages here.')));
     return;
   }
   const multiAccount = S.accounts.length > 1 && S.view.kind === 'unified';
@@ -730,15 +805,6 @@ function renderRows() {
   markArrivals(list);
 }
 
-const isVip = p => !!(p && p.address && (S.settings.vip || []).includes(p.address));
-
-async function toggleVip(person) {
-  const vip = S.settings.vip || [];
-  const on = vip.includes(person.address);
-  await api.call('setSettings', { vip: on ? vip.filter(x => x !== person.address) : [...vip, person.address] });
-  toast(on ? `${displayName(person)} is no longer a VIP` : `${displayName(person)} is now a VIP`);
-}
-
 function threadRow(t, multiAccount) {
   const latest = S.messages[t.latestId] || {};
   const a = acct(t.accountId) || {};
@@ -757,7 +823,7 @@ function threadRow(t, multiAccount) {
   avatar(person),
   h('div', { class: 'main' },
     h('div', { class: 'top' },
-      h('span', { class: 'who', dir: 'auto' }, isVip(latest.from) && !isSent ? icon('crown', 'vip-mark') : null, who || '(unknown)'),
+      h('span', { class: 'who', dir: 'auto' }, who || '(unknown)'),
       t.count > 1 ? h('span', { class: 'count-pill' }, t.count) : null,
       h('span', { class: 'badges' }, t.hasAttachments ? icon('clip') : null, t.flagged ? icon('starFill', 'star') : null),
       h('span', { class: 'when' }, latest.snoozedUntil ? '' : fmtDate(t.date))),
@@ -1076,7 +1142,7 @@ function messageCard(m, expanded) {
       h('div', { class: 'from-line' },
         h('button', { class: 'sender-link name', dir: 'auto', title: personTitle, onclick: openPerson }, displayName(m.from) || '(unknown sender)'),
         m.from?.name && fromAddr ? h('span', { class: 'addr' }, fromAddr) : null,
-        isVip(m.from) ? icon('crown', 'vip-mark') : null),
+        null),
       expanded
         ? h('button', { class: 'to-line', dir: 'auto', title: 'Show details', onclick: e => { e.stopPropagation(); m._details = !m._details; redraw(); } },
           h('span', null, recipients.length ? `to ${recipients.map(nameOf).join(', ')}` : 'to undisclosed recipients'), icon('down', m._details ? 'flip' : ''))
@@ -1148,7 +1214,6 @@ function messageMenu(anchor, m, redraw) {
   popover(anchor, [
     ...(from.address ? [
       { label: `All email with ${displayName(from)}`, icon: 'user', run: () => showPerson(from) },
-      mine ? null : { label: isVip(from) ? 'Remove from VIPs' : 'Make a VIP', icon: 'crown', run: () => toggleVip(from).then(redraw) },
       { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(from, m.accountId) },
       { label: 'Copy sender address', icon: 'clip', run: () => navigator.clipboard.writeText(from.address).then(() => toast('Address copied')).catch(() => {}) },
       mine ? null : { label: blocked ? `Unblock ${from.address}` : 'Block this sender', icon: 'spam', run: () => toggleBlock(from.address) },
@@ -1429,7 +1494,6 @@ function personCard(count) {
   const p = S.person;
   const info = S.personInfo || {};
   const name = p.name || info.name || p.address;
-  const vip = isVip(p);
   return h('div', { class: 'person-card' },
     avatar({ name, address: p.address }, 46),
     h('div', { class: 'grow' },
@@ -1438,7 +1502,6 @@ function personCard(count) {
       h('div', { class: 'pmeta' }, `${count} conversation${count === 1 ? '' : 's'}`, info.wrote ? ' · you have written to them' : '', info.blocked ? ' · blocked' : '')),
     h('div', { class: 'person-actions' },
       h('button', { class: 'btn small primary', title: `Write to ${name}`, onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), 'Email'),
-      h('button', { class: 'icon-btn' + (vip ? ' on vip-btn' : ''), title: vip ? 'Remove from VIPs' : 'Make a VIP', onclick: () => toggleVip({ name, address: p.address }).then(() => renderList()) }, icon('crown')),
       h('button', { class: 'icon-btn', title: 'Make a rule for this sender', onclick: () => makeRule(p, '') }, icon('rules')),
       h('button', { class: 'icon-btn', title: 'Copy address', onclick: () => { navigator.clipboard.writeText(p.address).then(() => toast('Address copied')).catch(() => {}); } }, icon('clip')),
       h('button', { class: 'icon-btn', title: 'Close', onclick: clearSearch }, icon('x'))));
@@ -1491,7 +1554,7 @@ async function moveMenu(anchor, threads) {
       } });
     }
   }
-  popover(anchor, [{ title: 'Move to' }, ...items], { width: 260 });
+  popover(anchor, [{ title: 'Move to' }, { label: 'New folder…', icon: 'folderPlus', run: () => newFolderDialog({ accountId, threads }) }, '-', ...items], { width: 260 });
 }
 
 export async function refresh() {
@@ -1543,7 +1606,8 @@ document.addEventListener('keydown', e => {
     b: () => sel.length && snoozeMenu(document.querySelector('.row.sel') || $('listHead'), sel),
     v: () => sel.length && moveMenu(document.querySelector('.row.sel') || $('listHead'), sel),
     '/': () => $('searchInput')?.focus(), '?': () => showShortcuts(),
-    g: () => setView({ kind: 'unified', box: 'inbox' })
+    g: () => setView({ kind: 'unified', box: 'inbox' }),
+    N: () => newFolderDialog(sel.length ? { threads: sel } : {})
   };
   if (map[k]) { e.preventDefault(); map[k](); }
 });
