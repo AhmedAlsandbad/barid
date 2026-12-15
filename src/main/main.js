@@ -27,8 +27,22 @@ const API_METHODS = new Set([
   'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking', 'copyToAccount',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
-  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow', 'undoMove', 'refreshAllFolders', 'person', 'subscriptions', 'filterSender'
+  'listScheduled', 'scheduleSend', 'cancelScheduled', 'sendScheduledNow', 'unsubscribe', 'reconnect', 'runRuleNow', 'undoMove', 'refreshAllFolders', 'person', 'subscriptions', 'filterSender', 'respondInvite'
 ]);
+
+/** What Barid can show of a file inside its own window. */
+function previewKind(filename, contentType) {
+  const n = String(filename || '').toLowerCase(), t = String(contentType || '').toLowerCase();
+  if (/\.pdf$/.test(n) || t === 'application/pdf') return 'pdf';
+  if (/\.(png|jpe?g|gif|webp|bmp|heic)$/.test(n) || /^image\/(png|jpe?g|gif|webp|bmp)$/.test(t)) return /\.heic$/.test(n) ? null : 'image';
+  if (/\.(txt|csv|log|md|json|ics|vcf|xml)$/.test(n) || /^text\/(plain|csv|calendar|markdown)/.test(t)) return 'text';
+  return null;
+}
+function imageType(filename, contentType) {
+  const ext = String(filename || '').toLowerCase().split('.').pop();
+  return { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' }[ext]
+    || (/^image\/(png|jpe?g|gif|webp|bmp)$/i.test(contentType || '') ? contentType.toLowerCase() : 'image/png');
+}
 
 function safeUrl(url) {
   try { return ['http:', 'https:', 'mailto:'].includes(new URL(url).protocol); } catch { return false; }
@@ -393,6 +407,15 @@ function registerIpc() {
     if (res.canceled || !res.filePaths[0]) return null;
     return service.importBackup(JSON.parse(fs.readFileSync(res.filePaths[0], 'utf8')));
   });
+  ipcMain.handle('message:window', (_e, thread) => openReaderWindow(thread));
+  // the file itself, for previewing inside Barid: pictures, PDFs and plain text only
+  ipcMain.handle('attachment:data', async (_e, id, index) => {
+    const a = await service.attachment(id, index);
+    const kind = previewKind(a.filename, a.contentType);
+    if (!kind) throw new Error('This kind of file can\u2019t be previewed. Use Open or Save.');
+    if (a.content.length > 40 * 1024 * 1024) throw new Error('This file is too big to preview. Use Open or Save.');
+    return { filename: path.basename(a.filename), kind, contentType: kind === 'pdf' ? 'application/pdf' : kind === 'text' ? 'text/plain' : imageType(a.filename, a.contentType), size: a.content.length, data: a.content.toString('base64') };
+  });
   ipcMain.handle('attachment:preview', async (_e, id, index) => {
     const a = await service.attachment(id, index);
     const name = path.basename(a.filename).replace(/[^\w.\- ()\u0600-\u06FF]/g, '_');
@@ -561,6 +584,55 @@ function watchWindow(w) {
   w.on('closed', () => { clearTimeout(timer); ipcMain.removeListener('renderer:ready', onReady); });
 }
 
+const WINDOW_PREFS = () => ({
+  preload: path.join(__dirname, '..', 'preload.js'),
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: true,
+  spellcheck: true,
+  // only for Chromium's own PDF viewer, so a PDF attachment can be previewed inside Barid
+  plugins: true
+});
+
+/** Links never load inside a Barid window: they open in the browser. */
+const PDF_VIEWER = 'mhjfbmdgcfjbbpaeojofohoefgiehjai';
+function guardWindow(w) {
+  w.webContents.setWindowOpenHandler(({ url }) => { if (safeUrl(url)) shell.openExternal(url); return { action: 'deny' }; });
+  w.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); if (safeUrl(url)) shell.openExternal(url); } });
+  // a link inside an email never loads inside Barid; it opens in the browser
+  // blob: is a file previewed inside Barid; the chrome-extension address is Chromium's own PDF viewer that draws it
+  w.webContents.on('will-frame-navigate', e => {
+    if (e.isMainFrame || /^(about|blob):/.test(e.url) || e.url.startsWith(`chrome-extension://${PDF_VIEWER}/`)) return;
+    e.preventDefault();
+    if (safeUrl(e.url)) shell.openExternal(e.url);
+  });
+}
+
+/** An email in a window of its own (double-click a row). */
+function openReaderWindow(thread) {
+  const ids = Array.isArray(thread && thread.messageIds) ? thread.messageIds.filter(x => typeof x === 'string' && x.length < 600).slice(0, 300) : [];
+  if (!ids.length) throw new Error('Nothing to open.');
+  const t = {
+    id: String(thread.id || ids[ids.length - 1]).slice(0, 600), messageIds: ids, latestId: ids.includes(thread.latestId) ? thread.latestId : ids[ids.length - 1],
+    subject: String(thread.subject || '').slice(0, 500), accountId: String(thread.accountId || '').slice(0, 200),
+    count: ids.length, flagged: !!thread.flagged, unread: thread.unread ? 1 : 0, date: Number(thread.date) || Date.now(), senders: []
+  };
+  const w = new BrowserWindow({
+    width: 900, height: 820, minWidth: 520, minHeight: 420,
+    title: t.subject || 'Barid',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: { x: 18, y: 18 },
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#15171c' : '#ffffff',
+    show: false,
+    webPreferences: WINDOW_PREFS()
+  });
+  guardWindow(w);
+  w.once('ready-to-show', () => w.show());
+  w.webContents.on('did-finish-load', () => { if (!w.isDestroyed()) w.webContents.send('settings', service.settings()); });
+  w.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query: { reader: Buffer.from(JSON.stringify(t)).toString('base64url') } });
+  return true;
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1320, height: 840, minWidth: 900, minHeight: 560,
@@ -571,22 +643,9 @@ function createWindow() {
     vibrancy: useGlass() ? 'sidebar' : undefined,
     visualEffectState: 'followWindow',
     show: false,
-    webPreferences: {
-      preload: path.join(__dirname, '..', 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      spellcheck: true
-    }
+    webPreferences: WINDOW_PREFS()
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { if (safeUrl(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); if (safeUrl(url)) shell.openExternal(url); } });
-  // a link inside an email never loads inside Barid; it opens in the browser
-  win.webContents.on('will-frame-navigate', e => {
-    if (e.isMainFrame || /^about:/.test(e.url)) return;
-    e.preventDefault();
-    if (safeUrl(e.url)) shell.openExternal(e.url);
-  });
+  guardWindow(win);
   win.once('ready-to-show', () => win.show());
   // coming back to Barid after a while: bring every folder up to date, not just the one on screen
   win.on('focus', () => refreshAll(5 * 60 * 1000));

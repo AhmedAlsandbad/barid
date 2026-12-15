@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('barid', {
   saveAllAttachments: (id, count) => ipcRenderer.invoke('attachments:save-all', id, count),
   exportEml: id => ipcRenderer.invoke('message:export-eml', id),
   previewAttachment: (id, index) => ipcRenderer.invoke('attachment:preview', id, index),
+  attachmentData: (id, index) => ipcRenderer.invoke('attachment:data', id, index),
+  openWindow: thread => ipcRenderer.invoke('message:window', thread),
   printMessage: (html, subject) => ipcRenderer.invoke('message:print', html, subject),
   savePdf: (html, subject) => ipcRenderer.invoke('message:save-pdf', html, subject),
   exportBackup: () => ipcRenderer.invoke('backup:export'),

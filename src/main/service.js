@@ -9,6 +9,7 @@ const { MailAccount } = require('./account');
 const { groupThreads } = require('./threads');
 const { sanitizeEmail, textToHtml } = require('./sanitize');
 const smtp = require('./smtp');
+const ics = require('./ics');
 const oauth = require('./oauth');
 const { JsonStore, SecretStore } = require('./store');
 const { unsubscribeInfo, parseMailto } = require('./unsubscribe');
@@ -60,6 +61,7 @@ const DEFAULT_SETTINGS = {
   trustedSenders: [],
   notifications: true,
   conversationView: true,
+  newestFirst: true,
   oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' }, yahoo: { clientId: '', clientSecret: '' } },
   composeDraft: null,
   blockedSenders: [],
@@ -1017,6 +1019,9 @@ class MailService extends EventEmitter {
     const settings = this.settings();
     if (settings.markReadOnOpen && summary.flags && !summary.flags.seen) this.setFlags([id], { seen: true }).catch(() => {});
     const refs = parsed.references ? (Array.isArray(parsed.references) ? parsed.references : [parsed.references]) : [];
+    const invite = this._inviteFor(parsed, summary.accountId || splitId(id).accountId);
+    // the invite card already shows the meeting and offers Add to calendar, so its calendar parts aren't listed as files
+    const isCalendar = a => /^(text\/calendar|application\/ics)/i.test(a.contentType || '') || /\.ics$/i.test(a.filename || '');
     const out = {
       id,
       accountId: summary.accountId || splitId(id).accountId,
@@ -1028,12 +1033,13 @@ class MailService extends EventEmitter {
       remoteCount: body.remoteCount,
       trustedSender: this._picturesAllowed((from.address || '').toLowerCase()),
       text: (parsed.text || '').slice(0, 20000),
-      attachments: attachments.filter(a => !a.inline),
+      attachments: attachments.filter(a => !a.inline && !(invite && isCalendar(a))),
       messageId: parsed.messageId || summary.messageId || null,
       references: refs,
       flags: summary.flags || { seen: true },
       headers: (parsed.headerLines || []).map(l => l.line).join('\n'),
-      unsubscribe: (() => { const u = unsubscribeInfo(parsed.headerLines); return u ? { oneClick: u.oneClick, mail: !!u.mailto, web: !!u.http } : null; })()
+      unsubscribe: (() => { const u = unsubscribeInfo(parsed.headerLines); return u ? { oneClick: u.oneClick, mail: !!u.mailto, web: !!u.http } : null; })(),
+      invite
     };
     try {
       fs.mkdirSync(path.dirname(this._bodyFile(id)), { recursive: true });
@@ -1084,6 +1090,73 @@ class MailService extends EventEmitter {
     const a = String(address || '').toLowerCase();
     if (a && !s.trustedSenders.includes(a)) this.setSettings({ trustedSenders: [...s.trustedSenders, a] });
     return true;
+  }
+
+  /** The calendar part of an email, if it carries a meeting invite. */
+  _calendarPart(parsed) {
+    const list = parsed.attachments || [];
+    const index = list.findIndex(a => /^(text\/calendar|application\/ics)/i.test(a.contentType || '') || /\.ics$/i.test(a.filename || ''));
+    return index < 0 ? null : { index, text: list[index].content ? list[index].content.toString('utf8') : '' };
+  }
+
+  /** What the invite card shows: the meeting, and how this account has answered so far. */
+  _inviteFor(parsed, accountId) {
+    try {
+      const part = this._calendarPart(parsed);
+      if (!part) return null;
+      const inv = ics.parseInvite(part.text);
+      if (!inv) return null;
+      const cfg = this.config.get('accounts').find(a => a.id === accountId) || {};
+      const mine = [cfg.email, ...(cfg.aliases || [])].filter(Boolean).map(x => x.toLowerCase());
+      const meAttendee = inv.attendees.find(a => mine.includes(a.address));
+      const saved = (this.config.get('inviteReplies') || {})[inv.uid];
+      const fromStatus = meAttendee && { ACCEPTED: 'yes', TENTATIVE: 'maybe', DECLINED: 'no' }[meAttendee.status];
+      const isOrganizer = !!(inv.organizer && mine.includes(inv.organizer.address));
+      return {
+        method: inv.method, uid: inv.uid, summary: inv.summary, location: inv.location, description: inv.description,
+        start: inv.start, end: inv.end, allDay: inv.allDay, recurring: inv.recurring, status: inv.status,
+        organizer: inv.organizer, attendees: inv.attendees.slice(0, 50).map(a => ({ name: a.name, address: a.address, status: a.status })),
+        answer: (saved && saved.sequence >= inv.sequence && saved.answer) || fromStatus || null,
+        canAnswer: inv.method === 'REQUEST' && !!inv.organizer && !isOrganizer && inv.status !== 'CANCELLED',
+        attachmentIndex: part.index
+      };
+    } catch { return null; }
+  }
+
+  /** Tells the organizer yes, maybe or no, the way calendar apps do, and remembers the answer. */
+  async respondInvite(id, answer) {
+    if (!ics.ANSWERS[answer]) throw new Error('Pick yes, maybe or no.');
+    const parsed = await this._parsed(id);
+    const part = this._calendarPart(parsed);
+    const inv = part && ics.parseInvite(part.text);
+    if (!inv) throw new Error('This email has no meeting invite.');
+    if (!inv.organizer || !inv.organizer.address) throw new Error('This invite has no organizer to answer.');
+    const accountId = (this._findSummary(id) || {}).accountId || splitId(id).accountId;
+    const cfg = this.config.get('accounts').find(a => a.id === accountId);
+    if (!cfg) throw new Error('Account not found.');
+    const mine = [cfg.email, ...(cfg.aliases || [])].map(x => String(x).toLowerCase());
+    const meAttendee = inv.attendees.find(a => mine.includes(a.address));
+    const me = { name: (meAttendee && meAttendee.name) || cfg.name || '', address: meAttendee ? meAttendee.address : cfg.email };
+    const word = { yes: 'Accepted', maybe: 'Tentative', no: 'Declined' }[answer];
+    const said = { yes: 'accepted', maybe: 'tentatively accepted', no: 'declined' }[answer];
+    const who = me.name || me.address;
+    await this.send({
+      accountId, fromAddress: me.address,
+      to: [{ name: inv.organizer.name || '', address: inv.organizer.address }],
+      subject: `${word}: ${inv.summary || parsed.subject || 'Meeting'}`,
+      text: `${who} has ${said} this invitation.`,
+      icalEvent: { method: 'REPLY', content: ics.buildReply(inv, me, answer) },
+      inReplyTo: parsed.messageId || undefined,
+      references: parsed.messageId ? [parsed.messageId] : undefined,
+      noLearn: true
+    });
+    const replies = { ...(this.config.get('inviteReplies') || {}) };
+    replies[inv.uid] = { answer, sequence: inv.sequence, at: Date.now() };
+    // keep the newest few hundred answers
+    const keys = Object.keys(replies);
+    if (keys.length > 300) for (const k of keys.sort((a, b) => replies[a].at - replies[b].at).slice(0, keys.length - 300)) delete replies[k];
+    this.config.set('inviteReplies', replies);
+    return { ok: true, answer };
   }
 
   async attachment(id, index) {
@@ -1268,7 +1341,8 @@ class MailService extends EventEmitter {
       result = await smtp.send(cfg, auth, {
         from: { name: cfg.name, address: [cfg.email, ...(cfg.aliases || [])].includes(draft.fromAddress) ? draft.fromAddress : cfg.email }, to, cc, bcc,
         subject: draft.subject, html, text: draft.text,
-        inReplyTo: draft.inReplyTo, references: draft.references, attachments
+        inReplyTo: draft.inReplyTo, references: draft.references, attachments,
+        icalEvent: draft.icalEvent
       });
     } catch (err) {
       throw new Error(friendlyError(err));

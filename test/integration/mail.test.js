@@ -350,6 +350,42 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.strictEqual(svc.settings().rules.filter(r => r.contains === 'news@paper.test').length, 0, 'filtering can be stopped');
   });
 
+  await t.test('a meeting invite shows its details and can be answered', async () => {
+    const ical = ['BEGIN:VCALENDAR', 'METHOD:REQUEST', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:kickoff-1@client.test', 'SEQUENCE:0',
+      'DTSTART:20270110T060000Z', 'DTEND:20270110T070000Z', 'SUMMARY:Kick-off', 'LOCATION:Room 2',
+      'ORGANIZER;CN=Sara:mailto:sara@client.test', `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=Tester:mailto:${srv.user}`,
+      'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+    await seeder.append('INBOX', await build({ from: 'Sara <sara@client.test>', to: srv.user, subject: 'Invitation: Kick-off', messageId: '<kick@client.test>', text: 'Join us.', icalEvent: { method: 'REQUEST', content: ical }, date: new Date() }));
+    const v = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    const id = Object.values(v.messages).find(m => m.subject === 'Invitation: Kick-off').id;
+    const m = await svc.openMessage(id);
+    assert.ok(m.invite, 'the invite is read');
+    assert.strictEqual(m.invite.summary, 'Kick-off');
+    assert.strictEqual(m.invite.start, Date.UTC(2027, 0, 10, 6));
+    assert.strictEqual(m.invite.location, 'Room 2');
+    assert.strictEqual(m.invite.organizer.address, 'sara@client.test');
+    assert.ok(m.invite.canAnswer);
+    assert.strictEqual(m.invite.answer, null);
+    assert.ok(!m.attachments.some(a => /calendar/.test(a.contentType)), 'the calendar part is not listed as a file, the card covers it');
+
+    const before = srv.received.length;
+    const res = await svc.respondInvite(id, 'yes');
+    assert.ok(res.ok);
+    assert.strictEqual(srv.received.length, before + 1);
+    const got = srv.received[before];
+    assert.deepStrictEqual(got.envelope.rcptTo.map(r => r.address), ['sara@client.test'], 'the answer goes to the organizer only');
+    assert.match(got.parsed.subject, /^Accepted: Kick-off/);
+    const raw = got.raw.toString();
+    assert.match(raw, /text\/calendar; charset=utf-8; method=REPLY/i);
+    const cal = got.parsed.attachments.find(a => /calendar/.test(a.contentType)) ;
+    const body = cal ? cal.content.toString() : raw;
+    assert.match(body, /METHOD:REPLY/);
+    assert.match(body.replace(/\r?\n[ \t]/g, ''), new RegExp(`PARTSTAT=ACCEPTED;CN="Tester":mailto:${srv.user.replace('.', '\\.')}`));
+    const again = await svc.openMessage(id);
+    assert.strictEqual(again.invite.answer, 'yes', 'Barid remembers the answer');
+    await assert.rejects(svc.respondInvite(id, 'sure'));
+  });
+
   await t.test('removing the account forgets it locally only', async () => {
     const before = await seeder.status('INBOX', { messages: true });
     await svc.removeAccount(account.id);

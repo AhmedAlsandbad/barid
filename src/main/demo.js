@@ -27,13 +27,20 @@ function build(now) {
       id, accountId, path: extra.path || 'INBOX', uid, gmThreadId: extra.thread || null, messageId: `m${uid}@demo`,
       inReplyTo: extra.reply || null, references: extra.reply ? [extra.reply] : [], subject, from, to: [{ name: 'You', address: accounts.find(a => a.id === accountId).email }], cc: [],
       date: now - hoursAgo * H, flags: { seen: !!extra.seen, flagged: !!extra.flagged, answered: false, draft: false },
-      hasAttachments: !!extra.attach, bulk: !!extra.bulk, size: 2000, preview, _body: body, _attach: extra.attach || []
+      hasAttachments: !!extra.attach, bulk: !!extra.bulk, size: 2000, preview, _body: body, _attach: extra.attach || [], _invite: extra.invite || null
     });
     return `m${uid}@demo`;
   };
   add('w', 0.3, { name: 'Sara Haddad', address: 'sara@client.ae' }, 'Q1 renewal — revised quote', 'Thanks for the call this morning. Could you send the revised quote with the 24-month term before Thursday?',
     '<p>Hi,</p><p>Thanks for the call this morning. Could you send the revised quote with the <b>24-month term</b> before Thursday? Our finance team meets on Friday and I would like to include it.</p><p>Also, please confirm whether the fibre upgrade is included in the monthly price.</p><p>Best regards,<br>Sara Haddad<br>Procurement Lead</p>',
     { flagged: true, attach: [{ filename: 'Current-contract.pdf', contentType: 'application/pdf', size: 248311 }] });
+  const tomorrow = new Date(now + 24 * H); tomorrow.setHours(10, 0, 0, 0);
+  add('w', 0.6, { name: 'Nadia Farouk', address: 'nadia@partner.ae' }, 'Invitation: Fibre rollout kick-off', 'You are invited to the fibre rollout kick-off. Agenda attached.',
+    '<p>Hi,</p><p>Let\'s kick off the fibre rollout for the three new branches. The agenda is attached.</p><p>Nadia</p>',
+    { attach: [{ filename: 'agenda.txt', contentType: 'text/plain', size: 412 }, { filename: 'invite.ics', contentType: 'text/calendar', size: 1200 }],
+      invite: { method: 'REQUEST', uid: 'demo-1', summary: 'Fibre rollout kick-off', location: 'Meeting room 2, Partner HQ, Dubai', description: '', start: tomorrow.getTime(), end: tomorrow.getTime() + 60 * 60 * 1000, allDay: false, recurring: false, status: 'CONFIRMED',
+        organizer: { name: 'Nadia Farouk', address: 'nadia@partner.ae' }, attendees: [{ name: 'You', address: 'you@company.ae', status: 'NEEDS-ACTION' }, { name: 'Omar Khalid', address: 'omar@company.ae', status: 'ACCEPTED' }, { name: 'Nadia Farouk', address: 'nadia@partner.ae', status: 'ACCEPTED' }],
+        answer: null, canAnswer: true, attachmentIndex: 1 } });
   add('p', 0.9, { name: 'محمد علي', address: 'mohamed@gmail.com' }, 'ميعاد الجمعة', 'إزيك يا أحمد، لسه متفقين على الجمعة الساعة ٨؟ هبعتلك اللوكيشن قبلها بساعة.',
     '<div dir="rtl" style="font-size:15px">إزيك يا أحمد،<br><br>لسه متفقين على الجمعة الساعة ٨؟ هبعتلك اللوكيشن قبلها بساعة.<br><br>محمد</div>');
   const r1 = add('s', 1.6, { name: 'Salla', address: 'no-reply@salla.sa' }, 'New order #48213 — 2 items', 'You have a new order from Riyadh. Total: 289 SAR. Prepare it for shipping today to keep your on-time rate.',
@@ -186,11 +193,21 @@ class DemoService extends EventEmitter {
     if (!m) throw new Error('Not found');
     if (this.settingsData.markReadOnOpen) m.flags.seen = true;
     const body = /<[a-z]/i.test(m._body) ? sanitizeEmail(m._body) : { html: textToHtml(m._body), remoteCount: 0 };
-    return { id, accountId: m.accountId, subject: m.subject, from: m.from, to: m.to, cc: [], replyTo: [], date: m.date, html: body.html, remoteCount: body.remoteCount, trustedSender: false, text: m.preview, attachments: m._attach.map((a, index) => ({ index, ...a, inline: false })), messageId: m.messageId, references: m.references, flags: m.flags, unsubscribe: m.bulk ? { oneClick: true, mail: false, web: true } : null };
+    return { id, accountId: m.accountId, subject: m.subject, from: m.from, to: m.to, cc: [], replyTo: [], date: m.date, html: body.html, remoteCount: body.remoteCount, trustedSender: false, text: m.preview, attachments: m._attach.map((a, index) => ({ index, ...a, inline: false })).filter(a => !(m._invite && /calendar/.test(a.contentType))), messageId: m.messageId, references: m.references, flags: m.flags, unsubscribe: m.bulk ? { oneClick: true, mail: false, web: true } : null, invite: m._invite };
   }
   async openThread(ids) { const list = ids.map(id => this.msgs.find(m => m.id === id)).filter(Boolean).sort((a, b) => a.date - b.date); return Promise.all(list.map(m => this.openMessage(m.id))); }
   trustSender() { return true; }
-  async attachment() { return { filename: 'demo.txt', contentType: 'text/plain', content: Buffer.from('Demo attachment') }; }
+  async attachment(id, index) {
+    const a = ((this.msgs.find(m => m.id === id) || {})._attach || [])[index];
+    if (a && a.filename === 'agenda.txt') return { filename: a.filename, contentType: 'text/plain', content: Buffer.from('Fibre rollout kick-off\n\n1. Branch sites and dates\n2. Who does what\n3. Customer messages\n4. Next steps\n') };
+    return { filename: 'demo.txt', contentType: 'text/plain', content: Buffer.from('Demo attachment') };
+  }
+  async respondInvite(id, answer) {
+    const m = this.msgs.find(x => x.id === id);
+    if (!m || !m._invite) throw new Error('This email has no meeting invite.');
+    m._invite.answer = answer;
+    return { ok: true, answer };
+  }
   async setFlags(ids, ch) { for (const m of this.msgs) if (ids.includes(m.id)) m.flags = { ...m.flags, ...ch }; this.emit('changed', {}); return true; }
   async _remove(ids) { this.msgs = this.msgs.filter(m => !ids.includes(m.id)); this.emit('changed', {}); return ids; }
   archive(ids) { return this._remove(ids); }

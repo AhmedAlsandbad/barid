@@ -757,3 +757,52 @@ body.side-open.app-open #app { grid-template-columns: 232px minmax(0, 1fr) var(-
 .folder-sheet .field .input, .folder-sheet .field select { width: 100%; }
 .folder-sheet .check-line { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
 .folder-sheet .field-err { color: var(--danger, #d64545); font-size: 12.5px; min-height: 16px; margin-top: 8px; }
+
+/* One email in its own window */
+body.solo .sidebar, body.solo .list-pane, body.solo .app-pane, body.solo .side-pane, body.solo .back-btn { display: none !important; }
+body.solo #app { grid-template-columns: 1fr !important; }
+body.solo .reader { display: flex !important; grid-column: 1 / -1; }
+body.solo .reader .toolbar { padding-left: 84px; }
+
+/* Newest on top: the reply box sits above the messages */
+.quick-reply.top { margin: 4px 0 14px; }
+
+/* Click an attachment to look at it */
+.att.can-preview { cursor: zoom-in; }
+.att.can-preview:hover { border-color: var(--accent); }
+.ql-overlay { background: rgba(10, 14, 20, .55); }
+.sheet.quicklook { width: min(1100px, 94vw); height: 90vh; max-height: 90vh; }
+.quicklook .sheet-head { gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+.quicklook .ql-title { flex: 1; font-weight: 650; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quicklook .ql-count { color: var(--muted); font-size: 12.5px; margin-right: 6px; white-space: nowrap; }
+.ql-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: var(--bg-soft, rgba(127,127,127,.06)); overflow: auto; }
+.ql-img { max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 6px 30px rgba(0,0,0,.18); border-radius: 6px; }
+.ql-pdf { width: 100%; height: 100%; border: 0; background: #fff; }
+.ql-text { align-self: stretch; flex: 1; margin: 0; padding: 18px 22px; font: 12.5px/1.55 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; overflow: auto; color: var(--text); }
+.ql-wait { color: var(--muted); padding: 30px; text-align: center; }
+
+/* Meeting invites */
+.invite { display: flex; gap: 16px; padding: 16px 18px; margin: 4px 0 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--raised); box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+.invite.busy { opacity: .7; pointer-events: none; }
+.invite-date { flex: none; width: 62px; height: 70px; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; align-items: center; border: 1px solid var(--border); background: var(--bg, #fff); }
+.invite-date .mon { width: 100%; text-align: center; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 3px 0; letter-spacing: .04em; }
+.invite-date .day { font-size: 24px; font-weight: 700; line-height: 1.15; margin-top: 3px; }
+.invite-date .wd { font-size: 11px; color: var(--muted); }
+.invite-date .icon { margin: auto; width: 26px; height: 26px; }
+.invite-main { flex: 1; min-width: 0; }
+.invite-kicker { font-size: 11.5px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .05em; }
+.invite.cancelled .invite-kicker { color: var(--danger); }
+.invite.cancelled .invite-title { text-decoration: line-through; }
+.invite-title { font-size: 16px; font-weight: 650; margin: 2px 0 6px; }
+.invite-line { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; margin: 3px 0; }
+.invite-line .icon { width: 15px; height: 15px; flex: none; }
+.invite-line.strong { color: var(--text); font-weight: 600; }
+.invite-ask { margin: 12px 0 6px; font-weight: 600; font-size: 13px; }
+.invite-answers { display: flex; gap: 8px; flex-wrap: wrap; }
+.invite-answers .btn { min-width: 84px; justify-content: center; }
+.invite-answers .btn.chosen.yes { background: #2f9e5b; border-color: #2f9e5b; color: #fff; }
+.invite-answers .btn.chosen.maybe { background: #d9a83c; border-color: #d9a83c; color: #fff; }
+.invite-answers .btn.chosen.no { background: var(--danger); border-color: var(--danger); color: #fff; }
+.invite-foot { margin-top: 10px; }
+.invite-foot .link-btn { display: inline-flex; align-items: center; gap: 6px; }
+.invite-foot .icon { width: 15px; height: 15px; }
