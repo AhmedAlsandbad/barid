@@ -4,7 +4,7 @@
 
 Barid (Arabic for “mail”) is a free, open-source email app for the Mac.
 
-All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, your own accent colour, sidebar background and font, three layouts, fast sync that reconnects after sleep, mail rules, trackpad swipes, a menu bar icon, WhatsApp, Telegram, Slack and Teams beside your mail, your calendar in a side panel, send later, undo send, templates, one-click unsubscribe, VIP senders, snooze, search with operators (`from:`, `has:attachment`, `is:unread`…), autosaved drafts, send-as aliases, folder management and keyboard shortcuts. Barid loads your **whole mailbox**, not just the newest messages: the latest mail appears instantly and the rest walks in behind it. Barid updates itself.
+All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, your own accent colour, sidebar background and font, three layouts, fast sync that reconnects after sleep, mail rules, trackpad swipes, a menu bar icon, WhatsApp, Telegram and Teams beside your mail, your calendar in a side panel, send later, undo send, templates, one-click unsubscribe, meeting invites you can answer, attachment preview, snooze, search with operators (`from:`, `has:attachment`, `is:unread`…), autosaved drafts, send-as aliases, folder management and keyboard shortcuts. Barid loads your **whole mailbox**, not just the newest messages: the latest mail appears instantly and the rest walks in behind it. Barid updates itself.
 
 ![Barid inbox](docs/inbox.png)
 
@@ -47,11 +47,14 @@ Barid's Google client ID is built in (project in Testing mode, so only test user
 ## Using Barid
 
 - **All inboxes** shows every account together, and Drafts, Archive and Trash are unified across accounts too. Trash can be emptied for good, and deleting inside Trash is permanent.
-- **Apps beside your mail**: WhatsApp, Telegram, Slack, Teams, Trello, Asana, Todoist, Google Drive, Dropbox, Notion, Evernote and Feedly in the sidebar — plus **your own custom app**: any website (your CRM, a dashboard) from Settings › Apps. Each app signs in separately and cannot see your email.
+- **Apps beside your mail**: WhatsApp, Telegram, Teams, Trello, Asana, Todoist, Google Drive, Dropbox, Notion, Evernote and Feedly in the sidebar — plus **your own custom app**: any website (your CRM, a dashboard) from Settings › Apps. Each app signs in separately and cannot see your email.
 - **Snippets**: a whole email — recipients, subject, text — saved in Settings › Writing and sent in one click from the sidebar.
 - **Signature logo**: add your company logo or photo under your signature per account.
 - **Move mail anywhere**: drag conversations onto a folder, or use Move to reach folders in your other accounts. Right-click a folder to favourite it or give it a colour; favourites sit at the top of the sidebar.
-- **Attachment preview** for PDF, pictures and text, without saving first.
+- **Attachment preview**: click a PDF, picture or text file and it opens right inside Barid. Use the arrow keys to go through the files, Space or Esc to close.
+- **Meeting invites** show as a card with the date, place and who's invited. Answer **Yes**, **Maybe** or **No** and the organizer's calendar is updated; **Add to calendar** opens the invite in your calendar app.
+- **Newest on top**: in a conversation the latest message comes first, with the reply box above it. Turn it off in Settings › Appearance.
+- **Double-click** an email to open it in a window of its own.
 - **Open tracking** (optional, your own server): tick **Track opens** while writing and Barid notifies you when the client opens your email, with open counts in Settings › Reading. Needs the tiny free Cloudflare Worker in [`tracking-worker/`](tracking-worker/README.md) deployed on your own domain — no third party sees your mail. Apple Mail preloads images, so Apple opens are a signal, not proof.
 - **Block and mute**: block a sender from a message's More menu (their mail goes to Junk) or mute a conversation. When writing, pick **Remind me if no reply** and Barid nudges you if nobody answers in time.
 - **Drafts live on the server** too: closing the writing window saves into your Drafts folder, and **Edit draft** in the Drafts box picks it up again — on any device.
@@ -66,7 +69,7 @@ Barid's Google client ID is built in (project in Testing mode, so only test user
 - **Undo send**: after you press Send you get a few seconds to take it back (set 0 to 30 seconds in Settings › Writing).
 - **Templates**: save replies you type often in Settings › Writing, then insert them with the template button while writing.
 - **Unsubscribe**: newsletters show an **Unsubscribe** button that unsubscribes in one click when the sender supports it.
-- **VIP senders**: click the crown on a message to mark the sender as a VIP. The **VIP** box shows only their mail, and you can choose to be notified only about VIPs.
+- **Folders in a click**: **New folder** in the sidebar makes a folder on your mail server, and **Move to › New folder** makes one and files the email in it.
 - **Attachments** lists every message with a file, across all accounts.
 - **All your mail**: the newest 200 messages appear instantly, then Barid keeps loading older mail in the background until the whole folder is in — scroll and it is all there. It only downloads what changed since last time and reads the top messages ahead, so opening them is instant.
 - **Drafts save themselves**: close the writing window and your draft is waiting next time you write. Sending while offline queues the message and Barid retries until it goes out. After your Mac wakes or the network changes it reconnects by itself, and a banner tells you when you're offline.
@@ -74,7 +77,7 @@ Barid's Google client ID is built in (project in Testing mode, so only test user
 - **Rules** (Settings › Rules): move, archive, star, mark read or delete new mail by sender, recipient or subject. **Run now** applies a rule to mail that's already in the inbox.
 - **Trackpad swipes**: swipe a message left or right with two fingers. Choose what each direction does in Settings › Reading (archive and mark read by default).
 - **Menu bar**: the envelope in the menu bar shows your unread count, your latest unread mail, and New Message / Check Mail Now.
-- **Apps**: WhatsApp, Telegram, Slack and Teams open in the sidebar under **Apps**, each signed in separately and kept on your Mac. The calendar button above the list opens Google or Outlook calendar beside your mail. Some sign-ins (Google's especially) may refuse embedded windows; use **Open in your browser** then.
+- **Apps**: WhatsApp, Telegram and Teams open in the sidebar under **Apps**, each signed in separately and kept on your Mac. The calendar button above the list opens Google or Outlook calendar beside your mail. Some sign-ins (Google's especially) may refuse embedded windows; use **Open in your browser** then.
 - **Tour**: a short tour shows the main parts the first time; replay it from Settings › About.
 
 ![Your look](docs/your-look.png)

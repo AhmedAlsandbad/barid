@@ -38,6 +38,7 @@ async function send(cfg, auth, draft) {
     inReplyTo: draft.inReplyTo || undefined,
     references: draft.references && draft.references.length ? draft.references : undefined,
     attachments: draft.attachments || [],
+    icalEvent: draft.icalEvent || undefined,
     headers: { 'X-Mailer': 'Barid' }
   };
   const raw = await buildRaw(mail);

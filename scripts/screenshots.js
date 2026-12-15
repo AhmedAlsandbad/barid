@@ -75,6 +75,18 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await pause(300);
     if (await win.locator('.compose').count()) await win.locator('.compose [title^="Close"]').click();
     await pause(300);
+    // a meeting invite, and a file previewed without leaving Barid
+    await win.locator('.row', { hasText: 'Fibre rollout kick-off' }).first().click();
+    await win.waitForSelector('#reader .invite', { timeout: 8000 }).catch(() => errors.push('The demo invite card did not show'));
+    await pause(700);
+    await win.screenshot({ path: path.join(out, '27-invite.png') });
+    await win.locator('#reader .att', { hasText: 'agenda.txt' }).first().click();
+    await win.waitForSelector('.quicklook .ql-text', { timeout: 8000 }).catch(() => errors.push('The attachment preview did not open'));
+    await pause(700);
+    await win.screenshot({ path: path.join(out, '28-preview.png') });
+    await win.keyboard.press('Escape');
+    await pause(400);
+    if (await win.locator('.quicklook').count()) errors.push('Esc did not close the preview');
     await win.evaluate(() => document.querySelector('[title^="Settings"]').click());
     await win.waitForSelector('.settings', { timeout: 5000 });
     await pause(300);

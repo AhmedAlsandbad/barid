@@ -6,6 +6,15 @@ import { initApps, openApp, closeApp, toggleSide, appInfo, appBadge, appTile, op
 import { openSettings, openAddAccount, showWelcome, hideWelcome, showShortcuts } from './settings.js';
 
 const api = window.barid;
+// set when this window shows one email on its own (opened with a double-click)
+const SOLO = (() => {
+  try {
+    const raw = new URLSearchParams(location.search).get('reader');
+    if (!raw) return null;
+    const t = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
+    return t && Array.isArray(t.messageIds) && t.messageIds.length ? t : null;
+  } catch { return null; }
+})();
 
 export const S = {
   accounts: [],
@@ -816,7 +825,8 @@ function threadRow(t, multiAccount) {
   const row = h('div', {
     class: 'row' + (t.unread ? ' unread' : '') + (sel ? ' sel' : ''), dataset: { id: t.id },
     draggable: true,
-    onclick: e => onRowClick(e, t)
+    onclick: e => onRowClick(e, t),
+    ondblclick: e => { if (!e.target.closest('button')) openInWindow(t); }
   },
   multiAccount ? h('span', { class: 'acct-bar', style: { background: a.color } }) : null,
   t.unread ? h('span', { class: 'unread-dot' }) : null,
@@ -1049,6 +1059,7 @@ function selectedThreads() {
 }
 
 function closeReader() {
+  if (SOLO) { window.close(); return; }
   S.selected = null; S.thread = null;
   renderRows(); renderReader();
   $('list')?.focus();
@@ -1116,11 +1127,15 @@ function renderReader(loading = false) {
   if (loading || !S.thread) body.appendChild(h('div', { class: 'empty' }, 'Opening…'));
   else {
     const n = S.thread.length;
-    S.thread.forEach((m, i) => body.appendChild(messageCard(m, i === n - 1 || (!m.flags?.seen && i >= n - 3))));
-    body.appendChild(h('div', { class: 'quick-reply', onclick: () => reply('reply') }, icon('reply'),
+    const newestFirst = S.settings.newestFirst !== false && n > 1;
+    const quick = h('div', { class: 'quick-reply' + (newestFirst ? ' top' : ''), onclick: () => reply('reply') }, icon('reply'),
       h('span', { class: 'grow' }, `Reply to ${displayName(S.thread[n - 1]?.from) || 'sender'}…`),
       h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); reply('replyAll'); } }, 'Reply all'),
-      h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); reply('forward'); } }, 'Forward')));
+      h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); reply('forward'); } }, 'Forward'));
+    // the newest message is always open, and so are the last few you haven't read
+    const cards = S.thread.map((m, i) => messageCard(m, i === n - 1 || (!m.flags?.seen && i >= n - 3)));
+    if (newestFirst) { body.appendChild(quick); cards.reverse().forEach(c => body.appendChild(c)); }
+    else { cards.forEach(c => body.appendChild(c)); body.appendChild(quick); }
   }
   fill(r, tb, body);
 }
@@ -1190,14 +1205,20 @@ function messageCard(m, expanded) {
     }
     if (m.offline) bodyEl.appendChild(h('div', { class: 'img-banner' }, icon('info'), h('span', { class: 'grow' }, 'Showing the copy saved on this Mac (you are offline).')));
     if (m._showHeaders && m.headers) bodyEl.appendChild(h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '11px', color: 'var(--muted)', overflowX: 'auto' } }, m.headers));
+    if (m.invite) bodyEl.appendChild(inviteCard(m));
     bodyEl.appendChild(mailFrame(m, allow));
     if (m.attachments?.length) {
       if (m.attachments.length > 1) bodyEl.appendChild(h('button', { class: 'btn small', style: { marginBottom: '8px' }, onclick: () => api.saveAllAttachments(m.id, 50).catch(e => toast(cleanErr(e), { error: true })) }, icon('download'), `Save all ${m.attachments.length} attachments`));
-      bodyEl.appendChild(h('div', { class: 'atts' }, m.attachments.map(att => h('div', { class: 'att' },
+      const canPreview = att => previewable(att.filename, att.contentType);
+      const previewList = m.attachments.filter(canPreview);
+      bodyEl.appendChild(h('div', { class: 'atts' }, m.attachments.map(att => h('div', {
+        class: 'att' + (canPreview(att) ? ' can-preview' : ''), title: canPreview(att) ? `Preview ${att.filename}` : att.filename,
+        onclick: e => { if (!e.target.closest('button') && canPreview(att)) quickLook(m, previewList, previewList.indexOf(att)); }
+      },
         h('div', { class: 'ext', style: { background: extColor(att.filename) } }, (att.filename.split('.').pop() || '').slice(0, 4)),
         h('div', { class: 'meta' }, h('div', { class: 'fn', title: att.filename }, att.filename), h('div', { class: 'sz' }, fmtSize(att.size))),
-        /\.(pdf|png|jpe?g|gif|webp|txt)$/i.test(att.filename)
-          ? h('button', { class: 'icon-btn', title: 'Preview', onclick: () => api.previewAttachment(m.id, att.index).catch(err => toast(cleanErr(err), { error: true })) }, icon('eye'))
+        canPreview(att)
+          ? h('button', { class: 'icon-btn', title: 'Preview', onclick: () => quickLook(m, previewList, previewList.indexOf(att)) }, icon('eye'))
           : null,
         h('button', { class: 'icon-btn', title: 'Open', onclick: () => api.openAttachment(m.id, att.index).catch(err => toast(cleanErr(err), { error: true })) }, icon('external')),
         h('button', { class: 'icon-btn', title: 'Save', onclick: () => api.saveAttachment(m.id, att.index).catch(err => toast(cleanErr(err), { error: true })) }, icon('download'))))));
@@ -1205,6 +1226,133 @@ function messageCard(m, expanded) {
   }
   card.appendChild(bodyEl);
   return card;
+}
+
+// ---------------------------------------------------------------- meeting invites
+
+const ANSWER_WORDS = { yes: 'Going', maybe: 'Maybe', no: 'Not going' };
+
+function inviteWhen(inv) {
+  if (!inv.start) return '';
+  const d = new Date(inv.start), e = inv.end ? new Date(inv.end) : null;
+  const day = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+  if (inv.allDay) {
+    const days = e ? Math.round((e - d) / 864e5) : 1;
+    return days > 1 ? `${day}, ${days} days` : `${day}, all day`;
+  }
+  const time = x => x.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (!e) return `${day} at ${time(d)}`;
+  const sameDay = e.toDateString() === d.toDateString();
+  return sameDay ? `${day}, ${time(d)} to ${time(e)}` : `${day} ${time(d)} to ${e.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time(e)}`;
+}
+
+function inviteCard(m) {
+  const inv = m.invite;
+  const card = h('div', { class: 'invite' + (inv.method === 'CANCEL' || inv.status === 'CANCELLED' ? ' cancelled' : '') });
+  const draw = () => {
+    const d = inv.start ? new Date(inv.start) : null;
+    const going = inv.attendees.filter(a => a.status === 'ACCEPTED').length;
+    const people = inv.attendees.length;
+    const cancelled = inv.method === 'CANCEL' || inv.status === 'CANCELLED';
+    const replyFrom = inv.method === 'REPLY' && inv.attendees[0];
+    const answers = inv.canAnswer ? h('div', { class: 'invite-answers' }, ['yes', 'maybe', 'no'].map(k => h('button', {
+      class: 'btn small' + (inv.answer === k ? ' chosen ' + k : ''), dataset: { answer: k },
+      onclick: async e => {
+        if (inv.answer === k || card.classList.contains('busy')) return;
+        const btn = e.currentTarget;
+        card.classList.add('busy');
+        btn.textContent = 'Sending…';
+        try {
+          await api.call('respondInvite', m.id, k);
+          inv.answer = k;
+          toast(`${inv.organizer.name || inv.organizer.address} will see that you said ${k === 'yes' ? 'yes' : k === 'maybe' ? 'maybe' : 'no'}.`);
+        } catch (err) { toast(cleanErr(err), { error: true }); }
+        card.classList.remove('busy');
+        draw();
+      }
+    }, k === 'yes' ? icon('check') : k === 'no' ? icon('x') : icon('question'), k === 'yes' ? 'Yes' : k === 'maybe' ? 'Maybe' : 'No'))) : null;
+    fill(card,
+      h('div', { class: 'invite-date' }, d ? [h('span', { class: 'mon' }, d.toLocaleDateString([], { month: 'short' })), h('span', { class: 'day' }, String(d.getDate())), h('span', { class: 'wd' }, d.toLocaleDateString([], { weekday: 'short' }))] : icon('calendar')),
+      h('div', { class: 'invite-main' },
+        h('div', { class: 'invite-kicker' }, cancelled ? 'Meeting cancelled' : replyFrom ? 'Answer to your invite' : inv.method === 'REQUEST' ? 'Meeting invite' : 'Event'),
+        h('div', { class: 'invite-title', dir: 'auto' }, inv.summary || '(no title)'),
+        h('div', { class: 'invite-line' }, icon('clock'), h('span', null, inviteWhen(inv) + (inv.recurring ? ' · repeats' : ''))),
+        inv.location ? h('div', { class: 'invite-line', dir: 'auto' }, icon('mapPin'), h('span', null, inv.location)) : null,
+        inv.organizer ? h('div', { class: 'invite-line' }, icon('users'), h('span', null, `From ${inv.organizer.name || inv.organizer.address}` + (people ? ` · ${people} invited${going ? `, ${going} going` : ''}` : ''))) : null,
+        replyFrom ? h('div', { class: 'invite-line strong' }, `${replyFrom.name || replyFrom.address} said ${{ ACCEPTED: 'yes', TENTATIVE: 'maybe', DECLINED: 'no' }[replyFrom.status] || 'nothing yet'}`) : null,
+        inv.canAnswer ? h('div', { class: 'invite-ask' }, inv.answer ? `You said: ${ANSWER_WORDS[inv.answer]}. Change it?` : 'Going?') : null,
+        answers,
+        h('div', { class: 'invite-foot' },
+          h('button', { class: 'link-btn', title: 'Open it in your calendar app', onclick: () => api.openAttachment(m.id, inv.attachmentIndex).catch(err => toast(cleanErr(err), { error: true })) }, icon('calendar'), 'Add to calendar'))));
+  };
+  draw();
+  return card;
+}
+
+// ---------------------------------------------------------------- attachment preview
+
+function previewable(filename, contentType) {
+  const n = String(filename || '').toLowerCase(), t = String(contentType || '').toLowerCase();
+  return /\.(pdf|png|jpe?g|gif|webp|bmp|txt|csv|log|md|json|ics|vcf|xml)$/.test(n) || /^(application\/pdf|image\/(png|jpe?g|gif|webp|bmp)|text\/(plain|csv|calendar|markdown))/.test(t);
+}
+
+/** A look at an attachment without leaving the email: pictures, PDFs and text. Arrow keys go to the next one. */
+async function quickLook(m, list, start = 0) {
+  if (!list.length) return;
+  document.querySelector('.quicklook')?.closest('.overlay')?.remove();
+  let i = Math.max(0, start);
+  let url = null;
+  const stage = h('div', { class: 'ql-stage' });
+  const title = h('div', { class: 'ql-title', dir: 'auto' });
+  const count = h('span', { class: 'ql-count' });
+  const prev = h('button', { class: 'icon-btn', title: 'Previous (←)', onclick: () => go(-1) }, icon('chevLeft'));
+  const next = h('button', { class: 'icon-btn', title: 'Next (→)', onclick: () => go(1) }, icon('chevRight'));
+  const close = () => { if (url) URL.revokeObjectURL(url); overlay.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => {
+    if (e.key === 'Escape' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); go(1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); go(-1); }
+  };
+  const box = h('div', { class: 'sheet quicklook' },
+    h('div', { class: 'sheet-head' }, list.length > 1 ? prev : null, list.length > 1 ? next : null, title, count,
+      h('button', { class: 'btn small', onclick: () => api.openAttachment(m.id, list[i].index).catch(err => toast(cleanErr(err), { error: true })) }, icon('external'), 'Open'),
+      h('button', { class: 'btn small', onclick: () => api.saveAttachment(m.id, list[i].index).catch(err => toast(cleanErr(err), { error: true })) }, icon('download'), 'Save'),
+      h('button', { class: 'icon-btn', title: 'Close (Esc)', onclick: close }, icon('x'))),
+    stage);
+  const overlay = h('div', { class: 'overlay ql-overlay' }, box);
+  overlay.addEventListener('mousedown', e => { if (e.target === overlay) close(); });
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(overlay);
+  const show = async () => {
+    const att = list[i];
+    title.textContent = att.filename;
+    count.textContent = list.length > 1 ? `${i + 1} of ${list.length}` : fmtSize(att.size);
+    fill(stage, h('div', { class: 'ql-wait' }, 'Opening…'));
+    try {
+      const d = await api.attachmentData(m.id, att.index);
+      if (list[i] !== att || !overlay.isConnected) return;
+      if (url) { URL.revokeObjectURL(url); url = null; }
+      const bytes = Uint8Array.from(atob(d.data), c => c.charCodeAt(0));
+      if (d.kind === 'text') {
+        fill(stage, h('pre', { class: 'ql-text', dir: 'auto' }, new TextDecoder().decode(bytes).slice(0, 400000)));
+      } else {
+        url = URL.createObjectURL(new Blob([bytes], { type: d.contentType }));
+        fill(stage, d.kind === 'image' ? h('img', { class: 'ql-img', src: url, alt: att.filename }) : h('iframe', { class: 'ql-pdf', src: url + '#toolbar=0&navpanes=0&view=FitH', title: att.filename }));
+      }
+    } catch (err) {
+      if (list[i] === att) fill(stage, h('div', { class: 'ql-wait' }, cleanErr(err)));
+    }
+  };
+  const go = step => { if (list.length < 2) return; i = (i + step + list.length) % list.length; show(); };
+  show();
+}
+
+// ---------------------------------------------------------------- an email in its own window
+
+function openInWindow(t) {
+  if (SOLO) return;
+  api.openWindow({ id: t.id, messageIds: t.messageIds, latestId: t.latestId, subject: t.subject, accountId: t.accountId, flagged: !!t.flagged, unread: !!t.unread, date: t.date })
+    .catch(err => toast(cleanErr(err), { error: true }));
 }
 
 function messageMenu(anchor, m, redraw) {
@@ -1311,6 +1459,8 @@ let lastShownThread = null;
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 function removeThreads(threads) {
+  // the email was moved away: its own window has nothing left to show
+  if (SOLO) setTimeout(() => window.close(), 350);
   // let the rows slide away before the list closes up (skipped when the Mac asks for less motion)
   const rows = threads.map(t => document.querySelector(`.row[data-id="${CSS.escape(t.id)}"]`)).filter(Boolean);
   if (rows.length && rows.length <= 30 && !reduceMotion.matches) {
@@ -1619,7 +1769,7 @@ const isDark = () => S.settings.theme === 'dark' || (S.settings.theme !== 'light
 
 export function applySettings(s) {
   const prev = S.settings;
-  const paneChanged = prev.readingPane && prev.readingPane !== s.readingPane;
+  const paneChanged = (prev.readingPane && prev.readingPane !== s.readingPane) || (prev.newestFirst !== undefined && prev.newestFirst !== s.newestFirst);
   const lookChanged = ['theme', 'palette', 'darkMessages', 'accentColor'].some(k => prev[k] !== undefined && prev[k] !== s[k]);
   S.settings = s;
   paintTheme();
@@ -1646,7 +1796,23 @@ function renderAll() { renderSidebar(); renderList(); renderReader(); }
 // a call that never answers would leave the window empty, so give up after a while
 const withTimeout = (promise, ms, what) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error(`${what} did not answer after ${ms / 1000} seconds`)), ms))]);
 
+/** A window with one email: just the reader, with its toolbar. */
+async function bootSolo() {
+  document.body.classList.add('solo');
+  document.title = SOLO.subject || 'Barid';
+  const first = await withTimeout(api.call('settings'), 15000, 'Barid\u2019s mail engine');
+  if (first.backdrop === 'custom') S.backdropImage = await window.barid.backdrop.get().catch(() => '');
+  applySettings(first);
+  S.accounts = await api.call('listAccounts');
+  S.view = { kind: 'unified', box: 'inbox' };
+  S.threads = [SOLO];
+  renderAll();
+  api.on('settings', st => applySettings(st));
+  await openThread(SOLO);
+}
+
 async function boot() {
+  if (SOLO) return bootSolo();
   const first = await withTimeout(api.call('settings'), 15000, 'Barid\u2019s mail engine');
   if (first.backdrop === 'custom') S.backdropImage = await window.barid.backdrop.get().catch(() => '');
   applySettings(first);

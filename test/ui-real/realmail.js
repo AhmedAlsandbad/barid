@@ -15,6 +15,20 @@ const { MailService } = require('../../src/main/service');
 const plainCrypto = { encrypt: s => 'plain:' + Buffer.from(s).toString('base64'), decrypt: v => Buffer.from(v.slice(6), 'base64').toString() };
 const build = mail => new MailComposer(mail).compile().build();
 const pause = ms => new Promise(r => setTimeout(r, ms));
+// a one-page PDF with a line of text, built by hand so the test needs no extra tools
+function tinyPdf(text) {
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    null, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  const stream = `BT /F1 18 Tf 24 72 Td (${text}) Tj ET`;
+  objs[3] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+  let out = '%PDF-1.4\n'; const at = [];
+  objs.forEach((o, i) => { at.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + at.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('');
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
 
 async function until(what, fn, ms = 15000) {
   const end = Date.now() + ms;
@@ -342,6 +356,69 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.folder-sheet input.input').fill('Receipts');
     await win.locator('.folder-sheet button[type=submit]').click();
     check(await until('moved into the new folder', async () => (await folderOnServer('Receipts')) && (await has('Receipts', 'Invoice 42')) && !(await has('INBOX', 'Invoice 42'))).catch(() => false), 'Move to › New folder makes the folder and moves the email into it');
+
+    console.log('Newest on top, invites, previews, own window');
+    const t0 = Date.now();
+    await seeder.append('INBOX', await build({ from: 'Dana <dana@team.test>', to: srv.user, subject: 'Budget plan', messageId: '<bp1@team.test>', text: 'First version of the budget.', date: new Date(t0 - 120e3) }));
+    await seeder.append('INBOX', await build({ from: 'Dana <dana@team.test>', to: srv.user, subject: 'Re: Budget plan', messageId: '<bp2@team.test>', inReplyTo: '<bp1@team.test>', references: '<bp1@team.test>', text: 'Second version, with the changes.', date: new Date(t0 - 60e3) }));
+    const ical = ['BEGIN:VCALENDAR', 'METHOD:REQUEST', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:review-9@client.test', 'SEQUENCE:0',
+      'DTSTART:20270110T060000Z', 'DTEND:20270110T070000Z', 'SUMMARY:Contract review', 'LOCATION:Room 2',
+      'ORGANIZER;CN=Sara:mailto:sara@client.test', `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=Tester:mailto:${srv.user}`,
+      'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+    await seeder.append('INBOX', await build({ from: 'Sara <sara@client.test>', to: srv.user, subject: 'Invitation: Contract review', text: 'See you there.', icalEvent: { method: 'REQUEST', content: ical },
+      attachments: [{ filename: 'agenda.txt', content: 'Agenda\n1. Terms\n2. Dates' }, { filename: 'brief.pdf', content: tinyPdf('Contract brief') }], date: new Date(t0) }));
+    await until('new threads arrive', async () => (await rowCount('Budget plan')) && (await rowCount('Contract review')), 20000);
+
+    await row('Budget plan').click();
+    await until('both messages show', async () => (await win.locator('#reader .msg').count()) === 2);
+    // each message's text is in its own frame inside the card
+    const msgText = async i => win.locator('#reader .msg').nth(i).frameLocator('iframe').locator('body').innerText({ timeout: 3000 }).catch(() => win.locator('#reader .msg').nth(i).innerText());
+    check(await until('newest first', async () => /Second version/.test(await msgText(0)) && /First version/.test(await msgText(1)), 8000).catch(() => false), 'the newest message in a conversation is on top');
+    check(await win.locator('#reader .quick-reply.top').count() === 1, 'and the quick reply sits above it');
+    await shot('newest-first');
+
+    await row('Contract review').click();
+    check(await until('invite card shows', async () => win.locator('#reader .invite', { hasText: 'Contract review' }).count()).catch(() => false), 'a meeting invite shows as a card with its title');
+    check(/Room 2/.test(await win.locator('#reader .invite').innerText()), 'the card shows where it is');
+    check(!(await win.locator('#reader .att', { hasText: /attachment-1|\.ics/ }).count()), 'the invite\'s calendar file is not listed again under the email');
+    await shot('invite');
+    await win.locator('#reader .invite-answers button[data-answer="yes"]').click();
+    const rsvp = await until('the answer arrived', async () => srv.received.find(m => /^Accepted: Contract review/.test(m.parsed.subject || '')), 20000).catch(() => null);
+    check(Boolean(rsvp) && rsvp.envelope.rcptTo.map(r => r.address).join() === 'sara@client.test', 'Yes sends the answer to the organizer only');
+    check(Boolean(rsvp) && /PARTSTAT=ACCEPTED/.test(rsvp.raw.toString().replace(/\r?\n[ \t]/g, '')), 'and says it is accepted, in a form calendars understand');
+    check(await until('chosen answer shows', async () => win.locator('#reader .invite-answers button.chosen[data-answer="yes"]').count(), 5000).catch(() => false), 'the card shows Yes as chosen');
+
+    await win.locator('#reader .att', { hasText: 'agenda.txt' }).first().click();
+    check(await until('preview opens', async () => win.locator('.quicklook .ql-text', { hasText: 'Terms' }).count(), 8000).catch(() => false), 'clicking an attachment previews it inside Barid');
+    await pause(600);
+    await shot('preview');
+    await win.keyboard.press('ArrowRight');
+    check(await until('pdf preview', async () => win.locator('.quicklook iframe.ql-pdf').count(), 8000).catch(() => false), 'the right arrow goes to the next file, and a PDF shows in the preview');
+    await pause(3000);
+    // the PDF is drawn by Chromium's own viewer, which only Electron's capture can see: count the white page in it
+    const stageBox = await win.locator('.quicklook iframe.ql-pdf').boundingBox();
+    const pdfShot = await app.evaluate(async ({ BrowserWindow }, r) => {
+      const img = (await BrowserWindow.getFocusedWindow().webContents.capturePage(r));
+      const px = img.toBitmap(); let white = 0;
+      for (let i = 0; i < px.length; i += 4) if (px[i] > 240 && px[i + 1] > 240 && px[i + 2] > 240) white++;
+      return { white: white / (px.length / 4), png: img.toPNG().toString('base64') };
+    }, { x: Math.round(stageBox.x), y: Math.round(stageBox.y), width: Math.round(stageBox.width), height: Math.round(stageBox.height) }).catch(() => null);
+    check(Boolean(pdfShot) && pdfShot.white > 0.2, `the PDF page is actually drawn in the preview (${pdfShot ? Math.round(pdfShot.white * 100) : 0}% page)`);
+    if (process.env.SHOTS && pdfShot) fs.writeFileSync(path.join(process.env.SHOTS, 'preview-pdf.png'), Buffer.from(pdfShot.png, 'base64'));
+    await win.keyboard.press('Escape');
+    check(await until('preview closes', async () => !(await win.locator('.quicklook').count()), 3000).catch(() => false), 'Escape closes the preview');
+
+    const windowsBefore = app.windows().length;
+    const popupP = app.waitForEvent('window', { timeout: 10000 }).catch(() => null);
+    await row('Budget plan').dblclick();
+    const popup = await popupP;
+    check(Boolean(popup) && app.windows().length === windowsBefore + 1, 'double-clicking an email opens it in its own window');
+    if (popup) {
+      check(await until('own window shows the email', async () => /Budget plan/.test(await popup.locator('#reader').innerText()) && (await popup.locator('#reader .msg').count()) === 2, 15000).catch(() => false), 'and that window shows the email');
+      check(!(await popup.locator('#list').isVisible().catch(() => false)), 'the own window shows only the email, not the list');
+      if (process.env.SHOTS) await popup.screenshot({ path: path.join(process.env.SHOTS, 'own-window.png') });
+      await popup.close();
+    }
 
     console.log('Settings stay after a restart');
     await win.keyboard.press('Meta+,').catch(() => {});

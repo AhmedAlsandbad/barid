@@ -499,7 +499,8 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
       field('List density', seg([['compact', 'Compact'], ['comfortable', 'Comfortable'], ['spacious', 'Spacious']], s.density, v => save({ density: v }))),
       field('Message preview', seg([['2', 'Two lines'], ['1', 'One line'], ['0', 'None']], String(s.previewLines ?? 2), v => save({ previewLines: Number(v) }))),
       toggle('Show sender pictures in the list', s.showAvatars !== false, v => save({ showAvatars: v })),
-      toggle('Group messages into conversations', s.conversationView, v => save({ conversationView: v }).then(() => loadView({ silent: true })))
+      toggle('Group messages into conversations', s.conversationView, v => save({ conversationView: v }).then(() => loadView({ silent: true }))),
+      toggle('Newest message on top in a conversation', s.newestFirst !== false, v => save({ newestFirst: v }))
     ];
   }
 
