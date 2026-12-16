@@ -806,3 +806,9 @@ body.solo .reader .toolbar { padding-left: 84px; }
 .invite-foot { margin-top: 10px; }
 .invite-foot .link-btn { display: inline-flex; align-items: center; gap: 6px; }
 .invite-foot .icon { width: 15px; height: 15px; }
+
+/* saved searches */
+.chip.save-search, .chip.saved-chip { display: inline-flex; align-items: center; gap: 5px; }
+.chip.save-search svg, .chip.saved-chip svg { width: 13px; height: 13px; }
+.chip.saved-chip { color: var(--muted); border-style: dashed; cursor: default; }
+.nav-item.saved-search .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
