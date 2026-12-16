@@ -192,6 +192,7 @@ function visibleThreads() {
 }
 
 async function runSearch(q) {
+  ++loadSeq; // a list load still on its way must not replace the results
   S.searchMode = true;
   S.loading = true;
   renderListHead();
@@ -203,6 +204,7 @@ async function runSearch(q) {
   } finally {
     S.loading = false;
     renderListHead();
+    if (savedSearches().length) renderSidebar();
   }
 }
 
@@ -219,6 +221,71 @@ export function setView(view) {
 }
 
 // ---------------------------------------------------------------- sidebar
+
+// ---------------------------------------------------------------- saved searches
+
+function savedSearches() { return Array.isArray(S.settings.savedSearches) ? S.settings.savedSearches.filter(x => x && x.query) : []; }
+function isSaved(q) { return savedSearches().some(x => x.query === q); }
+
+async function storeSearches(list) {
+  S.settings = { ...S.settings, savedSearches: list };
+  renderSidebar(); renderList();
+  try { await api.call('setSettings', { savedSearches: list }); } catch (err) { toast(cleanErr(err), { error: true }); }
+}
+
+function saveSearch(q) {
+  q = String(q || '').trim();
+  if (!q || isSaved(q)) return;
+  storeSearches([...savedSearches(), { id: 's' + Date.now().toString(36), name: q.slice(0, 60), query: q }].slice(-30));
+  toast('Saved. It is in the sidebar under Saved searches.');
+}
+
+/** Run a saved search across all inboxes, the same way typing it and pressing Enter would. */
+function openSavedSearch(x) {
+  closeApp();
+  S.renderLimit = 200;
+  S.view = { kind: 'unified', box: 'inbox' };
+  S.selected = null; S.multi.clear(); S.thread = null; S.threadFor = null;
+  S.person = null; S.threads = []; S.messages = {};
+  S.subPick.clear();
+  S.query = x.query; S.searchMode = true;
+  renderAll();
+  runSearch(x.query);
+}
+
+function savedSearchItem(x) {
+  const active = S.searchMode && S.query === x.query && !S.person;
+  const item = h('button', { class: 'nav-item saved-search' + (active ? ' active' : ''), title: `${x.query}  ·  right-click to rename or remove`, onclick: () => openSavedSearch(x) },
+    icon('search'), h('span', { class: 'label' }, x.name || x.query));
+  item.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    popover(e.currentTarget, [
+      { label: 'Rename…', icon: 'compose', run: () => renameSavedSearch(x) },
+      { label: 'Remove saved search', icon: 'trash', danger: true, run: () => storeSearches(savedSearches().filter(y => y.id !== x.id)) }
+    ]);
+  });
+  return item;
+}
+
+function renameSavedSearch(x) {
+  const input = h('input', { class: 'input', value: x.name || x.query, maxlength: 60, spellcheck: false });
+  const done = () => { overlay.remove(); };
+  const form = h('form', { class: 'sheet folder-sheet saved-sheet', onsubmit: e => {
+    e.preventDefault();
+    const name = input.value.trim() || x.query;
+    storeSearches(savedSearches().map(y => y.id === x.id ? { ...y, name: name.slice(0, 60) } : y));
+    done();
+  } },
+  h('div', { class: 'sheet-head' }, icon('search'), h('h2', null, 'Rename saved search'), h('button', { class: 'icon-btn', type: 'button', title: 'Close', onclick: done }, icon('x'))),
+  h('div', { class: 'sheet-body' },
+    h('label', { class: 'field' }, h('span', null, 'Name'), input),
+    h('div', { class: 'check-line' }, h('span', null, `Searches for: ${x.query}`))),
+  h('div', { class: 'sheet-foot' }, h('span', { class: 'grow' }), h('button', { type: 'button', class: 'btn', onclick: done }, 'Cancel'), h('button', { type: 'submit', class: 'btn primary' }, 'Rename')));
+  const overlay = h('div', { class: 'overlay', onclick: e => { if (e.target === overlay) done(); } }, form);
+  form.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); done(); } });
+  document.body.appendChild(overlay);
+  setTimeout(() => { input.focus(); input.select(); }, 30);
+}
 
 function renderAppsNav() {
   const apps = (S.settings.apps || []).map(appInfo).filter(Boolean);
@@ -249,7 +316,7 @@ function renderSidebar() {
     h('nav', { class: 'nav' },
       h('h6', null, 'All inboxes'),
       BOXES.map(b => {
-        const active = S.view.kind === 'unified' && S.view.box === b.box;
+        const active = S.view.kind === 'unified' && S.view.box === b.box && !(S.searchMode && !S.person && isSaved(S.query));
         const count = b.box === 'inbox' ? S.inboxUnread : b.box === 'scheduled' ? S.scheduled.length : null;
         if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
         if (b.box === 'gatekeeper' && !(S.settings.gatekeeper && S.settings.gatekeeper.on) && !active) return null;
@@ -267,6 +334,10 @@ function renderSidebar() {
       favoriteFolders().length ? [
         h('h6', null, 'Favourites'),
         favoriteFolders().map(({ a, f }) => folderNavItem(a, f, true))
+      ] : null,
+      savedSearches().length ? [
+        h('h6', null, 'Saved searches'),
+        savedSearches().map(savedSearchItem)
       ] : null,
       h('h6', null, 'Accounts'),
       S.accounts.map(renderAccountNav),
@@ -529,7 +600,9 @@ export function renderList() {
     h('div', { class: 'search' }, icon('search'), searchInput, S.query ? h('button', { class: 'icon-btn clear', title: 'Clear', onclick: clearSearch }, icon('x')) : null),
     filterRow(),
     S.person ? personCard(threads.length)
-      : S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`)) : null,
+      : S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`),
+        isSaved(S.query.trim()) ? h('span', { class: 'chip saved-chip' }, icon('check'), 'Saved')
+          : h('button', { class: 'chip save-search', title: 'Keep this search in the sidebar', onclick: () => saveSearch(S.query) }, icon('star'), 'Save search')) : null,
     !navigator.onLine ? h('div', { class: 'banner' }, icon('info'), h('span', null, 'You are offline. Your mail is still here, and Barid catches up when you are back online.'), fixButton('offline', null)) :
     S.errors.length ? h('div', { class: 'banner' }, icon('spam'),
       h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked: ${S.errors.map(e => (acct(e.accountId) || {}).label || 'an account').join(', ')}.`),
@@ -554,6 +627,7 @@ export function renderList() {
 function clearSearch() {
   S.query = ''; S.searchMode = false; S.person = null;
   renderList();
+  if (savedSearches().length) renderSidebar();
   loadView({ silent: true });
 }
 

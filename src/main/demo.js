@@ -90,7 +90,7 @@ class DemoService extends EventEmitter {
     const { accounts, msgs } = build(Date.now());
     this.accountsList = accounts;
     this.msgs = msgs;
-    this.settingsData = { ...DEFAULT_SETTINGS };
+    this.settingsData = { ...DEFAULT_SETTINGS, savedSearches: [{ id: 'd1', name: 'Quotes with files', query: 'quote has:attachment' }, { id: 'd2', name: 'From Sara', query: 'from:sara' }] };
     this.snoozed = {};
     this.outbox = {};
   }
@@ -179,7 +179,12 @@ class DemoService extends EventEmitter {
     const w = q.match(/^with:(\S+)/);
     const list = w
       ? this.msgs.filter(m => [m.from, ...(m.to || [])].some(p => p && String(p.address).toLowerCase() === w[1]))
-      : this.msgs.filter(m => (m.subject + m.preview + m.from.name + m.from.address).toLowerCase().includes(q));
+      : this.msgs.filter(m => q.split(/\s+/).every(word => {
+        if (word === 'has:attachment') return (m._attach || []).length > 0;
+        if (word === 'is:unread') return !m.flags.seen;
+        if (word.startsWith('from:')) return (m.from.name + ' ' + m.from.address).toLowerCase().includes(word.slice(5));
+        return (m.subject + m.preview + m.from.name + m.from.address).toLowerCase().includes(word);
+      }));
     const map = {}; for (const m of list) map[m.id] = this._strip(m);
     return { threads: groupThreads(list), messages: map, errors: [] };
   }

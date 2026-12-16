@@ -55,6 +55,7 @@ Barid's Google client ID is built in (project in Testing mode, so only test user
 - **Meeting invites** show as a card with the date, place and who's invited. Answer **Yes**, **Maybe** or **No** and the organizer's calendar is updated; **Add to calendar** opens the invite in your calendar app.
 - **Newest on top**: in a conversation the latest message comes first, with the reply box above it. Turn it off in Settings › Appearance.
 - **Double-click** an email to open it in a window of its own.
+- **Saved searches**: after a search, press **Save search** and it stays in the sidebar, one click away. Right-click it to rename or remove it.
 - **Open tracking** (optional, your own server): tick **Track opens** while writing and Barid notifies you when the client opens your email, with open counts in Settings › Reading. Needs the tiny free Cloudflare Worker in [`tracking-worker/`](tracking-worker/README.md) deployed on your own domain — no third party sees your mail. Apple Mail preloads images, so Apple opens are a signal, not proof.
 - **Block and mute**: block a sender from a message's More menu (their mail goes to Junk) or mute a conversation. When writing, pick **Remind me if no reply** and Barid nudges you if nobody answers in time.
 - **Drafts live on the server** too: closing the writing window saves into your Drafts folder, and **Edit draft** in the Drafts box picks it up again — on any device.
@@ -117,7 +118,7 @@ npm run dist:mac    # build dist/mac-universal/Barid.app (on a Mac)
 
 Built with Electron, [ImapFlow](https://github.com/postalsys/imapflow), [Nodemailer](https://nodemailer.com) and mailparser. Email HTML is cleaned with sanitize-html and shown in a sandboxed frame with scripts off.
 
-Every push to `main` builds a universal Mac app and publishes it on the Releases page. Pull requests run the unit tests, the practice mail server tests, a UI smoke run and a Mac build.
+Every push to `main` runs all the tests (unit, practice mail server, the real app), builds a universal Mac app, checks that it opens, and only then publishes it on the Releases page. Pull requests run the unit tests, the practice mail server tests, a UI smoke run and a Mac build.
 
 ## Contributing
 

@@ -74,6 +74,7 @@ const DEFAULT_SETTINGS = {
   trackingKey: '',
   customApps: [],
   snippets: [],
+  savedSearches: [],
   folderMeta: {},
   smartInbox: true,
   gatekeeper: { on: false, approved: [] }

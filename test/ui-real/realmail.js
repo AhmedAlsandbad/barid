@@ -159,8 +159,30 @@ async function until(what, fn, ms = 15000) {
     await win.locator('#searchInput').fill('pipeline');
     await win.locator('#searchInput').press('Enter');
     check(await until('search finds the archived email', async () => rowCount('Team meeting moved')).catch(() => false), 'search finds an archived email by a word in its text');
+
+    console.log('Saved searches');
+    await win.locator('.save-search').click();
+    check(await until('saved in the sidebar', async () => win.locator('.nav-item.saved-search', { hasText: 'pipeline' }).count(), 5000).catch(() => false), 'Save search puts the search in the sidebar');
+    check(await win.locator('.saved-chip').count() === 1, 'and the results say it is saved');
     await win.locator('#searchInput').press('Escape');
     await until('search cleared', async () => !(await rowCount('Team meeting moved')));
+    await win.locator('.nav-item.saved-search', { hasText: 'pipeline' }).click();
+    check(await until('saved search runs', async () => rowCount('Team meeting moved'), 15000).catch(() => false), 'clicking a saved search shows its results again');
+    check(await win.locator('.nav-item.saved-search.active').count() === 1 && await win.locator('.nav .nav-item.active').count() === 1, 'and only it is marked as the open one');
+    await shot('saved-search');
+    await win.locator('.nav-item.saved-search', { hasText: 'pipeline' }).click({ button: 'right' });
+    await win.locator('.popover button', { hasText: 'Rename' }).click();
+    await win.locator('.saved-sheet input.input').fill('Pipeline mail');
+    await win.locator('.saved-sheet button[type=submit]').click();
+    check(await until('renamed', async () => win.locator('.nav-item.saved-search', { hasText: 'Pipeline mail' }).count(), 3000).catch(() => false), 'a saved search can be renamed');
+    await pause(400);
+    const keptSearch = JSON.parse(fs.readFileSync(path.join(userData, 'config.json'), 'utf8')).settings.savedSearches || [];
+    check(keptSearch.length === 1 && keptSearch[0].query === 'pipeline' && keptSearch[0].name === 'Pipeline mail', 'it is kept in Barid\'s settings');
+    await win.locator('.nav-item.saved-search').click({ button: 'right' });
+    await win.locator('.popover button', { hasText: 'Remove saved search' }).click();
+    check(await until('removed', async () => !(await win.locator('.nav-item.saved-search').count()), 3000).catch(() => false), 'and removed');
+    await win.locator('.nav-item', { hasText: 'Inbox' }).first().click();
+    await until('back to the inbox', async () => !(await rowCount('Team meeting moved')));
 
     console.log('New mail arrives by itself');
     await seeder.append('INBOX', await build({ from: 'Mona <mona@client.test>', to: srv.user, subject: 'Fresh one', text: 'Just arrived.', date: new Date() }));
