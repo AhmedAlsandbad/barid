@@ -36,13 +36,13 @@ Tip: mail you forward from another address into Gmail shows up in Barid through 
 
 ### Sign in with Microsoft (Outlook, Hotmail, Microsoft 365)
 
-Click **Sign in with Microsoft** when adding the account; your browser opens, you sign in there, and Barid takes it from there — no passwords typed into Barid, and no app registration of your own once Barid's built-in app ID is in the build (`BUILTIN_CLIENTS` in `src/main/oauth.js`).
+Click **Sign in with Microsoft** when adding the account; your browser opens, you sign in there, and Barid comes back to the front by itself, signed in. It stays signed in: Barid renews the sign-in quietly in the background — no passwords typed into Barid, and no app registration of your own once Barid's built-in app ID is in the build (`BUILTIN_CLIENTS` in `src/main/oauth.js`).
 
 Barid's Microsoft app ID is built in, so **Sign in with Microsoft** opens your browser like Mailbird with nothing to paste. To use your own registration instead, paste its Application (client) ID in **Settings › Sign-in apps**.
 
 ### Sign in with Google (optional)
 
-Barid's Google client ID is built in (project in Testing mode, so only test users can sign in until Google verification). Paste the client secret from the Google Cloud console into **Settings › Sign-in apps** once — it is deliberately not in this public repo — and **Sign in with Google** opens your browser like Mailbird. App passwords also still work.
+Barid's Google client ID is built in (project in Testing mode, so only test users can sign in until Google verification, and Google ends a Testing-mode sign-in after 7 days; set the project to **In production** in the Google Cloud console to stay signed in). Paste the client secret from the Google Cloud console into **Settings › Sign-in apps** once — it is deliberately not in this public repo — and **Sign in with Google** opens your browser like Mailbird. App passwords also still work.
 
 ## Using Barid
 

@@ -42,7 +42,7 @@
       "darkModeSupport": true,
       "extendInfo": {
         "NSUserNotificationAlertStyle": "banner",
-        "CFBundleURLTypes": [{ "CFBundleURLName": "Email", "CFBundleURLSchemes": ["mailto"] }]
+        "CFBundleURLTypes": [{ "CFBundleURLName": "Email", "CFBundleURLSchemes": ["mailto"] }, { "CFBundleURLName": "Barid", "CFBundleURLSchemes": ["barid"] }]
       }
     }
   }

@@ -59,6 +59,23 @@ function decodeJwtPayload(token) {
   try { return JSON.parse(Buffer.from(String(token).split('.')[1], 'base64').toString('utf8')); } catch { return {}; }
 }
 
+/** The page the browser shows after sign-in. Barid comes to the front by itself; the button is a fallback. */
+function returnPage(ok) {
+  const title = ok ? 'You are signed in' : 'Sign-in was cancelled';
+  const text = ok ? 'Barid is open again and stays signed in. You can close this tab.' : 'Nothing was changed. You can close this tab and try again in Barid.';
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Barid \u00b7 ${title}</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f5f6f8; color: #1d1f23; }
+  @media (prefers-color-scheme: dark) { body { background: #17181b; color: #e9eaee; } .card { background: #222327; } p { color: #a7a9b0; } }
+  .card { background: #fff; border-radius: 16px; padding: 40px 44px; text-align: center; max-width: 380px; box-shadow: 0 10px 40px rgba(0,0,0,.08); }
+  .mark { width: 56px; height: 56px; border-radius: 50%; margin: 0 auto 18px; display: grid; place-items: center; font-size: 28px; color: #fff; background: ${ok ? '#22a565' : '#8a8d95'}; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { margin: 0 0 22px; color: #5d6068; }
+  a.btn { display: inline-block; padding: 9px 22px; border-radius: 9px; background: #2f6fed; color: #fff; text-decoration: none; font-weight: 600; }
+</style></head><body><div class="card"><div class="mark">${ok ? '\u2713' : '\u00d7'}</div><h1>${title}</h1><p>${text}</p><a class="btn" href="barid://signed-in">Open Barid</a></div></body></html>`;
+}
+
 async function postForm(url, params, headers = {}) {
   const res = await fetch(url, {
     method: 'POST',
@@ -74,7 +91,7 @@ async function postForm(url, params, headers = {}) {
  * Browser sign-in with PKCE and a loopback redirect (RFC 8252). Opens the system browser.
  * @returns {Promise<{accessToken, refreshToken, expiresAt, email}>}
  */
-async function signIn(provider, { clientId, clientSecret, loginHint }, openExternal, timeoutMs = 5 * 60 * 1000) {
+async function signIn(provider, { clientId, clientSecret, loginHint }, openExternal, timeoutMs = 5 * 60 * 1000, onReturn = null) {
   const ep = ENDPOINTS[provider];
   if (!ep) throw new Error(`Unknown provider ${provider}`);
   if (!clientId) throw new Error('Sign-in is not set up in this build yet. Add an app ID in Settings → Sign-in apps, or update Barid.');
@@ -97,14 +114,19 @@ async function signIn(provider, { clientId, clientSecret, loginHint }, openExter
     server.on('request', (req, res) => {
       const u = new URL(req.url, 'http://127.0.0.1');
       if (u.pathname !== '/callback') { res.writeHead(404).end(); return; }
-      const ok = u.searchParams.get('state') === state && u.searchParams.get('code');
+      const ok = u.searchParams.get('state') === state && !!u.searchParams.get('code');
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(`<!doctype html><meta charset=utf-8><body style="font:16px -apple-system;padding:48px;text-align:center">${ok ? 'Signed in. You can close this tab and go back to Barid.' : 'Sign-in was cancelled.'}</body>`);
+      res.end(returnPage(ok));
       clearTimeout(timer);
+      // bring Barid back to the front, so the person lands in the app, not on a browser tab
+      if (onReturn) { try { onReturn(!!ok); } catch { /* ignore */ } }
       if (ok) resolve(u.searchParams.get('code'));
       else reject(new Error(u.searchParams.get('error_description') || u.searchParams.get('error') || 'Sign-in was cancelled.'));
     });
   });
+
+  // the browser can answer before openExternal returns: don't let an early cancel go unhandled
+  codePromise.catch(() => {});
 
   const auth = new URL(ep.authorize);
   auth.search = new URLSearchParams({
@@ -148,4 +170,4 @@ async function refresh(provider, { clientId, clientSecret }, token) {
   };
 }
 
-module.exports = { signIn, refresh, ENDPOINTS, decodeJwtPayload, BUILTIN_CLIENTS, resolveClient };
+module.exports = { signIn, refresh, returnPage, ENDPOINTS, decodeJwtPayload, BUILTIN_CLIENTS, resolveClient };
