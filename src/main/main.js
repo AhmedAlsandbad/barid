@@ -52,6 +52,15 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+/** Back to the front after the browser sign-in (and when barid:// is opened). */
+function bringToFront() {
+  if (process.platform === 'darwin') app.focus({ steal: true });
+  if (!win || win.isDestroyed()) { createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
 function createService() {
   if (DEMO) {
     const { DemoService } = require('./demo');
@@ -64,7 +73,8 @@ function createService() {
       encrypt: s => safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(s).toString('base64') : `plain:${Buffer.from(s).toString('base64')}`,
       decrypt: v => v.startsWith('plain:') ? Buffer.from(v.slice(6), 'base64').toString() : safeStorage.decryptString(Buffer.from(v, 'base64'))
     },
-    openExternal: url => shell.openExternal(url)
+    openExternal: url => shell.openExternal(url),
+    focusApp: bringToFront
   });
 }
 
@@ -657,6 +667,7 @@ function createWindow() {
 
 app.on('open-url', (e, url) => {
   e.preventDefault();
+  if (url.startsWith('barid:')) { if (app.isReady()) bringToFront(); return; }
   if (!url.startsWith('mailto:')) return;
   if (win) { send('mailto', url); win.show(); } else pendingMailto = url;
 });

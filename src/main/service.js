@@ -122,12 +122,13 @@ function friendlyError(err) {
 
 class MailService extends EventEmitter {
   /**
-   * @param {{dataDir:string, crypto:{encrypt,decrypt}, openExternal:(url)=>Promise}} opts
+   * @param {{dataDir:string, crypto:{encrypt,decrypt}, openExternal:(url)=>Promise, focusApp?:()=>void}} opts
    */
-  constructor({ dataDir, crypto: secretCrypto, openExternal }) {
+  constructor({ dataDir, crypto: secretCrypto, openExternal, focusApp }) {
     super();
     this.dataDir = dataDir;
     this.openExternal = openExternal || (async () => {});
+    this.focusApp = focusApp || null;
     this.config = new JsonStore(path.join(dataDir, 'config.json'), { accounts: [], settings: DEFAULT_SETTINGS, snoozed: {}, contacts: {}, outbox: {}, followUps: {}, tracked: {} });
     this.config.data.settings = { ...DEFAULT_SETTINGS, ...this.config.data.settings, oauth: { ...DEFAULT_SETTINGS.oauth, ...(this.config.data.settings || {}).oauth } };
     // one-time tidy-ups to settings people already have
@@ -179,14 +180,27 @@ class MailService extends EventEmitter {
     const user = cfg.username || cfg.email;
     if (secret.type === 'oauth') {
       let token = secret;
-      if (!token.expiresAt || token.expiresAt < Date.now() + 60 * 1000) {
-        const app = oauth.resolveClient(token.provider, this.settings().oauth[token.provider]);
-        token = { ...secret, ...(await oauth.refresh(token.provider, app, secret)) };
-        this.secrets.set(cfg.id, token);
-      }
+      if (!token.expiresAt || token.expiresAt < Date.now() + 60 * 1000) token = await this._refreshToken(cfg.id, secret);
       return { user, accessToken: token.accessToken };
     }
     return { user, pass: secret.pass };
+  }
+
+  /**
+   * One refresh at a time per account. Several connections asking at once would each spend the
+   * refresh token, and providers that rotate it (Microsoft) can then sign the account out.
+   */
+  _refreshToken(id, secret) {
+    this._refreshing = this._refreshing || new Map();
+    if (this._refreshing.has(id)) return this._refreshing.get(id);
+    const run = (async () => {
+      const app = oauth.resolveClient(secret.provider, this.settings().oauth[secret.provider]);
+      const token = { ...secret, ...(await oauth.refresh(secret.provider, app, secret)) };
+      this.secrets.set(id, token);
+      return token;
+    })().finally(() => this._refreshing.delete(id));
+    this._refreshing.set(id, run);
+    return run;
   }
 
   publicAccount(cfg) {
@@ -353,7 +367,7 @@ class MailService extends EventEmitter {
 
   async oauthSignIn(provider, loginHint) {
     const app = oauth.resolveClient(provider, this.settings().oauth[provider]);
-    const token = await oauth.signIn(provider, { ...app, loginHint }, this.openExternal);
+    const token = await oauth.signIn(provider, { ...app, loginHint }, this.openExternal, undefined, this.focusApp);
     return { email: token.email || loginHint || '', token: { provider, ...token } };
   }
 
