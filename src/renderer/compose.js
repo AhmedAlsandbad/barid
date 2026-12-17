@@ -168,7 +168,7 @@ export function openCompose(opts = {}) {
   let sending = false;
   let dirty = false;
 
-  const editor = h('div', { class: 'editor', contentEditable: 'true', 'data-placeholder': 'Write your message…', spellcheck: true });
+  const editor = h('div', { class: 'editor', contentEditable: 'true', 'data-placeholder': 'Write your message…', spellcheck: true, dir: 'auto' });
   const bodyText = opts.body ? escapeHtml(opts.body).replace(/\n/g, '<br>') : '';
   editor.innerHTML = back ? (back.bodyHtml || escapeHtml(back.text || '').replace(/\n/g, '<br>')) : `<div>${bodyText || '<br>'}</div>${sigHtml(startAccount)}${base.quoted || ''}`;
   let draftTimer = null;
