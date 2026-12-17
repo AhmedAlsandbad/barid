@@ -338,6 +338,76 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.strictEqual(svc.settings().autoReply.since, null);
   });
 
+  await t.test('important emails, read receipts, forward as attachment and Show original', async () => {
+    await seeder.append('INBOX', await build({ from: 'Boss <boss@client.test>', to: srv.user, subject: 'Urgent: contract', messageId: '<urgent@client.test>', date: new Date(), text: 'Sign today please.',
+      headers: { Importance: 'High', 'X-Priority': '1 (Highest)', 'Disposition-Notification-To': 'boss@client.test',
+        'Authentication-Results': 'mx.test; spf=pass smtp.mailfrom=client.test; dkim=pass header.d=client.test; dmarc=pass' } }));
+    const v = await svc.loadView({ kind: 'unified', box: 'inbox' });
+    const th = v.threads.find(x => v.messages[x.latestId].subject === 'Urgent: contract');
+    assert.ok(th && th.important, 'the list knows the sender marked it important');
+    const id = th.latestId;
+    const [m] = await svc.openThread([id]);
+    assert.strictEqual(m.important, true);
+    assert.strictEqual(m.receiptTo, 'boss@client.test', 'Barid offers to send the read receipt');
+    // nothing goes out until you choose to send it
+    let before = srv.received.length;
+    const r = await svc.answerReceipt(id, true);
+    assert.strictEqual(r.sent, true);
+    const receipt = srv.received[before].parsed;
+    assert.strictEqual(receipt.subject, 'Read: Urgent: contract');
+    assert.deepStrictEqual(srv.received[before].envelope.rcptTo.map(x => x.address), ['boss@client.test']);
+    svc.parsedCache.delete(id);
+    const [again] = await svc.openThread([id]);
+    assert.strictEqual(again.receiptTo, null, 'answered once, it isn\u2019t asked again');
+
+    const o = await svc.showOriginal(id);
+    assert.deepStrictEqual(o.checks, { spf: 'pass', dkim: 'pass', dmarc: 'pass' });
+    assert.match(o.source, /Subject: Urgent: contract/);
+
+    // send one marked important, asking for a receipt, with the boss's email forwarded as an attachment
+    before = srv.received.length;
+    await svc.send({ accountId: account.id, to: [{ name: '', address: 'lawyer@firm.test' }], subject: 'Fwd: Urgent: contract', html: '<p>See attached</p>', text: 'See attached',
+      important: true, readReceipt: true, forwardMessages: [{ id, filename: 'Urgent contract.eml' }], noLearn: true });
+    const out = srv.received[before];
+    assert.strictEqual(out.parsed.headers.get('priority'), 'high', 'it goes out marked important');
+    assert.strictEqual(out.parsed.headers.get('disposition-notification-to').value[0].address, srv.user);
+    assert.match(out.raw.toString(), /Content-Type: message\/rfc822/i, 'the whole email travels as an attachment');
+    assert.match(out.raw.toString(), /Urgent contract\.eml/);
+    assert.match(out.raw.toString(), /Sign today please/);
+  });
+
+  await t.test('Empty Junk deletes only what is in Junk', async () => {
+    await seeder.append('Junk', await build({ from: 'promo@spam.test', to: srv.user, subject: 'Win big', text: 'Click.' }));
+    const junk = await svc.accounts.get(account.id).folderFor('\\Junk');
+    await assert.rejects(svc.emptyFolder(account.id, 'INBOX'), /Only Trash and Junk/);
+    const n = await svc.emptyFolder(account.id, junk);
+    assert.ok(n >= 1);
+    const st = await seeder.status(junk, { messages: true });
+    assert.strictEqual(st.messages, 0);
+    const inbox = await seeder.status('INBOX', { messages: true });
+    assert.ok(inbox.messages > 0, 'the inbox is untouched');
+  });
+
+  await t.test('contacts: save your own, edit, remove for good', async () => {
+    const list = svc.listContacts();
+    assert.ok(list.some(c => c.address === 'sara@client.test'), 'people you email are already there');
+    svc.saveContact({ address: 'Sara@client.test', name: 'Sara Haddad', company: 'Client Co', phone: '+971 50 000 0000' });
+    let sara = svc.listContacts('haddad')[0];
+    assert.strictEqual(sara.address, 'sara@client.test');
+    assert.strictEqual(sara.saved, true);
+    assert.strictEqual(svc.person('sara@client.test').company, 'Client Co');
+    // a new email under another name doesn't overwrite the name you gave her
+    svc._learnContacts([{ from: { name: 'S.', address: 'sara@client.test' }, to: [], cc: [], date: Date.now() }]);
+    assert.strictEqual(svc.listContacts('sara@')[0].name, 'Sara Haddad');
+    assert.throws(() => svc.saveContact({ address: 'not-an-email' }), /valid email/);
+    svc.saveContact({ address: 'new@person.test', name: 'New Person' });
+    assert.ok(svc.suggestContacts('new').some(c => c.address === 'new@person.test'));
+    svc.deleteContact('new@person.test');
+    assert.ok(!svc.listContacts().some(c => c.address === 'new@person.test'));
+    svc._learnContacts([{ from: { name: 'New', address: 'new@person.test' }, to: [], cc: [], date: Date.now() }]);
+    assert.ok(!svc.suggestContacts('new').some(c => c.address === 'new@person.test'), 'a removed contact stays removed');
+  });
+
   await t.test('an email found by search opens, even from a folder that was never loaded', async () => {
     const res = await svc.search('with:far@client.test');
     const t1 = res.threads.find(x => res.messages[x.latestId].subject === 'Tucked away');

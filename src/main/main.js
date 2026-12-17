@@ -23,7 +23,8 @@ let safeLook = false;
 
 const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'reauthAccount', 'approveSender', 'setGatekeeper',
-  'createFolder', 'renameFolder', 'deleteFolder', 'markFolderRead', 'queueSend', 'deleteForever', 'emptyTrash',
+  'createFolder', 'renameFolder', 'deleteFolder', 'markFolderRead', 'queueSend', 'deleteForever', 'emptyTrash', 'emptyBox', 'emptyFolder',
+  'showOriginal', 'answerReceipt', 'labelChoices', 'setLabels', 'listContacts', 'saveContact', 'deleteContact',
   'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking', 'copyToAccount',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',

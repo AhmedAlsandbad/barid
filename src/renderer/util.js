@@ -90,6 +90,12 @@ const ICONS = {
   eraser: '<path d="m7 21-4-4a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4 4a2 2 0 0 1 0 2.8L11 20M7 21h13M9 11l5 5"/>',
   smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="2.4"/>',
   textColor: '<path d="M6 16 11 4h2l5 12M8 11.5h8"/><rect x="4" y="18.5" width="16" height="2.5" rx="1" fill="currentColor" stroke="none"/>',
+  important: '<path d="M12 4.5v10"/><circle cx="12" cy="19" r="1.3" fill="currentColor" stroke="none"/>',
+  receipt: '<path d="m2.5 12.5 4 4 8-9"/><path d="m11.5 15.5 1 1 8-9"/>',
+  tag: '<path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1.5 1.5 0 0 1 0 2.1l-6.1 6.1a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8" cy="8" r="1.4"/>',
+  code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15"/>',
+  book: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3"/><circle cx="12" cy="9" r="2.2"/><path d="M8.5 14.5c.6-1.6 2-2.4 3.5-2.4s2.9.8 3.5 2.4"/>',
+  attachMail: '<rect x="3" y="6" width="13" height="10" rx="1.5"/><path d="m3.5 7 6.5 5 6-5"/><path d="M20 10v7a3 3 0 0 1-6 0v-2"/>',
   quote: '<path d="M6 17c-1.5 0-2.5-1.2-2.5-3 0-3 2-6 5-7M16 17c-1.5 0-2.5-1.2-2.5-3 0-3 2-6 5-7"/>',
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   more: '<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
@@ -275,6 +281,8 @@ export function toast(text, { error = false, action, onAction, ms = 4000 } = {})
   const el = h('div', { class: 'toast' + (error ? ' err' : '') }, h('span', null, text),
     action ? h('button', { onclick: () => { onAction && onAction(); el.remove(); } }, action) : null);
   box.appendChild(el);
+  // keep the pile short: the oldest messages make way for new ones
+  while (box.children.length > 3) { clearTimeout(box.firstChild.timer); box.firstChild.remove(); }
   el.timer = setTimeout(() => el.remove(), error ? Math.max(ms, 7000) : ms);
   el.setText = t => { el.firstChild.textContent = t; };
   return el;

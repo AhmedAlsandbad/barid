@@ -436,6 +436,75 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.popover button', { hasText: 'Delete folder' }).click();
     check(await until('deleted on server', async () => !(await folderOnServer('Archive 2025')), 8000).catch(() => false), 'Delete folder removes it from the server after you confirm');
 
+    console.log('Important, read receipts, Show original, forward as attachment');
+    await seeder.append('INBOX', await build({ from: 'Boss <boss@client.test>', to: srv.user, subject: 'Urgent: contract', messageId: '<urgent-ui@client.test>', date: new Date(), text: 'Please sign today.',
+      headers: { Importance: 'High', 'X-Priority': '1 (Highest)', 'Disposition-Notification-To': 'boss@client.test',
+        'Authentication-Results': 'mx.barid.test; spf=pass smtp.mailfrom=client.test; dkim=pass header.d=client.test; dmarc=pass' } }));
+    await win.locator('.nav-item[data-box="inbox"]').click();
+    await win.locator('[title="Check for new mail"]').first().click();
+    await until('urgent email listed', async () => rowCount('Urgent: contract'), 20000);
+    check(await row('Urgent: contract').locator('.badges .imp').count(), 'an email the sender marked important shows a red ! in the list');
+    await row('Urgent: contract').click();
+    await until('urgent open', async () => win.locator('#reader .imp-chip').count(), 15000).catch(() => {});
+    check(await win.locator('#reader .imp-chip').count(), 'and says Important when you open it');
+    check(await win.locator('#reader .receipt-bar').count(), 'Barid asks before sending the read receipt the sender wanted');
+    await shot('important-receipt');
+    const sentBefore = srv.received.length;
+    await win.locator('#reader .receipt-bar button', { hasText: 'Send receipt' }).click();
+    check(await until('receipt arrived', async () => srv.received.slice(sentBefore).find(m => /^Read: Urgent: contract/.test(m.parsed.subject || '')), 15000).then(Boolean).catch(() => false), 'Send receipt tells the sender you read it');
+    check(!(await win.locator('#reader .receipt-bar').count()), 'and the bar goes away');
+    await win.locator('#reader .msg:not(.collapsed) .msg-actions [title="More"]').first().click();
+    await win.locator('.popover button', { hasText: 'Show original' }).click();
+    check(await until('original open', async () => win.locator('.orig-sheet .orig-source').count(), 8000).catch(() => false), 'Show original opens the email as it arrived');
+    check((await win.locator('.orig-sheet .orig-pill.ok').count()) === 3, 'with the sender checks (SPF, DKIM, DMARC) shown as passed');
+    await shot('show-original');
+    await win.keyboard.press('Escape');
+    await until('original closed', async () => !(await win.locator('.orig-sheet').count()), 5000).catch(() => {});
+    await win.locator('#reader .msg:not(.collapsed) .msg-actions [title="More"]').first().click();
+    await win.locator('.popover button', { hasText: 'Forward as attachment' }).click();
+    await until('compose opens', async () => win.locator('.compose').count());
+    check(await win.locator('.compose .rchip.eml').count(), 'Forward as attachment puts the whole email in as a file');
+    await win.locator('.compose .recips input').first().fill('lawyer@firm.test');
+    await win.locator('.compose .recips input').first().press('Enter');
+    await win.locator('.compose [data-opt="important"]').click();
+    await win.locator('.compose [data-opt="readReceipt"]').click();
+    check(await win.locator('.compose [data-opt="important"].on').count() && await win.locator('.compose [data-opt="readReceipt"].on').count(), 'Important and Receipt switch on in the new message');
+    await shot('forward-attachment');
+    await win.locator('.compose .split-main').click();
+    const fwd = await until('forward arrived', async () => srv.received.find(m => m.parsed.subject === 'Fwd: Urgent: contract'), 25000).catch(() => null);
+    check(fwd && /message\/rfc822/i.test(fwd.raw.toString()) && /Please sign today/.test(fwd.raw.toString()), 'the forwarded email arrives as an attachment');
+    check(fwd && fwd.parsed.headers.get('priority') === 'high' && fwd.parsed.headers.get('disposition-notification-to'), 'marked important, asking for a read receipt');
+
+    console.log('Empty Junk');
+    await seeder.append('Junk', await build({ from: 'promo@spam.test', to: srv.user, subject: 'You won a prize', text: 'Click.' }));
+    await win.evaluate(() => window.barid.call('refreshAllFolders')).catch(() => {});
+    await acctFolder('Junk').click({ button: 'right' });
+    check(await win.locator('.popover button', { hasText: 'Empty Junk' }).count(), 'right-clicking Junk offers Empty Junk');
+    await win.locator('.popover button', { hasText: 'Empty Junk' }).click();
+    check(await until('junk empty', async () => (await seeder.status('Junk', { messages: true })).messages === 0, 8000).catch(() => false), 'Empty Junk deletes what is in Junk, after you confirm');
+
+    console.log('Contacts');
+    await win.locator('.nav-item[data-box="contacts"]').click();
+    await until('contacts open', async () => win.locator('.contacts-sheet').count(), 5000);
+    check(await until('people listed', async () => win.locator('.contacts-sheet .ct-row', { hasText: 'boss@client.test' }).count(), 5000).catch(() => false), 'Contacts lists the people you email');
+    await win.locator('.contacts-sheet .ct-row', { hasText: 'boss@client.test' }).click();
+    await win.locator('.ct-form [name=name]').fill('Omar Khalil');
+    await win.locator('.ct-form [name=company]').fill('Client Co');
+    await win.locator('.ct-form [name=phone]').fill('+971 50 123 4567');
+    await win.locator('.ct-form button[type=submit]').click();
+    check(await until('saved', async () => win.locator('.contacts-sheet .ct-row', { hasText: 'Omar Khalil' }).count(), 5000).catch(() => false), 'you can give a contact a name, company and phone');
+    await win.locator('.contacts-sheet .ct-tools button').click();
+    await win.locator('.ct-form [name=name]').fill('Lina Mostafa');
+    await win.locator('.ct-form [name=address]').fill('lina@studio.test');
+    await win.locator('.ct-form button[type=submit]').click();
+    check(await until('added', async () => win.locator('.contacts-sheet .ct-row', { hasText: 'Lina Mostafa' }).count(), 5000).catch(() => false), 'and add a new contact by hand');
+    await win.locator('.contacts-sheet .ct-row', { hasText: 'Omar Khalil' }).click();
+    await shot('contacts');
+    const saved = await win.evaluate(() => window.barid.call('person', 'boss@client.test'));
+    check(saved.name === 'Omar Khalil' && saved.company === 'Client Co', 'the contact is saved in Barid');
+    await win.keyboard.press('Escape');
+    await until('contacts closed', async () => !(await win.locator('.contacts-sheet').count()), 5000).catch(() => {});
+
     console.log('Add account from the sidebar');
     await win.locator('.nav-item', { hasText: 'Add account' }).click();
     check(await until('provider picker', async () => win.locator('.picker-sheet .provider[data-provider="gmail"]').count(), 5000).catch(() => false), 'Add account opens the provider picker, not a bare form');

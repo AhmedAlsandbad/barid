@@ -104,6 +104,7 @@ function groupThreads(messages) {
       unread: list.filter(m => !(m.flags && m.flags.seen)).length,
       flagged: list.some(m => m.flags && m.flags.flagged),
       hasAttachments: list.some(m => m.hasAttachments),
+      important: list.some(m => m.important),
       count: list.length,
       from: latest.from || null,
       bulk: !!latest.bulk,

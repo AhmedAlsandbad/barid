@@ -747,6 +747,7 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
     return [
       h('h3', null, 'Reading'),
       toggle('Mark as read when opened', s.markReadOnOpen, v => save({ markReadOnOpen: v })),
+      toggle('Offer to send read receipts', s.readReceipts !== 'never', v => save({ readReceipts: v ? 'ask' : 'never' }), 'When a sender asks to know you read their email, Barid shows a bar so you can send it or not. Nothing is sent unless you click Send receipt.'),
       toggle('Smart Inbox', s.smartInbox !== false, v => save({ smartInbox: v }), 'People first, then notifications and newsletters grouped below, like Spark.'),
       toggle('Gatekeeper', !!(s.gatekeeper && s.gatekeeper.on), async v => { await api.call('setGatekeeper', v); const st = await api.call('settings'); S.settings = st; draw(); }, 'New senders wait in the Gatekeeper box until you approve them. Everyone already in your inbox is approved when you turn it on.'),
       field('Swipe with two fingers on an email', h('div', { class: 'rule-line' },
