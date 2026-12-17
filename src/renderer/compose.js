@@ -220,6 +220,65 @@ export function openCompose(opts = {}) {
   }
 
   const fmt = (cmd, arg) => () => { editor.focus(); document.execCommand(cmd, false, arg); };
+  // keep the caret where it was while a menu is open
+  let savedRange = null;
+  const keepCaret = () => { const sel = window.getSelection(); if (sel.rangeCount && editor.contains(sel.anchorNode)) savedRange = sel.getRangeAt(0).cloneRange(); };
+  const restoreCaret = () => { editor.focus(); if (savedRange) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(savedRange); } };
+  const sizeMenu = anchor => {
+    keepCaret();
+    popover(anchor, [['Small', '2'], ['Normal', '3'], ['Large', '5'], ['Huge', '6']].map(([label, v]) => ({ label, run: () => { restoreCaret(); document.execCommand('fontSize', false, v); dirty = true; } })), { width: 150 });
+  };
+  const colorMenu = anchor => {
+    keepCaret();
+    const colors = ['#1f2328', '#6b7280', '#d93025', '#e8710a', '#f9ab00', '#188038', '#1a73e8', '#7c3aed', '#c2185b'];
+    popover(anchor, [{ title: 'Text colour' }, { el: h('div', { class: 'swatches' }, colors.map(c => h('button', { class: 'swatch', title: c, style: { background: c }, onclick: () => { closePopover(); restoreCaret(); document.execCommand('foreColor', false, c); dirty = true; } }))) },
+      { title: 'Highlight' }, { el: h('div', { class: 'swatches' }, ['#fff3a3', '#c7f0d1', '#cfe3ff', '#ffd6e0', 'transparent'].map(c => h('button', { class: 'swatch', title: c === 'transparent' ? 'No highlight' : c, style: { background: c, border: '1px solid var(--border)' }, onclick: () => { closePopover(); restoreCaret(); document.execCommand('hiliteColor', false, c); dirty = true; } }))) }], { width: 230 });
+  };
+  const EMOJI = '\u{1F600} \u{1F642} \u{1F60A} \u{1F602} \u{1F609} \u{1F60D} \u{1F914} \u{1F64F} \u{1F44D} \u{1F44F} \u{1F44B} \u{1F91D} \u{1F4AA} \u{1F525} \u{2728} \u{1F389} \u{2705} \u{274C} \u{26A0}\u{FE0F} \u{1F4CC} \u{1F4CE} \u{1F4C5} \u{23F0} \u{1F4DE} \u{1F4E7} \u{1F4B0} \u{1F4C8} \u{1F680} \u{2764}\u{FE0F} \u{1F339} \u{2615} \u{1F31F}'.split(' ');
+  const emojiMenu = anchor => {
+    keepCaret();
+    popover(anchor, [{ el: h('div', { class: 'emoji-grid' }, EMOJI.map(e => h('button', { onclick: () => { closePopover(); restoreCaret(); document.execCommand('insertText', false, e); dirty = true; } }, e))) }], { width: 260 });
+  };
+  // pictures go into the message itself, and are sent inside it so every mail app shows them
+  const insertPicture = file => new Promise(resolve => {
+    if (!file || !/^image\//.test(file.type)) return resolve(false);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        let url = reader.result;
+        const max = 1400;
+        if (img.width > max || file.size > 1.5e6) {
+          const scale = Math.min(1, max / img.width);
+          const c = document.createElement('canvas');
+          c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          url = c.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', 0.85);
+        }
+        restoreCaret();
+        document.execCommand('insertHTML', false, `<img src="${url}" alt="" style="max-width:100%;height:auto">`);
+        dirty = true; saveDraft();
+        resolve(true);
+      };
+      img.onerror = () => resolve(false);
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+  const pickPicture = () => {
+    keepCaret();
+    const f = h('input', { type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' } });
+    f.onchange = async () => { for (const file of f.files) await insertPicture(file); f.remove(); };
+    document.body.appendChild(f);
+    f.click();
+  };
+  editor.addEventListener('paste', async e => {
+    const files = [...(e.clipboardData && e.clipboardData.files || [])].filter(x => /^image\//.test(x.type));
+    if (!files.length) return;
+    e.preventDefault();
+    keepCaret();
+    for (const file of files) await insertPicture(file);
+  });
   const ccRows = h('div', { class: showCc ? '' : 'hidden' }, ccRow, bccRow);
   const sheet = h('div', { class: 'sheet compose' },
     h('div', { class: 'sheet-head' },
@@ -234,8 +293,16 @@ export function openCompose(opts = {}) {
       h('button', { class: 'icon-btn', title: 'Bold (⌘B)', onclick: fmt('bold') }, icon('bold')),
       h('button', { class: 'icon-btn', title: 'Italic (⌘I)', onclick: fmt('italic') }, icon('italic')),
       h('button', { class: 'icon-btn', title: 'Underline (⌘U)', onclick: fmt('underline') }, icon('underline')),
+      h('button', { class: 'icon-btn', title: 'Text size', onclick: e => sizeMenu(e.currentTarget) }, icon('textSize')),
+      h('button', { class: 'icon-btn', title: 'Text colour', onclick: e => colorMenu(e.currentTarget) }, icon('textColor')),
+      h('span', { class: 'sep' }),
       h('button', { class: 'icon-btn', title: 'Bulleted list', onclick: fmt('insertUnorderedList') }, icon('list')),
+      h('button', { class: 'icon-btn', title: 'Numbered list', onclick: fmt('insertOrderedList') }, icon('listOl')),
       h('button', { class: 'icon-btn', title: 'Quote', onclick: fmt('formatBlock', 'blockquote') }, icon('quote')),
+      h('button', { class: 'icon-btn', title: 'Clear formatting', onclick: fmt('removeFormat') }, icon('eraser')),
+      h('span', { class: 'sep' }),
+      h('button', { class: 'icon-btn', title: 'Insert a picture', onclick: pickPicture }, icon('image')),
+      h('button', { class: 'icon-btn', title: 'Emoji', onclick: e => emojiMenu(e.currentTarget) }, icon('smile')),
       h('button', { class: 'icon-btn', title: 'Link' }, icon('link')),
       h('button', { class: 'icon-btn', title: 'Attach files', onclick: addFiles }, icon('clip')),
       h('span', { class: 'sep' }),

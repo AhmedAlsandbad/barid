@@ -1055,3 +1055,13 @@ body.look-outlook .person-card, body.look-outlook .person-card .pact { border-ra
 .ar-accounts { display: flex; flex-direction: column; gap: 6px; }
 .ar-note { display: flex; gap: 8px; align-items: flex-start; margin-top: 18px; padding: 10px 12px; border-radius: 10px; background: var(--hover); }
 .ar-note svg { width: 15px; height: 15px; flex: none; margin-top: 2px; }
+
+/* ---------- writing tools ---------- */
+.compose .fmt { flex-wrap: wrap; row-gap: 2px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 6px; }
+.swatch { width: 20px; height: 20px; border-radius: 50%; border: 0; cursor: pointer; transition: transform .12s; }
+.swatch:hover { transform: scale(1.15); }
+.emoji-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; padding: 2px; }
+.emoji-grid button { font-size: 19px; line-height: 1; padding: 5px 0; border: 0; background: none; border-radius: 6px; cursor: pointer; }
+.emoji-grid button:hover { background: var(--hover); }
+.compose .editor img { max-width: 100%; height: auto; border-radius: 4px; }

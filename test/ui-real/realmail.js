@@ -258,8 +258,23 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.compose input[placeholder="Subject"]').fill('Hello from Barid');
     await win.locator('.compose .editor').click();
     await win.keyboard.type('This is a practice email.');
+    await win.locator('.compose .fmt [title="Emoji"]').click();
+    await win.locator('.popover .emoji-grid button').nth(8).click();
+    check(/\u{1F44D}/u.test(await win.locator('.compose .editor').innerText()), 'the emoji button puts an emoji in the message');
+    await win.locator('.compose .fmt [title="Text colour"]').click();
+    check(await win.locator('.popover .swatch').count() >= 9, 'text colour and highlight swatches are there');
+    await win.keyboard.press('Escape');
+    check(await win.locator('.compose .fmt [title="Numbered list"]').count() && await win.locator('.compose .fmt [title="Text size"]').count() && await win.locator('.compose .fmt [title="Insert a picture"]').count(), 'numbered list, text size and picture buttons are in the toolbar');
+    // a pasted picture (a tiny red square) goes inside the email
+    await win.locator('.compose .editor').click();
+    await win.keyboard.press('End');
+    await win.evaluate(() => document.execCommand('insertHTML', false, '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR4nGP4z8DwHwyhJBgYADm3B/m1yHUuAAAAAElFTkSuQmCC" alt="">'));
+    await shot('compose-tools');
     await win.locator('.compose .split-main').click();
     check(await until('the practice server received it', async () => srv.received.find(m => m.parsed.subject === 'Hello from Barid'), 20000).then(Boolean).catch(() => false), 'Send delivers the email');
+    const hello = srv.received.find(m => m.parsed.subject === 'Hello from Barid');
+    const helloRaw = hello ? hello.raw.toString() : '';
+    check(hello && /src="?cid:pic1\./.test(helloRaw.replace(/=\r?\n/g, '').replace(/=3D/g, '=')) && !/data:image/.test(helloRaw) && hello.parsed.attachments.some(a => a.contentType === 'image/png' && a.cid), 'a pasted picture travels inside the email, so it shows in any mail app');
     check(await until('a copy is in Sent', async () => has('Sent', 'Hello from Barid'), 15000).then(Boolean).catch(() => false), 'a copy lands in Sent');
 
     console.log('Reply');
