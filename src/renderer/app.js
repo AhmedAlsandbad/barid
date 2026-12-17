@@ -472,6 +472,21 @@ function folderMenu(anchor, a, f) {
   popover(anchor, [
     { label: meta.fav ? 'Remove from Favourites' : 'Add to Favourites', icon: 'star', run: () => setMeta({ fav: !meta.fav }) },
     { label: 'New folder…', icon: 'folderPlus', run: () => newFolderDialog({ accountId: a.id }) },
+    f.unseen ? { label: 'Mark all as read', icon: 'mailOpen', run: async () => {
+      try { await api.call('markFolderRead', a.id, f.path); toast(`Everything in ${folderLabel(f)} is read`); await reloadFolders(); loadView({ silent: true }); }
+      catch (err) { toast(cleanErr(err), { error: true }); }
+    } } : null,
+    !f.specialUse && f.path !== 'INBOX' ? { label: 'Rename…', icon: 'compose', run: () => renameFolderDialog(a, f) } : null,
+    !f.specialUse && f.path !== 'INBOX' ? { label: 'Delete folder…', icon: 'trash', run: async () => {
+      if (!(await api.confirm(`Delete “${folderLabel(f)}”?`, 'The folder and every email in it are deleted from the server. This can\u2019t be undone.', 'Delete folder'))) return;
+      try {
+        await api.call('deleteFolder', a.id, f.path);
+        toast(`Folder “${folderLabel(f)}” deleted`);
+        if (S.view.kind === 'folder' && S.view.accountId === a.id && S.view.path === f.path) setView({ kind: 'unified', box: 'inbox' });
+        await reloadFolders();
+      } catch (err) { toast(cleanErr(err), { error: true }); }
+    } } : null,
+    '-',
     { title: 'Folder colour' },
     { el: h('div', { style: { display: 'flex', gap: '6px', padding: '2px 4px' } },
       colors.map(c => h('button', {
@@ -480,6 +495,43 @@ function folderMenu(anchor, a, f) {
         onclick: () => { closePopover(); setMeta({ color: c }); }
       }))) }
   ], { width: 220 });
+}
+
+async function reloadFolders() {
+  await Promise.all(S.accounts.map(a => loadFolders(a.id)));
+  renderSidebar();
+}
+
+function renameFolderDialog(a, f) {
+  if (document.querySelector('.folder-sheet')) return;
+  const nameInput = h('input', { class: 'input', value: f.name || folderLabel(f), maxLength: 120, spellcheck: false, dir: 'auto' });
+  const err = h('div', { class: 'form-error hidden' });
+  const parent = f.delimiter && f.path.includes(f.delimiter) ? f.path.slice(0, f.path.lastIndexOf(f.delimiter) + 1) : '';
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  const form = h('form', { class: 'sheet folder-sheet', onsubmit: async e => {
+    e.preventDefault();
+    const name = nameInput.value.trim();
+    if (!name || name === (f.name || folderLabel(f))) return close();
+    try {
+      await api.call('renameFolder', a.id, f.path, parent + name);
+      const metas = { ...(S.settings.folderMeta || {}) };
+      const oldKey = a.id + '|' + f.path;
+      if (metas[oldKey]) { metas[a.id + '|' + parent + name] = metas[oldKey]; delete metas[oldKey]; await api.call('setSettings', { folderMeta: metas }); }
+      close();
+      toast(`Renamed to \u201c${name}\u201d`);
+      if (S.view.kind === 'folder' && S.view.accountId === a.id && S.view.path === f.path) setView({ kind: 'folder', accountId: a.id, path: parent + name, name });
+      await reloadFolders();
+    } catch (x) { err.textContent = cleanErr(x); err.classList.remove('hidden'); }
+  } },
+  h('div', { class: 'sheet-head' }, icon('folder'), h('h2', null, 'Rename folder'), h('button', { class: 'icon-btn', type: 'button', title: 'Close', onclick: close }, icon('x'))),
+  h('div', { class: 'sheet-body' }, nameInput, err),
+  h('div', { class: 'sheet-foot' }, h('span', { class: 'grow' }), h('button', { type: 'button', class: 'btn', onclick: close }, 'Cancel'), h('button', { type: 'submit', class: 'btn primary' }, 'Rename')));
+  const overlay = h('div', { class: 'overlay' }, form);
+  overlay.addEventListener('mousedown', e => { if (e.target === overlay) close(); });
+  document.body.appendChild(overlay);
+  document.addEventListener('keydown', onKey, true);
+  setTimeout(() => { nameInput.focus(); nameInput.select(); }, 40);
 }
 
 // ---------------------------------------------------------------- new folder

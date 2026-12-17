@@ -393,6 +393,34 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.folder-sheet button[type=submit]').click();
     check(await until('moved into the new folder', async () => (await folderOnServer('Receipts')) && (await has('Receipts', 'Invoice 42')) && !(await has('INBOX', 'Invoice 42'))).catch(() => false), 'Move to › New folder makes the folder and moves the email into it');
 
+    console.log('Right-click a folder: rename, mark all read, delete');
+    await seeder.mailboxCreate('Old projects');
+    await seeder.append('Old projects', await build({ from: 'pm@client.test', to: srv.user, subject: 'Phase one', text: 'Done.', date: new Date() }));
+    await win.locator('[title="Check for new mail"]').first().click();
+    const acctFolder = name => win.locator('.nav-item.sub', { hasText: name }).first();
+    await until('folder listed', async () => acctFolder('Old projects').count(), 20000).catch(() => {});
+    await win.evaluate(() => window.barid.call('refreshAllFolders')).catch(() => {});
+    await until('folder unread count', async () => /1/.test(await acctFolder('Old projects').innerText()), 20000).catch(() => {});
+    await acctFolder('Old projects').click({ button: 'right' });
+    await shot('real-folder-menu');
+    check(await win.locator('.popover button', { hasText: 'Rename' }).count() && await win.locator('.popover button', { hasText: 'Delete folder' }).count(), 'right-clicking a folder offers Rename and Delete, like Outlook');
+    if (await win.locator('.popover button', { hasText: 'Mark all as read' }).count()) {
+      await win.locator('.popover button', { hasText: 'Mark all as read' }).click();
+      const st = async () => (await seeder.status('Old projects', { unseen: true })).unseen;
+      check(await until('all read on server', async () => (await st()) === 0, 8000).catch(() => false), 'Mark all as read marks the whole folder read on the server');
+      await acctFolder('Old projects').click({ button: 'right' });
+    }
+    await win.locator('.popover button', { hasText: 'Rename' }).click();
+    await until('rename window', async () => win.locator('.folder-sheet input.input').count(), 5000);
+    await win.locator('.folder-sheet input.input').fill('Archive 2025');
+    await win.locator('.folder-sheet button[type=submit]').click();
+    check(await until('renamed on server', async () => (await folderOnServer('Archive 2025')) && !(await folderOnServer('Old projects')), 8000).catch(() => false), 'Rename changes the folder name on the server');
+    check(await until('renamed in sidebar', async () => acctFolder('Archive 2025').count(), 8000).catch(() => false), 'and in the sidebar');
+    await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0 }); });
+    await acctFolder('Archive 2025').click({ button: 'right' });
+    await win.locator('.popover button', { hasText: 'Delete folder' }).click();
+    check(await until('deleted on server', async () => !(await folderOnServer('Archive 2025')), 8000).catch(() => false), 'Delete folder removes it from the server after you confirm');
+
     console.log('Add account from the sidebar');
     await win.locator('.nav-item', { hasText: 'Add account' }).click();
     check(await until('provider picker', async () => win.locator('.picker-sheet .provider[data-provider="gmail"]').count(), 5000).catch(() => false), 'Add account opens the provider picker, not a bare form');

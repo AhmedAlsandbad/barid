@@ -331,6 +331,17 @@ class MailAccount extends EventEmitter {
     }
   }
 
+  /** Mark every message in a folder as read, however many there are. */
+  async markAllSeen(path) {
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try {
+      if (c.mailbox && c.mailbox.exists) await c.messageFlagsAdd('1:*', ['\\Seen']);
+    } finally {
+      lock.release();
+    }
+  }
+
   async move(path, uids, destination) {
     if (!destination || destination === path) return null;
     const c = await this.client();

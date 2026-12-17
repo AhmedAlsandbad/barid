@@ -874,6 +874,22 @@ class MailService extends EventEmitter {
     } catch (err) { throw new Error(friendlyError(err)); }
   }
 
+  /** Right-click › Mark all as read on a folder. */
+  async markFolderRead(accountId, path) {
+    const acc = this.accounts.get(accountId);
+    if (!acc) throw new Error('Account not found.');
+    try { await acc.markAllSeen(path); } catch (err) { throw new Error(friendlyError(err)); }
+    const c = this.cache.get(accountId) || {};
+    for (const m of Object.values((c[path] || {}).messages || {})) m.flags = { ...(m.flags || {}), seen: true };
+    this.cache.set(accountId, c);
+    this._saveCache(accountId);
+    const acc2 = acc.folders && acc.folders.find(f => f.path === path);
+    if (acc2) acc2.unseen = 0;
+    this.emit('changed', {});
+    this.emit('unread');
+    return true;
+  }
+
   async deleteFolder(accountId, path) {
     const acc = this.accounts.get(accountId);
     if (!acc) throw new Error('Account not found.');

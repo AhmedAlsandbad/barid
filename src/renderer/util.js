@@ -281,6 +281,7 @@ export function popover(anchor, items, { width } = {}) {
   closePopover();
   const pop = h('div', { class: 'popover', style: width ? { width: width + 'px' } : null });
   for (const it of items) {
+    if (!it) continue;
     if (it === '-') pop.appendChild(h('hr'));
     else if (it.title) pop.appendChild(h('div', { class: 'pop-title' }, it.title));
     else if (it.el) pop.appendChild(it.el);
