@@ -103,7 +103,7 @@ async function until(what, fn, ms = 15000) {
     });
     const row = subject => win.locator('.row', { hasText: subject }).first();
     const rowCount = subject => win.locator('.row', { hasText: subject }).count();
-    const shot = name => process.env.SHOTS && win.screenshot({ path: path.join(process.env.SHOTS, name + '.png') });
+    const shot = async name => { if (!process.env.SHOTS) return; await win.waitForTimeout(450); await win.screenshot({ path: path.join(process.env.SHOTS, name + '.png') }); };
 
     console.log('Inbox');
     await until('the inbox shows the seeded mail', async () => (await rowCount('Logo drafts')) && (await rowCount('Quote request')));
