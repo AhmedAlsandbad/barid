@@ -197,6 +197,7 @@ function visibleThreads() {
 
 async function runSearch(q) {
   ++loadSeq; // a list load still on its way must not replace the results
+  listEnter();
   S.searchMode = true;
   S.loading = true;
   renderListHead();
@@ -221,7 +222,16 @@ export function setView(view) {
   S.threads = []; S.messages = {};
   S.subPick.clear();
   renderAll();
+  listEnter();
   loadView({ cachedFirst: true });
+}
+
+// rows slide in one after another when you open a folder or a search, then stay still while mail updates
+let listEnterTimer = null;
+function listEnter() {
+  document.body.classList.add('list-enter');
+  clearTimeout(listEnterTimer);
+  listEnterTimer = setTimeout(() => document.body.classList.remove('list-enter'), 900);
 }
 
 // ---------------------------------------------------------------- sidebar
@@ -335,7 +345,7 @@ function renderSidebar() {
         const count = b.box === 'inbox' ? S.inboxUnread : b.box === 'scheduled' ? S.scheduled.length : null;
         if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
         if (b.box === 'gatekeeper' && !(S.settings.gatekeeper && S.settings.gatekeeper.on) && !active) return null;
-        const item = h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
+        const item = h('button', { class: 'nav-item' + (active ? ' active' : ''), dataset: { box: b.box }, onclick: () => setView({ kind: 'unified', box: b.box }) },
           icon(b.icon), h('span', { class: 'label' }, b.label), count ? countBadge('box:' + b.box, count) : null);
         item.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); popover({ x: e.clientX, y: e.clientY }, [{ label: 'New folder…', icon: 'folderPlus', hint: '\u21e7N', run: () => newFolderDialog() }]); });
         return item;
@@ -625,7 +635,7 @@ export function renderList() {
   const pane = $('listPane');
   const threads = visibleThreads();
   const searchInput = h('input', {
-    id: 'searchInput', placeholder: isSubsView() ? 'Find a newsletter' : 'Search mail (from:, has:attachment, is:unread\u2026)', value: S.query, spellcheck: false,
+    id: 'searchInput', placeholder: isSubsView() ? 'Find a newsletter' : 'Search mail or a person', value: S.query, spellcheck: false,
     oninput: e => { S.query = e.target.value; S.person = null; if (!S.query) { S.searchMode = false; closeSuggest(); loadView({ silent: true }); } else { renderRows(); suggestSenders(e.target); } },
     onblur: () => setTimeout(closeSuggest, 150),
     onkeydown: e => {
@@ -2039,6 +2049,7 @@ export function applySettings(s) {
   b.toggle('prev-1', s.previewLines === 1);
   b.toggle('prev-0', s.previewLines === 0);
   b.toggle('no-avatars', s.showAvatars === false);
+  for (const l of ['barid', 'mailbird', 'outlook']) b.toggle('look-' + l, (s.look || 'barid') === l);
   if ((paneChanged || (lookChanged && S.thread)) && document.getElementById('reader')) renderReader();
 }
 // Match Mac: follow the system when it switches between light and dark

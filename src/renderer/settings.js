@@ -91,6 +91,7 @@ const TILE_HINTS = {
 
 export function showWelcome() {
   if (welcomeEl) return;
+  const welcomeErr = h('div', { class: 'err-text' });
   welcomeEl = h('div', { class: 'welcome' },
     h('div', { class: 'drag-top' }),
     h('div', { class: 'welcome-shell' },
@@ -107,10 +108,8 @@ export function showWelcome() {
       h('div', { class: 'welcome-main' },
         h('h2', null, 'Let\u2019s add your first account'),
         h('p', { class: 'sub' }, 'Pick your provider and we\u2019ll take it from there. Gmail, Outlook and Yahoo sign you in through your browser, no passwords to type.'),
-        h('div', { class: 'providers' }, TILES.map(t => h('button', { class: 'provider', onclick: () => openAddAccount(t.key) },
-          h('span', { class: 'pmark', style: { background: t.color }, innerHTML: t.svg }),
-          h('span', { class: 'ptext' }, h('b', null, t.name), h('small', null, TILE_HINTS[t.key] || '')),
-          icon('chevron')))))));
+        h('div', { class: 'providers' }, TILES.map(t => providerTile(t, { scope: () => welcomeEl || document, err: welcomeErr }))),
+        welcomeErr)));
   document.body.appendChild(welcomeEl);
 }
 
@@ -140,43 +139,51 @@ async function accountAdded(acc) {
  * Add account from the sidebar or the menu: pick a provider first. Gmail, Outlook and Yahoo
  * open the browser straight away; the rest go to the form.
  */
+// One provider tile. Gmail, Outlook and Yahoo sign in through the browser in one click and come straight back;
+// the others open the form for that provider.
+function providerTile(t, { scope, err, before = () => {}, after = () => {} }) {
+  const kind = ONE_CLICK[t.key];
+  const hint = kind ? 'Sign in with your browser' : (TILE_HINTS[t.key] || '');
+  const btn = h('button', { class: 'provider' + (kind ? ' one' : ''), 'data-provider': t.key },
+    h('span', { class: 'pmark', style: { background: t.color }, innerHTML: t.svg }),
+    h('span', { class: 'ptext' }, h('b', null, t.name), h('small', null, hint)),
+    kind ? icon('external') : icon('chevron'));
+  btn.onclick = async () => {
+    if (!kind) { before(); openAddAccount(t.key); return; }
+    err.textContent = '';
+    const g = await api.call('guessSettings', SAMPLE[t.key]).catch(() => null);
+    if (!g || !(g.oauthReady && g.oauthReady[kind])) { before(); openAddAccount(t.key); return; }
+    const small = btn.querySelector('small');
+    const all = () => scope().querySelectorAll('.provider');
+    btn.classList.add('busy');
+    all().forEach(b => { b.disabled = true; });
+    fill(small, h('span', { class: 'spinner' }), 'Waiting for your browser\u2026');
+    try {
+      const acc = await browserSignIn(kind, g.provider);
+      before();
+      accountAdded(acc);
+    } catch (e) {
+      err.textContent = cleanErr(e);
+      fill(small, hint);
+    } finally {
+      btn.classList.remove('busy');
+      all().forEach(b => { b.disabled = false; });
+      after();
+    }
+  };
+  return btn;
+}
+
 function providerPicker() {
   const err = h('div', { class: 'err-text' });
-  const ui = sheet('Add an account', h('div', { class: 'pane picker', style: { padding: '4px 24px 20px', overflowY: 'auto' } },
+  let ui;
+  ui = sheet('Add an account', h('div', { class: 'pane picker' },
     h('p', { class: 'sub' }, 'Gmail, Outlook and Yahoo sign you in through your browser, then bring you right back here. No passwords to type.'),
-    h('div', { class: 'providers one-click' }, TILES.map(t => {
-      const kind = ONE_CLICK[t.key];
-      const hint = kind ? 'Sign in with your browser' : TILE_HINTS[t.key];
-      const btn = h('button', { class: 'provider', 'data-provider': t.key },
-        h('span', { class: 'pmark', style: { background: t.color }, innerHTML: t.svg }),
-        h('span', { class: 'ptext' }, h('b', null, t.name), h('small', null, hint)),
-        kind ? icon('external') : icon('chevron'));
-      btn.onclick = async () => {
-        if (!kind) { ui.close(); openAddAccount(t.key); return; }
-        err.textContent = '';
-        const g = await api.call('guessSettings', SAMPLE[t.key]).catch(() => null);
-        if (!g || !(g.oauthReady && g.oauthReady[kind])) { ui.close(); openAddAccount(t.key); return; }
-        const small = btn.querySelector('small');
-        btn.classList.add('busy');
-        ui.box.querySelectorAll('.provider').forEach(b => { b.disabled = true; });
-        fill(small, h('span', { class: 'spinner' }), 'Waiting for your browser\u2026');
-        try {
-          const acc = await browserSignIn(kind, g.provider);
-          ui.close();
-          accountAdded(acc);
-        } catch (e) {
-          err.textContent = cleanErr(e);
-          btn.classList.remove('busy');
-          ui.box.querySelectorAll('.provider').forEach(b => { b.disabled = false; });
-          fill(small, hint);
-        }
-      };
-      return btn;
-    })),
+    h('div', { class: 'providers one-click' }, TILES.map(t => providerTile(t, { scope: () => ui.box, err, before: () => ui.close() }))),
     err,
     h('div', { class: 'picker-foot' },
-      h('button', { class: 'link-btn', onclick: () => { ui.close(); openAddAccount('email'); } }, 'Use an email address and password instead'))
-  ), { cls: 'add-account' });
+      h('button', { class: 'link-btn', onclick: () => { ui.close(); openAddAccount('email'); } }, icon('key'), 'Use an email address and password instead'))
+  ), { cls: 'add-account picker-sheet' });
 }
 
 export function openAddAccount(providerKey) {
@@ -545,8 +552,28 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
     const font = h('select', { class: 'input font-pick', onchange: e => save({ font: e.target.value }) },
       ...FONTS.map(f => h('option', { value: f.id, selected: (s.font || 'system') === f.id, style: { fontFamily: f.css } }, f.name)));
 
+    // the whole feel of the app in one pick: Barid's own, or close to Mailbird or Outlook
+    const LOOKS = [
+      { id: 'barid', name: 'Barid', note: 'Warm and roomy', palette: 'barid' },
+      { id: 'mailbird', name: 'Mailbird style', note: 'Colourful icons, rounded cards', palette: 'mailbird' },
+      { id: 'outlook', name: 'Outlook style', note: 'Clean, blue, square', palette: 'outlook' }
+    ];
+    const looks = h('div', { class: 'look-grid' });
+    const drawLooks = () => fill(looks, ...LOOKS.map(l => {
+      const on = (S.settings.look || 'barid') === l.id;
+      return h('button', { class: 'look-card look-' + l.id + (on ? ' on' : ''), 'data-look': l.id, onclick: async () => { await save({ look: l.id, palette: l.palette, accentColor: '' }); drawLooks(); drawThemes(); } },
+        h('div', { class: 'lk-mini' },
+          h('div', { class: 'lk-sb' }, h('i', { class: 'lk-btn' }), h('i', { class: 'lk-nav on' }), h('i', { class: 'lk-nav' }), h('i', { class: 'lk-nav' })),
+          h('div', { class: 'lk-list' }, [0, 1, 2].map(i => h('div', { class: 'lk-row' + (i === 0 ? ' unread' : '') }, h('i', { class: 'lk-av' }), h('div', { class: 'lk-lines' }, h('i'), h('i'))))),
+          h('div', { class: 'lk-read' }, h('i'), h('i'), h('i'))),
+        h('div', { class: 'name' }, l.name, on ? icon('check') : null),
+        h('div', { class: 'tnote' }, l.note));
+    }));
+    drawLooks();
+
     return [
       h('h3', null, 'Appearance'),
+      field('Style', looks, 'Changes the shape and feel of the whole app. You can still pick any theme colours below.'),
       field('Mode', seg([['system', 'Match Mac'], ['light', 'Light'], ['dark', 'Dark']], s.theme, v => save({ theme: v }).then(() => setTimeout(drawThemes, 60)))),
       field('Theme', grid, 'Every theme has a light and a dark version.'),
       field('Accent colour', accents, 'Buttons, links and the selected email use this colour.'),

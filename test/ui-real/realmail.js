@@ -393,6 +393,17 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.folder-sheet button[type=submit]').click();
     check(await until('moved into the new folder', async () => (await folderOnServer('Receipts')) && (await has('Receipts', 'Invoice 42')) && !(await has('INBOX', 'Invoice 42'))).catch(() => false), 'Move to › New folder makes the folder and moves the email into it');
 
+    console.log('Add account from the sidebar');
+    await win.locator('.nav-item', { hasText: 'Add account' }).click();
+    check(await until('provider picker', async () => win.locator('.picker-sheet .provider[data-provider="gmail"]').count(), 5000).catch(() => false), 'Add account opens the provider picker, not a bare form');
+    check(/browser/i.test(await win.locator('.picker-sheet .provider[data-provider="gmail"]').innerText()), 'Gmail offers to sign in with the browser');
+    check(await win.locator('.picker-sheet .provider[data-provider="yahoo"]').count() && await win.locator('.picker-sheet .provider[data-provider="outlook"]').count(), 'and so do Outlook / Hotmail and Yahoo');
+    await shot('real-add-account');
+    await win.locator('.picker-sheet .picker-foot .link-btn').click();
+    check(await until('password form', async () => win.locator('.sheet input[type=password], .sheet input[type=email]').count(), 5000).catch(() => false), 'the email and password form is still there for other mail');
+    await win.keyboard.press('Escape');
+    await until('sheet closed', async () => !(await win.locator('.overlay .sheet').count()), 5000).catch(() => {});
+
     console.log('Newest on top, invites, previews, own window');
     const t0 = Date.now();
     await seeder.append('INBOX', await build({ from: 'Dana <dana@team.test>', to: srv.user, subject: 'Budget plan', messageId: '<bp1@team.test>', text: 'First version of the budget.', date: new Date(t0 - 120e3) }));
@@ -460,6 +471,20 @@ async function until(what, fn, ms = 15000) {
     await win.keyboard.press('Meta+,').catch(() => {});
     if (!(await win.locator('.settings').count())) await win.locator('[title="Settings (⌘,)"]').click();
     await win.locator('.settings .nav-item', { hasText: 'Appearance' }).click();
+    console.log('Mailbird and Outlook styles');
+    for (const look of ['mailbird', 'outlook']) {
+      await win.locator(`.look-card[data-look="${look}"]`).click();
+      check(await until(`${look} style on`, async () => win.evaluate(l => document.body.classList.contains('look-' + l), look), 5000).catch(() => false), `picking the ${look === 'mailbird' ? 'Mailbird' : 'Outlook'} style changes the whole app`);
+      await win.keyboard.press('Escape');
+      await until('settings closed', async () => !(await win.locator('.settings').count()), 5000).catch(() => {});
+      await row('Quote request').click().catch(() => {});
+      await pause(600);
+      await shot('look-' + look);
+      await win.locator('[title="Settings (⌘,)"]').click();
+      await win.locator('.settings .nav-item', { hasText: 'Appearance' }).click();
+    }
+    await win.locator('.look-card[data-look="barid"]').click();
+    check(await until('barid style back', async () => win.evaluate(() => document.body.classList.contains('look-barid')), 5000).catch(() => false), 'and Barid\'s own style comes back');
     await win.locator('.seg button', { hasText: 'Dark' }).click();
     await win.keyboard.press('Escape');
     await pause(500);

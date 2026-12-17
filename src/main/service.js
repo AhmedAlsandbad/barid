@@ -27,6 +27,7 @@ const BODY_CACHE_MAX = 4000; // saved message bodies kept on disk
 const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B', '#14B8A6', '#EC4899'];
 const DEFAULT_SETTINGS = {
   theme: 'system',
+  look: 'barid',
   palette: 'barid',
   density: 'comfortable',
   readingPane: 'right',
