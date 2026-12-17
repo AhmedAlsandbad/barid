@@ -62,3 +62,16 @@ test('smart inbox classification', () => {
   assert.equal(classify({ from: { address: 'newsletter@site.com' }, subject: 'Weekly' }), 'newsletters');
   assert.equal(classify({ from: { address: 'ahmed@x.com' }, subject: 'Your verification code' }), 'notifications');
 });
+
+test('search can leave senders out with -from:', () => {
+  const { parseSearchQuery, notExcluded } = require('../../src/main/account');
+  const q = parseSearchQuery('-from:news@shop.test -from:"Daily Digest" invoice');
+  assert.deepStrictEqual(q.exclude.from, ['news@shop.test', 'daily digest']);
+  assert.ok(!('exclude' in JSON.parse(JSON.stringify(q))), 'the server never sees the left-out part');
+  assert.ok(q.or, 'the words still search');
+  assert.ok(!notExcluded({ from: { address: 'news@shop.test' } }, q.exclude));
+  assert.ok(!notExcluded({ from: { name: 'Daily Digest', address: 'x@y.test' } }, q.exclude));
+  assert.ok(notExcluded({ from: { name: 'Sara', address: 'sara@client.test' } }, q.exclude));
+  const only = parseSearchQuery('-from:news@shop.test');
+  assert.deepStrictEqual(Object.keys(only), [], 'nothing else to ask the server, so the search takes everything and leaves them out');
+});

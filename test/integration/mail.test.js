@@ -297,6 +297,14 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.deepStrictEqual(subjects, ['Second from Far', 'Tucked away']);
   });
 
+  await t.test('search can leave a sender out', async () => {
+    const res = await svc.search('-from:far@client.test');
+    const all = Object.values(res.messages);
+    assert.ok(all.length > 0, 'everyone else is still found');
+    assert.ok(!all.some(m => m.from.address === 'far@client.test'), 'nothing from the sender you left out');
+    assert.ok(all.some(m => m.from.address === 'else@client.test'));
+  });
+
   await t.test('an email found by search opens, even from a folder that was never loaded', async () => {
     const res = await svc.search('with:far@client.test');
     const t1 = res.threads.find(x => res.messages[x.latestId].subject === 'Tucked away');

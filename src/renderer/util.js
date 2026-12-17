@@ -89,6 +89,8 @@ const ICONS = {
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   more: '<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  userX: '<circle cx="10" cy="8" r="4"/><path d="M3 21a7 7 0 0 1 12.5-4.3"/><path d="m17 15 4 4M21 15l-4 4"/>',
+  sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M14 9l2 2"/>',
   palette: '<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1.2" fill="currentColor"/><circle cx="12" cy="7.5" r="1.2" fill="currentColor"/><circle cx="16" cy="10" r="1.2" fill="currentColor"/><path d="M12 21a2 2 0 0 1 0-4h2a3 3 0 0 0 3-3"/>',
@@ -138,7 +140,7 @@ export function initials(name, address) {
 // Sender photos: Gravatar first, then the company's logo for work mail. What we find is kept
 // on this Mac for two weeks, looked up only when the row scrolls into view, a few at a time,
 // so a long inbox never fires hundreds of requests at once.
-const PHOTO_KEY = 'barid.photos.v1';
+const PHOTO_KEY = 'barid.photos.v2'; // v2: shared mail platforms no longer give every sender the platform's logo
 const PHOTO_TTL = 14 * 864e5, MISS_TTL = 3 * 864e5;
 let photoStore = {};
 try { photoStore = JSON.parse(localStorage.getItem(PHOTO_KEY) || '{}') || {}; } catch { photoStore = {}; }
@@ -158,12 +160,23 @@ function knownPhoto(address) {
   return Date.now() - e[1] < (e[0] ? PHOTO_TTL : MISS_TTL) ? e[0] : undefined;
 }
 const GENERIC = /^(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|protonmail|proton|pm|gmx|mail|zoho|yandex)\./;
-function probeImage(src, ms = 6000) {
+// Mail platforms that send for many different people. Their own logo says nothing about who wrote,
+// so a sender there gets the publication's own picture where the address names it, or their initials.
+const SHARED = /(^|\.)(substack\.com|beehiiv\.com|ghost\.io|convertkit\.com|kit\.com|mailchimpapp\.com|mcsv\.net|mailerlite\.com|sendgrid\.net|amazonses\.com|mailgun\.org|sendinblue\.com|brevo\.com|revue\.email|buttondown\.email|patreon\.com|linkedin\.com|facebookmail\.com|googlegroups\.com|groups\.io)$/;
+export function photoDomain(address) {
+  const [local, domain = ''] = String(address || '').toLowerCase().split('@');
+  if (!domain || GENERIC.test(domain)) return '';
+  // growthack88@substack.com writes from growthack88.substack.com, which has the newsletter's own picture
+  if (domain === 'substack.com' && /^[a-z0-9-]+$/.test(local) && !/^(no-?reply|hello|support|info|news)$/.test(local)) return `${local}.substack.com`;
+  if (SHARED.test(domain)) return '';
+  return domain;
+}
+function probeImage(src, ms = 6000, minWidth = 2) {
   return new Promise(resolve => {
     const img = new Image();
     const done = ok => { clearTimeout(timer); img.onload = img.onerror = null; resolve(ok); };
     const timer = setTimeout(() => done(null), ms);
-    img.onload = () => done(img.naturalWidth > 1);
+    img.onload = () => done(img.naturalWidth >= minWidth);
     img.onerror = () => done(false);
     img.src = src;
   });
@@ -175,8 +188,12 @@ async function findPhoto(address) {
   const ok = await probeImage(g);
   if (ok) return g;
   if (ok === null || !navigator.onLine) return undefined; // offline or slow: try again another time
-  const domain = address.split('@')[1];
-  return GENERIC.test(domain) ? '' : `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
+  const domain = photoDomain(address);
+  if (!domain) return '';
+  // the icon service answers a 16px globe when a site has no icon: that's not a picture of anyone
+  const icon = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
+  const got = await probeImage(icon, 6000, 24);
+  return got === null ? undefined : got ? icon : "";
 }
 const photoQueue = [];
 const photoInflight = new Map();

@@ -362,17 +362,19 @@ class MailAccount extends EventEmitter {
         ? { gmraw: String(text).replace(/\bwith:(\S+)/gi, '{from:$1 to:$1 cc:$1}') }
         : parseSearchQuery(text);
       const wantAttachment = !!q.hasAttachment;
-      if (wantAttachment) { delete q.hasAttachment; if (!Object.keys(q).length) q.all = true; }
+      const exclude = q.exclude;
+      if (wantAttachment) delete q.hasAttachment;
+      if (!Object.keys(q).length) q.all = true;
       let uids = await c.search(q, { uid: true });
       if (!uids || !uids.length) return [];
-      uids = uids.slice(wantAttachment ? -1000 : -limit);
+      uids = uids.slice(wantAttachment || exclude ? -1000 : -limit);
       const query = { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, headers: ['references', 'list-unsubscribe', 'precedence'] };
       if (this.isGmail()) query.threadId = true;
       const raw = await c.fetchAll(uids.join(','), query, { uid: true });
       const previews = new Map();
       await this._fetchPreviews(c, raw, previews);
       const out = raw.map(m => this._summary(path, m, previews));
-      return (wantAttachment ? out.filter(m => m.hasAttachments) : out).slice(-limit);
+      return out.filter(m => (!wantAttachment || m.hasAttachments) && notExcluded(m, exclude)).slice(-limit);
     } finally {
       lock.release();
     }
@@ -480,12 +482,16 @@ class MailAccount extends EventEmitter {
  */
 function parseSearchQuery(text) {
   const criteria = {};
+  const exclude = { from: [], to: [] };
   const rest = [];
-  for (const token of String(text || '').match(/(\w+):("[^"]+"|\S+)|"[^"]+"|\S+/g) || []) {
-    const m = token.match(/^(from|to|with|subject|has|is|before|after):"?([^"]+)"?$/i);
+  for (const token of String(text || '').match(/-?(\w+):("[^"]+"|\S+)|"[^"]+"|\S+/g) || []) {
+    const m = token.match(/^(-?)(from|to|with|subject|has|is|before|after):"?([^"]+)"?$/i);
     if (!m) { rest.push(token.replace(/"/g, '')); continue; }
-    const [, key, value] = m;
+    const [, neg, key, value] = m;
     const k = key.toLowerCase();
+    // leaving a sender out: checked after the fetch, so several can be left out at once on any server
+    if (neg && (k === 'from' || k === 'to')) { exclude[k].push(value.toLowerCase()); continue; }
+    if (neg) continue;
     if (k === 'from' || k === 'to' || k === 'subject') criteria[k] = value;
     else if (k === 'with') criteria.or = [{ from: value }, { to: value }, { cc: value }];
     else if (k === 'has' && /attach/i.test(value)) criteria.hasAttachment = true;
@@ -499,7 +505,17 @@ function parseSearchQuery(text) {
   const free = rest.join(' ').trim();
   if (free && criteria.or) criteria.text = free; // already looking at one person: the words can be anywhere in their mail
   else if (free) criteria.or = [{ subject: free }, { from: free }, { to: free }, { body: free }];
+  if (exclude.from.length || exclude.to.length) Object.defineProperty(criteria, 'exclude', { value: exclude, enumerable: false });
   return criteria;
 }
 
-module.exports = { MailAccount, inspectStructure, decodePreview, parseReferences, decodeQP, compactUids, parseSearchQuery };
+/** Does a summary escape every "-from:" and "-to:" in the search? */
+function notExcluded(m, exclude) {
+  if (!exclude) return true;
+  const who = p => `${(p && p.name) || ''} ${(p && p.address) || ''}`.toLowerCase();
+  const from = who(m.from);
+  const to = [...(m.to || []), ...(m.cc || [])].map(who).join(' ');
+  return !exclude.from.some(v => from.includes(v)) && !exclude.to.some(v => to.includes(v));
+}
+
+module.exports = { MailAccount, inspectStructure, decodePreview, parseReferences, decodeQP, compactUids, parseSearchQuery, notExcluded };

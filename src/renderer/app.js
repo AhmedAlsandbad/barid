@@ -1,5 +1,6 @@
 import { h, fill, icon, logo, avatar, displayName, fmtDate, fmtSize, toast, popover, closePopover, extColor } from './util.js';
 import { openCompose, handleMailto } from './compose.js';
+import { parseQuery, buildQuery, queryChips } from './query.js';
 import { applyTheme, palette } from './themes.js';
 import { startTour, endTour } from './tour.js';
 import { initApps, openApp, closeApp, toggleSide, appInfo, appBadge, appTile, openAppId, sideAppId, refreshAppPanes } from './apps.js';
@@ -625,9 +626,10 @@ export function renderList() {
   const threads = visibleThreads();
   const searchInput = h('input', {
     id: 'searchInput', placeholder: isSubsView() ? 'Find a newsletter' : 'Search mail (from:, has:attachment, is:unread\u2026)', value: S.query, spellcheck: false,
-    oninput: e => { S.query = e.target.value; S.person = null; if (!S.query) { S.searchMode = false; loadView({ silent: true }); } else renderRows(); },
+    oninput: e => { S.query = e.target.value; S.person = null; if (!S.query) { S.searchMode = false; closeSuggest(); loadView({ silent: true }); } else { renderRows(); suggestSenders(e.target); } },
+    onblur: () => setTimeout(closeSuggest, 150),
     onkeydown: e => {
-      if (e.key === 'Enter' && S.query.trim() && !isSubsView()) runSearch(S.query.trim());
+      if (e.key === 'Enter' && S.query.trim() && !isSubsView()) { closeSuggest(); runSearch(S.query.trim()); }
       if (e.key === 'Escape') { clearSearch(); e.target.blur(); }
       if (e.key === 'ArrowDown') { e.preventDefault(); e.target.blur(); move(1); }
     }
@@ -635,10 +637,11 @@ export function renderList() {
   fill(pane, 
     h('div', { class: 'loading-bar' + (S.loading ? '' : ' hidden'), id: 'loadingBar' }),
     h('div', { class: 'list-head drag', id: 'listHead' }),
-    h('div', { class: 'search' }, icon('search'), searchInput, S.query ? h('button', { class: 'icon-btn clear', title: 'Clear', onclick: clearSearch }, icon('x')) : null),
-    filterRow(),
-    S.person ? personCard(threads.length)
-      : S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`),
+    h('div', { class: 'search' }, icon('search'), searchInput, S.query ? h('button', { class: 'icon-btn clear', title: 'Clear', onclick: clearSearch }, icon('x')) : null,
+      isSubsView() ? null : h('button', { class: 'icon-btn search-opts' + (S.searchMode && !S.person ? ' on' : ''), title: 'Search options: pick a sender, leave one out, dates, files', onclick: e => searchPanel(e.currentTarget) }, icon('sliders'))),
+    S.person ? null : filterRow(),
+    S.person ? personCard()
+      : S.searchMode ? h('div', { class: 'filters search-chips' }, searchChips(), h('span', { class: 'result-count' }, `${threads.length} result${threads.length === 1 ? '' : 's'}`),
         isSaved(S.query.trim()) ? h('span', { class: 'chip saved-chip' }, icon('check'), 'Saved')
           : h('button', { class: 'chip save-search', title: 'Keep this search in the sidebar', onclick: () => saveSearch(S.query) }, icon('star'), 'Save search')) : null,
     !navigator.onLine ? h('div', { class: 'banner' }, icon('info'), h('span', null, 'You are offline. Your mail is still here, and Barid catches up when you are back online.'), fixButton('offline', null)) :
@@ -663,10 +666,108 @@ export function renderList() {
 }
 
 function clearSearch() {
+  if (S.person) S.listFilter = '';
   S.query = ''; S.searchMode = false; S.person = null;
   renderList();
   if (savedSearches().length) renderSidebar();
   loadView({ silent: true });
+}
+
+// ---------------------------------------------------------------- search: pick a sender, or leave one out
+
+function searchFor(parts) {
+  const q = buildQuery(parts);
+  closeSuggest(); closePopover();
+  if (!q) { clearSearch(); return; }
+  S.query = q; S.person = null;
+  renderList();
+  runSearch(q);
+}
+
+// each part of the search is a chip you can take off on its own
+function searchChips() {
+  const parts = parseQuery(S.query);
+  return queryChips(parts).map(c => h('span', { class: 'chip on q-chip' + (c.kind === 'not' ? ' not' : '') },
+    c.kind === 'not' ? icon('userX') : c.kind === 'from' ? icon('user') : null, h('span', { dir: 'auto' }, c.label),
+    h('button', { class: 'chip-x', title: 'Take this off the search', onclick: () => { const next = parseQuery(S.query); c.drop(next); searchFor(next); } }, icon('x'))));
+}
+
+let suggestSeq = 0;
+function closeSuggest() { document.querySelector('.search-suggest')?.remove(); }
+// while you type a name, offer the people it matches: search their mail, or leave them out
+async function suggestSenders(input) {
+  const text = input.value.trim();
+  const seq = ++suggestSeq;
+  if (text.length < 2 || /:/.test(text) || isSubsView()) { closeSuggest(); return; }
+  let people = [];
+  try { people = await api.call('suggestContacts', text); } catch { people = []; }
+  if (seq !== suggestSeq || document.activeElement !== input) return;
+  closeSuggest();
+  if (!people.length) return;
+  const parts = parseQuery(S.query.replace(text, '').trim());
+  const pick = (address, not) => { const next = { ...parts, words: '' }; (not ? next.notFrom : next.from).push(address); searchFor(next); };
+  const box = h('div', { class: 'search-suggest', onmousedown: e => e.preventDefault() },
+    h('button', { class: 'sg-row sg-words', onclick: () => { closeSuggest(); runSearch(S.query.trim()); } }, icon('search'), h('span', { class: 'grow', dir: 'auto' }, `Search for \u201c${text}\u201d`), h('kbd', null, '\u21b5')),
+    h('div', { class: 'sg-title' }, 'People'),
+    people.slice(0, 6).map(p => h('div', { class: 'sg-row sg-person', onclick: () => pick(p.address, false) },
+      avatar(p, 26),
+      h('div', { class: 'grow sg-who' }, h('b', { dir: 'auto' }, p.name || p.address), p.name ? h('span', null, p.address) : null),
+      h('button', { class: 'sg-btn', title: `Only email from ${p.name || p.address}`, onclick: e => { e.stopPropagation(); pick(p.address, false); } }, icon('user'), 'From'),
+      h('button', { class: 'sg-btn not', title: `Everything except email from ${p.name || p.address}`, onclick: e => { e.stopPropagation(); pick(p.address, true); } }, icon('userX'), 'Not from'))));
+  input.closest('.search').appendChild(box);
+}
+
+// the options panel: every part of a search as a field, like Outlook's search filters
+function searchPanel(anchor) {
+  closeSuggest();
+  const parts = parseQuery(S.searchMode && !S.person ? S.query : '');
+  const people = (kind, list) => {
+    const wrap = h('div', { class: 'sp-people' });
+    const inputEl = h('input', { class: 'input', placeholder: kind === 'notFrom' ? 'Leave out a sender' : 'Name or address', spellcheck: false });
+    const draw = () => {
+      fill(wrap, list.map((v, i) => h('span', { class: 'chip on q-chip' + (kind === 'notFrom' ? ' not' : '') }, h('span', null, v),
+        h('button', { class: 'chip-x', type: 'button', onclick: () => { list.splice(i, 1); draw(); } }, icon('x')))), inputEl);
+    };
+    const add = v => { v = v.trim(); if (v && !list.includes(v)) list.push(v); inputEl.value = ''; draw(); inputEl.focus(); };
+    const dl = h('datalist', { id: 'sp-' + kind });
+    inputEl.setAttribute('list', 'sp-' + kind);
+    inputEl.addEventListener('input', async () => {
+      const t = inputEl.value.trim();
+      if (t.length < 2) return;
+      const found = await api.call('suggestContacts', t).catch(() => []);
+      fill(dl, found.map(p => h('option', { value: p.address }, p.name || '')));
+      if (found.some(p => p.address === t)) add(t);
+    });
+    inputEl.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ',') && inputEl.value.trim()) { e.preventDefault(); add(inputEl.value); } });
+    draw();
+    return h('div', null, wrap, dl);
+  };
+  const from = [...parts.from], notFrom = [...parts.notFrom], to = [...parts.to];
+  const subject = h('input', { class: 'input', value: parts.subject, placeholder: 'Words in the subject', dir: 'auto' });
+  const words = h('input', { class: 'input', value: parts.words, placeholder: 'Words anywhere in the email', dir: 'auto' });
+  const box = (label, on) => { const c = h('input', { type: 'checkbox', checked: on }); return [c, h('label', { class: 'sp-check' }, c, label)]; };
+  const [files, filesEl] = box('Has files', parts.hasAttachment);
+  const [unread, unreadEl] = box('Unread', parts.unread);
+  const [starred, starredEl] = box('Starred', parts.starred);
+  const after = h('input', { class: 'input', type: 'date', value: parts.after });
+  const before = h('input', { class: 'input', type: 'date', value: parts.before });
+  const row = (label, el) => h('div', { class: 'sp-row' }, h('span', { class: 'sp-k' }, label), el);
+  const collect = () => ({ from, notFrom, to, subject: subject.value.trim(), words: words.value.trim(), hasAttachment: files.checked, unread: unread.checked, starred: starred.checked, after: after.value, before: before.value });
+  const panel = h('form', { class: 'search-panel', onsubmit: e => { e.preventDefault(); searchFor(collect()); } },
+    h('div', { class: 'sp-head' }, icon('sliders'), h('b', null, 'Search options')),
+    row('From', people('from', from)),
+    row('Not from', people('notFrom', notFrom)),
+    row('To', people('to', to)),
+    row('Subject', subject),
+    row('Has words', words),
+    row('Date', h('div', { class: 'sp-dates' }, after, h('span', null, 'to'), before)),
+    h('div', { class: 'sp-checks' }, filesEl, unreadEl, starredEl),
+    h('div', { class: 'sp-foot' },
+      h('button', { class: 'link-btn', type: 'button', onclick: () => { closePopover(); clearSearch(); } }, 'Clear'),
+      h('button', { class: 'btn primary', type: 'submit' }, icon('search'), 'Search')));
+  const pop = popover(anchor, [{ el: panel }], { width: 340 });
+  pop.classList.add('search-pop');
+  setTimeout(() => panel.querySelector('input')?.focus(), 30);
 }
 
 // ---------------------------------------------------------------- quick filters
@@ -1772,6 +1873,7 @@ export async function showPerson(p) {
   if (!address) return;
   closeApp();
   S.person = { address, name: p.name || '' };
+  S.listFilter = '';
   S.personInfo = null;
   S.query = `with:${address}`;
   S.selected = null; S.thread = null; S.multi.clear();
@@ -1780,20 +1882,37 @@ export async function showPerson(p) {
   await runSearch(S.query);
 }
 
-function personCard(count) {
+function personCard() {
   const p = S.person;
   const info = S.personInfo || {};
   const name = p.name || info.name || p.address;
+  const all = S.threads || [];
+  const files = all.filter(t => t.hasAttachments).length;
+  const unread = all.filter(t => t.unread).length;
+  const last = all.reduce((n, t) => Math.max(n, t.date || 0), 0);
+  const tab = (key, label, n) => h('button', { class: 'ptab' + ((S.listFilter || '') === key ? ' on' : ''), onclick: () => { S.listFilter = key; renderList(); } },
+    label, n ? h('span', { class: 'ptab-n' }, n) : null);
+  // a contact page like Mailbird's: who they are, what you can do, and your mail with them
   return h('div', { class: 'person-card' },
-    avatar({ name, address: p.address }, 46),
-    h('div', { class: 'grow' },
-      h('div', { class: 'pname', dir: 'auto' }, name),
-      name !== p.address ? h('div', { class: 'paddr' }, p.address) : null,
-      h('div', { class: 'pmeta' }, `${count} conversation${count === 1 ? '' : 's'}`, info.wrote ? ' · you have written to them' : '', info.blocked ? ' · blocked' : '')),
+    h('div', { class: 'person-top' },
+      h('div', { class: 'person-photo' }, avatar({ name, address: p.address }, 64)),
+      h('div', { class: 'person-id' },
+        h('div', { class: 'pname', dir: 'auto' }, name),
+        name !== p.address ? h('div', { class: 'paddr' }, p.address) : null,
+        h('div', { class: 'pmeta' },
+          info.wrote ? h('span', { class: 'pbadge' }, icon('check'), 'You write to each other') : null,
+          info.blocked ? h('span', { class: 'pbadge bad' }, icon('spam'), 'Blocked') : null,
+          last ? h('span', null, `Last email ${fmtDate(last)}`) : null)),
+      h('button', { class: 'icon-btn person-close', title: 'Close', onclick: clearSearch }, icon('x'))),
     h('div', { class: 'person-actions' },
-      h('button', { class: 'btn small primary', title: `Write to ${name}`, onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), 'Email'),
-      h('button', { class: 'icon-btn', title: 'Copy address', onclick: () => { navigator.clipboard.writeText(p.address).then(() => toast('Address copied')).catch(() => {}); } }, icon('clip')),
-      h('button', { class: 'icon-btn', title: 'Close', onclick: clearSearch }, icon('x'))));
+      h('button', { class: 'pact primary', onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), h('span', null, 'Email')),
+      h('button', { class: 'pact', onclick: () => { navigator.clipboard.writeText(p.address).then(() => toast('Address copied')).catch(() => {}); } }, icon('clip'), h('span', null, 'Copy')),
+      h('button', { class: 'pact', onclick: e => rulesMenu(e.currentTarget, p, (all[0] || {}).accountId || '') }, icon('rules'), h('span', null, 'Rules')),
+      h('button', { class: 'pact', onclick: () => toggleBlock(p.address).then(() => api.call('person', p.address).then(i => { S.personInfo = i; renderList(); }).catch(() => {})) }, icon('spam'), h('span', null, info.blocked ? 'Unblock' : 'Block'))),
+    h('div', { class: 'person-tabs' },
+      tab('', 'Emails', all.length || null),
+      tab('unread', 'Unread', unread || null),
+      tab('files', 'Files', files || null)));
 }
 
 function snoozeMenu(anchor, threads) {
