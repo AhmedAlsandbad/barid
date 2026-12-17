@@ -317,6 +317,7 @@ const TABS = [
   ['appearance', 'Appearance', 'palette'],
   ['reading', 'Reading', 'mailOpen'],
   ['writing', 'Writing', 'compose'],
+  ['autoreply', 'Automatic replies', 'reply'],
   ['rules', 'Rules', 'rules'],
   ['apps', 'Apps', 'apps'],
   ['notifications', 'Notifications', 'bell'],
@@ -331,7 +332,7 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
   const pane = h('div', { class: 'pane' });
   const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), onclick: () => { current = k; accountId = null; drawNav(); draw(); } }, icon(ic), h('span', { class: 'label' }, label))));
   const draw = () => {
-    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, rules: rulesPane, apps: appsPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
+    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, autoreply: autoReplyPane, rules: rulesPane, apps: appsPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
     fill(pane, ...[].concat(fn()));
   };
 
@@ -820,6 +821,64 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
       h('h3', { style: { marginTop: '22px' } }, 'Snippets'),
       h('p', { class: 'help', style: { marginTop: 0 } }, 'A whole email ready in one click: recipients, subject and text. Snippets appear in the sidebar; click one and just press Send.'),
       snippetList
+    ];
+  }
+
+  function autoReplyPane() {
+    const ar = { on: false, start: null, end: null, subject: '', message: '', accountIds: [], onlyContacts: false, everyDays: 4, ...(S.settings.autoReply || {}) };
+    const put = patch => { Object.assign(ar, patch); return save({ autoReply: patch }); };
+    const pad = n => String(n).padStart(2, '0');
+    const local = ms => { if (!ms) return ''; const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+    const fromLocal = v => (v ? new Date(v).getTime() : null);
+    const status = h('div', { class: 'ar-status' });
+    const drawStatus = () => {
+      const now = Date.now();
+      const msg = !ar.on ? ['off', 'Automatic replies are off.']
+        : !String(ar.message || '').trim() ? ['warn', 'Write a message below, or nothing is sent.']
+        : ar.start && now < ar.start ? ['wait', `Replies start ${new Date(ar.start).toLocaleString()}.`]
+        : ar.end && now > ar.end ? ['warn', 'The end date has passed, so nothing is being sent.']
+        : ['on', ar.end ? `On. People who write to you get your reply until ${new Date(ar.end).toLocaleString()}.` : 'On. People who write to you get your reply until you turn it off.'];
+      status.className = 'ar-status ' + msg[0];
+      fill(status, icon(msg[0] === 'on' ? 'check' : msg[0] === 'off' ? 'reply' : 'clock'), h('span', null, msg[1]));
+    };
+    const start = input({ type: 'datetime-local', value: local(ar.start), onchange: async e => { await put({ start: fromLocal(e.target.value) }); drawStatus(); } });
+    const end = input({ type: 'datetime-local', value: local(ar.end), onchange: async e => { await put({ end: fromLocal(e.target.value) }); drawStatus(); } });
+    const dates = h('div', { class: 'ar-dates' + (ar.start || ar.end ? '' : ' hidden') }, h('label', null, 'Start', start), h('label', null, 'End', end));
+    const period = seg([['always', 'Until I turn them off'], ['dates', 'Only between two dates']], ar.start || ar.end ? 'dates' : 'always', async v => {
+      dates.classList.toggle('hidden', v !== 'dates');
+      if (v === 'always') { start.value = ''; end.value = ''; await put({ start: null, end: null }); }
+      else if (!ar.end) { const d = new Date(); d.setDate(d.getDate() + 7); d.setHours(9, 0, 0, 0); end.value = local(d.getTime()); await put({ end: d.getTime() }); }
+      drawStatus();
+    });
+    let timer = null;
+    const later = patch => { clearTimeout(timer); Object.assign(ar, patch); timer = setTimeout(async () => { await save({ autoReply: patch }); drawStatus(); }, 400); };
+    const subject = input({ value: ar.subject || '', placeholder: 'Automatic reply: (their subject)', dir: 'auto', oninput: e => later({ subject: e.target.value }) });
+    const message = h('textarea', { class: 'input ar-message', dir: 'auto', placeholder: 'Hi, thanks for your email. I\u2019m out of the office until Sunday with limited access to email. I\u2019ll reply as soon as I\u2019m back.', oninput: e => later({ message: e.target.value }) }, ar.message || '');
+    const samples = [
+      ['Out of office', 'Hi, thanks for your email. I\u2019m out of the office with limited access to email and will reply as soon as I\u2019m back.'],
+      ['On holiday', 'Hi, thanks for your message. I\u2019m on holiday and back on [date]. For anything urgent, please contact [name] at [email].'],
+      ['\u0628\u0627\u0644\u0639\u0631\u0628\u064a', '\u0623\u0647\u0644\u0627\u064b\u060c \u0634\u0643\u0631\u0627\u064b \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u062a\u0643. \u0623\u0646\u0627 \u062e\u0627\u0631\u062c \u0627\u0644\u0645\u0643\u062a\u0628 \u062d\u0627\u0644\u064a\u0627\u064b\u060c \u0648\u0633\u0623\u0631\u062f \u0639\u0644\u064a\u0643 \u0641\u0648\u0631 \u0639\u0648\u062f\u062a\u064a.']
+    ];
+    const sampleRow = h('div', { class: 'ar-samples' }, h('span', { class: 'help' }, 'Start from:'), ...samples.map(([label, text]) => h('button', { class: 'chip', dir: 'auto', onclick: () => { message.value = text; later({ message: text }); message.focus(); } }, label)));
+    const allIds = S.accounts.map(a => a.id);
+    const acctBox = h('div', { class: 'ar-accounts' }, ...S.accounts.map(a => h('label', { class: 'toggle' },
+      h('input', { type: 'checkbox', checked: !ar.accountIds.length || ar.accountIds.includes(a.id), onchange: async () => {
+        const picked = [...acctBox.querySelectorAll('input')].map((el, i) => (el.checked ? allIds[i] : null)).filter(Boolean);
+        await put({ accountIds: picked.length === allIds.length ? [] : picked });
+      } }), h('span', null, a.email))));
+    drawStatus();
+    return [
+      h('h3', null, 'Automatic replies'),
+      h('p', { class: 'help', style: { marginTop: 0 } }, 'Let people know you\u2019re away, like Out of office in Outlook. Each person gets your reply once, not on every email.'),
+      toggle('Send automatic replies', ar.on, async v => { await put({ on: v }); drawStatus(); }),
+      status,
+      field('When', h('div', null, period, dates)),
+      field('Subject', subject, 'Leave it empty to use \u201cAutomatic reply:\u201d and their subject.'),
+      field('Message', h('div', null, message, sampleRow)),
+      S.accounts.length > 1 ? field('Accounts', acctBox, 'Only email that reaches these accounts gets a reply.') : null,
+      toggle('Only reply to people I\u2019ve emailed before', ar.onlyContacts, v => put({ onlyContacts: v }), 'Strangers and cold emails get no reply.'),
+      field('Reply to the same person again after', seg([['1', '1 day'], ['4', '4 days'], ['7', '7 days']], String(ar.everyDays || 4), v => put({ everyDays: Number(v) }))),
+      h('div', { class: 'help ar-note' }, icon('info'), h('span', null, 'Barid sends these while it\u2019s open on your Mac, even hidden in the menu bar. Newsletters, mailing lists, automatic emails, no-reply addresses, and mail without your address in To or Cc (like forwarded mail or Bcc), never get one.'))
     ];
   }
 

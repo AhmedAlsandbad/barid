@@ -39,7 +39,7 @@ async function send(cfg, auth, draft) {
     references: draft.references && draft.references.length ? draft.references : undefined,
     attachments: draft.attachments || [],
     icalEvent: draft.icalEvent || undefined,
-    headers: { 'X-Mailer': 'Barid' }
+    headers: { 'X-Mailer': 'Barid', ...(draft.headers || {}) }
   };
   const raw = await buildRaw(mail);
   const transport = transportFor(cfg, auth);

@@ -485,6 +485,20 @@ async function until(what, fn, ms = 15000) {
     }
     await win.locator('.look-card[data-look="barid"]').click();
     check(await until('barid style back', async () => win.evaluate(() => document.body.classList.contains('look-barid')), 5000).catch(() => false), 'and Barid\'s own style comes back');
+    console.log('Automatic replies');
+    await win.locator('.settings .nav-item', { hasText: 'Automatic replies' }).click();
+    await win.locator('.settings label.toggle', { hasText: 'Send automatic replies' }).locator('input').check();
+    await win.locator('.settings .ar-samples .chip', { hasText: 'Out of office' }).click();
+    check(await until('auto reply on', async () => (await win.locator('.ar-status.on').count()) > 0, 5000).catch(() => false), 'turning on automatic replies with a message says they are on');
+    await pause(600);
+    await shot('autoreply-settings');
+    await win.keyboard.press('Escape');
+    check(await until('bar shows', async () => win.locator('.autoreply-bar').isVisible(), 5000).catch(() => false), 'the sidebar shows that automatic replies are on, like Outlook');
+    await shot('autoreply-bar');
+    await win.locator('.autoreply-bar button', { hasText: 'Turn off' }).click();
+    check(await until('bar gone', async () => !(await win.locator('.autoreply-bar').count()), 5000).catch(() => false), 'and Turn off switches them off in one click');
+    await win.locator('[title="Settings (⌘,)"]').click();
+    await win.locator('.settings .nav-item', { hasText: 'Appearance' }).click();
     await win.locator('.seg button', { hasText: 'Dark' }).click();
     await win.keyboard.press('Escape');
     await pause(500);

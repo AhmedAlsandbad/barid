@@ -305,6 +305,39 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.ok(all.some(m => m.from.address === 'else@client.test'));
   });
 
+  await t.test('automatic replies answer people once, and never lists, robots or copies', async () => {
+    await svc.setSettings({ autoReply: { on: true, message: 'Away until Sunday.\nشكراً.' } });
+    assert.ok(svc.settings().autoReply.since, 'it remembers when it was switched on');
+    const before = srv.received.length;
+    const t0 = Date.now() + 1000;
+    await new Promise(r => setTimeout(r, 1200));
+    const at = new Date(t0 + 500);
+    await seeder.append('INBOX', await build({ from: 'Friend <friend@client.test>', to: srv.user, subject: 'Lunch?', messageId: '<lunch@client.test>', date: at, text: 'Free on Monday?' }));
+    await seeder.append('INBOX', await build({ from: 'Friend <friend@client.test>', to: srv.user, subject: 'Also', messageId: '<also@client.test>', date: at, text: 'And Tuesday?' }));
+    await seeder.append('INBOX', await build({ from: 'News <news@letters.test>', to: srv.user, subject: 'Weekly', date: at, text: 'Hi', headers: { 'List-Unsubscribe': '<mailto:u@letters.test>' } }));
+    await seeder.append('INBOX', await build({ from: 'noreply@shop.test', to: srv.user, subject: 'Your order', date: at, text: 'Shipped' }));
+    await seeder.append('INBOX', await build({ from: 'away@client.test', to: srv.user, subject: 'Out of office', date: at, text: 'Away', headers: { 'Auto-Submitted': 'auto-replied' } }));
+    await seeder.append('INBOX', await build({ from: 'boss@work.test', to: 'someone@work.test', subject: 'Forwarded to you', date: at, text: 'FYI' }));
+    await svc.loadView({ kind: 'unified', box: 'inbox' });
+    const deadline = Date.now() + 8000;
+    while (srv.received.length === before && Date.now() < deadline) await new Promise(r => setTimeout(r, 200));
+    await new Promise(r => setTimeout(r, 800));
+    const replies = srv.received.slice(before);
+    assert.deepStrictEqual(replies.map(r => r.envelope.rcptTo.map(x => x.address).join()), ['friend@client.test'], 'only the friend gets one, and only once');
+    const got = replies[0].parsed;
+    assert.strictEqual(got.subject, 'Automatic reply: Lunch?');
+    assert.strictEqual(got.headers.get('auto-submitted'), 'auto-replied');
+    assert.match(got.inReplyTo, /lunch@client.test/);
+    assert.match(got.text, /Away until Sunday/);
+    // writing again soon gets no second reply
+    await seeder.append('INBOX', await build({ from: 'friend@client.test', to: srv.user, subject: 'Hello again', date: new Date(), text: '?' }));
+    await svc.loadView({ kind: 'unified', box: 'inbox' });
+    await new Promise(r => setTimeout(r, 1500));
+    assert.strictEqual(srv.received.length, before + 1, 'no second reply within a few days');
+    await svc.setSettings({ autoReply: { on: false } });
+    assert.strictEqual(svc.settings().autoReply.since, null);
+  });
+
   await t.test('an email found by search opens, even from a folder that was never loaded', async () => {
     const res = await svc.search('with:far@client.test');
     const t1 = res.threads.find(x => res.messages[x.latestId].subject === 'Tucked away');

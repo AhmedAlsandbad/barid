@@ -308,6 +308,7 @@ function wireService() {
     send('mail-changed', {});
   });
   service.on('scheduled-sent', info => send('scheduled-sent', info));
+  service.on('auto-replied', info => { log.write('info', `sent ${info.count} automatic repl${info.count === 1 ? 'y' : 'ies'}`); send('auto-replied', info); });
   service.on('scheduled-failed', info => {
     send('outbox', service.listScheduled());
     if (Notification.isSupported()) new Notification({ title: 'A scheduled email was not sent', subtitle: info.subject || '(no subject)', body: info.error }).show();

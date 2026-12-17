@@ -370,6 +370,7 @@ function renderSidebar() {
       h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account')),
       renderAppsNav()
     ),
+    autoReplyBar(),
     h('div', { class: 'sidebar-foot', id: 'sidebarFoot' })
   );
   renderSidebarFoot();
@@ -560,6 +561,22 @@ function folderLabel(f) {
   if (f.specialUse === '\\Inbox') return 'Inbox';
   if (f.specialUse === '\\All') return 'All Mail';
   return f.name;
+}
+
+/** Outlook's reminder that automatic replies are on, with a one-click way out. */
+function autoReplyBar() {
+  const ar = S.settings.autoReply || {};
+  if (!ar.on) return null;
+  const waiting = ar.start && Date.now() < ar.start;
+  const over = ar.end && Date.now() > ar.end;
+  const when = waiting ? `Start ${fmtDate(ar.start)}` : ar.end ? (over ? 'Ended' : `Until ${fmtDate(ar.end)}`) : 'Until you turn it off';
+  return h('div', { class: 'autoreply-bar' + (over ? ' over' : '') },
+    h('button', { class: 'ar-text', title: 'Change your automatic reply', onclick: () => openSettings('autoreply') }, icon('reply'),
+      h('span', null, h('b', null, 'Out of office on'), h('small', null, when))),
+    h('button', { class: 'btn small', onclick: async () => {
+      const next = await api.call('setSettings', { autoReply: { on: false } });
+      S.settings = next; renderSidebar(); toast('Automatic replies are off');
+    } }, 'Turn off'));
 }
 
 function renderSidebarFoot() {
@@ -2040,6 +2057,7 @@ export function applySettings(s) {
   const paneChanged = (prev.readingPane && prev.readingPane !== s.readingPane) || (prev.newestFirst !== undefined && prev.newestFirst !== s.newestFirst);
   const lookChanged = ['theme', 'palette', 'darkMessages', 'accentColor'].some(k => prev[k] !== undefined && prev[k] !== s[k]);
   S.settings = s;
+  if (JSON.stringify(prev.autoReply || {}) !== JSON.stringify(s.autoReply || {}) && $('sidebar')) renderSidebar();
   paintTheme();
   const b = document.body.classList;
   b.toggle('glass', window.barid.platform === 'darwin' && s.glass !== false);
@@ -2126,6 +2144,7 @@ async function boot() {
   api.on('rules-paused', () => toast('Barid paused a rule that was sending almost every email to Trash. Check Settings › Rules.'));
   api.on('outbox', list => { S.scheduled = list; renderSidebar(); if (S.view.box === 'scheduled') renderRows(); });
   api.on('scheduled-sent', info => toast(`Scheduled email sent: ${info.subject || '(no subject)'}`));
+  api.on('auto-replied', info => toast(`Automatic reply sent to ${(info.to || []).slice(0, 2).join(', ')}${info.count > 2 ? ` and ${info.count - 2} more` : ''}`));
   api.call('listScheduled').then(list => { S.scheduled = list; renderSidebar(); }).catch(() => {});
   api.on('command', cmd => {
     const sel = selectedThreads();

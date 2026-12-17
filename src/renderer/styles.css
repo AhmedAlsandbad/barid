@@ -1032,3 +1032,26 @@ body.look-outlook .person-card, body.look-outlook .person-card .pact { border-ra
 @keyframes fadeIn { from { opacity: 0; } }
 @keyframes sheetIn { from { opacity: 0; transform: translateY(12px) scale(.985); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .list-enter .row, .read-scroll.enter .msg, .overlay, .overlay .sheet { animation: none !important; } }
+
+/* ---------- automatic replies ---------- */
+.autoreply-bar { display: flex; align-items: center; gap: 8px; margin: 6px 10px 0; padding: 8px 8px 8px 10px; border-radius: 10px;
+  background: color-mix(in srgb, #f5b301 16%, var(--panel)); border: 1px solid color-mix(in srgb, #f5b301 45%, transparent); animation: popIn .25s ease; }
+.autoreply-bar.over { background: var(--hover); border-color: var(--border); }
+.autoreply-bar .ar-text { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; background: none; border: 0; padding: 0; text-align: left; color: var(--text); cursor: pointer; }
+.autoreply-bar .ar-text svg { width: 16px; height: 16px; color: #b07d00; flex: none; }
+.autoreply-bar .ar-text span { display: flex; flex-direction: column; min-width: 0; }
+.autoreply-bar b { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.autoreply-bar small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.autoreply-bar .btn.small { flex: none; }
+.ar-status { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; margin: 10px 0 16px; font-size: 13px; background: var(--hover); color: var(--muted); }
+.ar-status svg { width: 16px; height: 16px; flex: none; }
+.ar-status.on { background: color-mix(in srgb, #1f9d55 12%, transparent); color: var(--text); }
+.ar-status.on svg { color: #1f9d55; }
+.ar-status.warn, .ar-status.wait { background: color-mix(in srgb, #f5b301 14%, transparent); color: var(--text); }
+.ar-dates { display: flex; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+.ar-dates label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.ar-message { width: 100%; min-height: 120px; padding: 10px 12px; line-height: 1.5; resize: vertical; box-sizing: border-box; }
+.ar-samples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.ar-accounts { display: flex; flex-direction: column; gap: 6px; }
+.ar-note { display: flex; gap: 8px; align-items: flex-start; margin-top: 18px; padding: 10px 12px; border-radius: 10px; background: var(--hover); }
+.ar-note svg { width: 15px; height: 15px; flex: none; margin-top: 2px; }

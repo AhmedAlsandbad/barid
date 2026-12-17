@@ -17,6 +17,7 @@ const { listSubscriptions } = require('./subscriptions');
 const { classify } = require('./smart');
 const { detectProvider, guessCustom, PROVIDERS } = require('./presets');
 const rules = require('./rules');
+const autoreply = require('./autoreply');
 
 const FOLDER_CHECK_MS = Number(process.env.BARID_FOLDER_CHECK_MS) || 20 * 1000;
 const FOLDER_WIDE_MS = 2 * 60 * 1000;
@@ -28,6 +29,7 @@ const COLORS = ['#E8703A', '#3B82F6', '#10B981', '#A855F7', '#EF4444', '#F59E0B'
 const DEFAULT_SETTINGS = {
   theme: 'system',
   look: 'barid',
+  autoReply: { on: false, since: null, start: null, end: null, subject: '', message: '', accountIds: [], onlyContacts: false, everyDays: 4 },
   palette: 'barid',
   density: 'comfortable',
   readingPane: 'right',
@@ -405,6 +407,14 @@ class MailService extends EventEmitter {
   settings() { return this.config.get('settings'); }
   setSettings(patch) {
     const next = { ...this.settings(), ...patch };
+    if (patch.autoReply) {
+      const was = autoreply.clean(this.settings().autoReply);
+      const ar = autoreply.clean({ ...was, ...patch.autoReply });
+      // only mail that arrives after you switch it on is answered
+      if (ar.on && (!was.on || !ar.since)) ar.since = Date.now();
+      if (!ar.on) ar.since = null;
+      next.autoReply = ar;
+    }
     if (patch.oauth) next.oauth = { ...this.settings().oauth, ...patch.oauth };
     this.config.set('settings', next);
     this.config.flush();
@@ -527,6 +537,7 @@ class MailService extends EventEmitter {
       if (bad.length) await this._moveTo(bad.map(m => m.id), '\\Junk').catch(() => {});
       const gone = await this._applyRules(accountId, fresh).catch(() => new Set());
       const removed = new Set([...gone, ...bad.map(m => m.id)]);
+      this._autoReply(accountId, fresh.filter(m => !removed.has(m.id))).catch(() => {});
       if (removed.size) return all.filter(m => !removed.has(m.id));
     }
     return all;
@@ -715,6 +726,48 @@ class MailService extends EventEmitter {
     // deleting is never silent
     if (toTrash) this.emit('rules-trashed', { count: toTrash });
     return gone;
+  }
+
+  /** Answer new email with your automatic reply, when it's on. Returns how many were sent. */
+  async _autoReply(accountId, fresh) {
+    const ar = this.settings().autoReply;
+    if (!fresh.length || !autoreply.isActive(ar)) return 0;
+    const cfg = this.config.get('accounts').find(a => a.id === accountId);
+    if (!cfg) return 0;
+    const own = [cfg.email, ...(cfg.aliases || [])];
+    const now = Date.now();
+    const log = autoreply.prune(this.config.get('autoReplied'), now);
+    const contacts = this.config.get('contacts') || {};
+    // one reply per sender per batch, and never a flood
+    const recent = Object.values(log).filter(t => now - t < 36e5).length;
+    let budget = Math.max(0, Math.min(20, 60 - recent));
+    const picked = new Map();
+    for (const m of fresh) {
+      const from = String((m.from || {}).address || '').toLowerCase();
+      if (picked.has(from)) continue;
+      const why = autoreply.skipReason(m, { ar, accountId, own, contacts, last: log[`${accountId}|${from}`], now });
+      if (!why) picked.set(from, m);
+    }
+    if (!picked.size) return 0;
+    const auth = await this._auth(cfg);
+    let sent = 0;
+    const to = [];
+    for (const [from, m] of picked) {
+      if (!budget--) break;
+      const mine = own.map(x => x.toLowerCase());
+      const addressed = [...(m.to || []), ...(m.cc || [])].map(x => String(x.address || '').toLowerCase()).find(x => mine.includes(x));
+      const mail = autoreply.buildReply(m, ar, { name: cfg.name, address: (cfg.aliases || []).map(x => x.toLowerCase()).includes(addressed) ? addressed : cfg.email });
+      try {
+        await smtp.send(cfg, auth, mail);
+        log[`${accountId}|${from}`] = Date.now();
+        to.push((m.from || {}).name || from);
+        sent++;
+      } catch { /* try again next time this sender writes */ }
+    }
+    this.config.set('autoReplied', log);
+    this.config.flush();
+    if (sent) this.emit('auto-replied', { count: sent, to });
+    return sent;
   }
 
   _pauseRules(list, seen) {
