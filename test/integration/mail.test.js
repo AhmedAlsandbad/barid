@@ -297,6 +297,15 @@ test('mail engine against a practice server', { skip: !dovecotAvailable() && 'do
     assert.deepStrictEqual(subjects, ['Second from Far', 'Tucked away']);
   });
 
+  await t.test('an email found by search opens, even from a folder that was never loaded', async () => {
+    const res = await svc.search('with:far@client.test');
+    const t1 = res.threads.find(x => res.messages[x.latestId].subject === 'Tucked away');
+    const msgs = await svc.openThread(t1.messageIds);
+    assert.strictEqual(msgs.length, 1, 'the message is there, not an empty reader');
+    assert.ok(!msgs[0].error, msgs[0].error);
+    assert.match(msgs[0].text || msgs[0].html, /zebracrossing/);
+  });
+
   await t.test('pictures load by themselves from people you have written to', async () => {
     assert.strictEqual(svc.person('sara@client.test').wrote, true, 'Sara got the quote earlier');
     assert.strictEqual(svc.person('sara@client.test').picturesAllowed, true);

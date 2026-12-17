@@ -70,6 +70,9 @@ export async function reloadAccounts() {
   S.accounts = await api.call('listAccounts');
   if (!S.accounts.length) { showWelcome(); renderAll(); return; }
   hideWelcome();
+  // every account's folders show open, like Outlook, unless you folded one away
+  const folded = new Set(S.settings.collapsedAccounts || []);
+  for (const a of S.accounts) if (!folded.has(a.id)) S.expanded.add(a.id);
   renderSidebar();
   for (const a of S.accounts) loadFolders(a.id);
   maybeTour();
@@ -310,6 +313,17 @@ function countBadge(key, n) {
 
 function renderSidebar() {
   const sb = $('sidebar');
+  if (!sb._menu) {
+    sb._menu = true;
+    sb.addEventListener('contextmenu', e => {
+      if (e.defaultPrevented || e.target.closest('input, textarea')) return;
+      e.preventDefault();
+      popover({ x: e.clientX, y: e.clientY }, [
+        { label: 'New folder…', icon: 'folderPlus', hint: '\u21e7N', run: () => newFolderDialog() },
+        { label: 'Rules…', icon: 'rules', run: () => openSettings('rules') }
+      ]);
+    });
+  }
   fill(sb, 
     h('div', { class: 'sidebar-top drag' }),
     h('button', { class: 'compose-btn', onclick: () => openCompose({ mode: 'new' }) }, icon('compose'), 'New message'),
@@ -322,7 +336,8 @@ function renderSidebar() {
         if (b.box === 'gatekeeper' && !(S.settings.gatekeeper && S.settings.gatekeeper.on) && !active) return null;
         const item = h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
           icon(b.icon), h('span', { class: 'label' }, b.label), count ? countBadge('box:' + b.box, count) : null);
-        return b.box === 'unread' ? [item, h('button', { class: 'nav-item new-folder', title: 'Make a folder (Shift+N)', onclick: () => newFolderDialog() }, icon('folderPlus'), h('span', { class: 'label' }, 'New folder'))] : item;
+        item.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); popover({ x: e.clientX, y: e.clientY }, [{ label: 'New folder…', icon: 'folderPlus', hint: '\u21e7N', run: () => newFolderDialog() }]); });
+        return item;
       }),
       (S.settings.snippets || []).length ? [
         h('h6', null, 'Snippets'),
@@ -374,7 +389,14 @@ function renderAccountNav(a) {
   return [
     h('button', {
       class: 'nav-item' + (open ? ' open' : ''), title: a.email,
-      onclick: () => { open ? S.expanded.delete(a.id) : S.expanded.add(a.id); if (!open && !S.folders[a.id]) loadFolders(a.id); renderSidebar(); }
+      onclick: () => {
+        open ? S.expanded.delete(a.id) : S.expanded.add(a.id);
+        if (!open && !S.folders[a.id]) loadFolders(a.id);
+        renderSidebar();
+        const folded = S.accounts.filter(x => !S.expanded.has(x.id)).map(x => x.id);
+        S.settings = { ...S.settings, collapsedAccounts: folded };
+        api.call('setSettings', { collapsedAccounts: folded }).catch(() => {});
+      }
     },
     icon('chevron', 'chev'), h('span', { class: 'dot', style: { background: a.color } }),
     h('span', { class: 'label' }, a.label || a.email),
@@ -454,7 +476,7 @@ function folderMenu(anchor, a, f) {
  * Make a folder: pick the account and where it goes, name it, done. When emails are passed,
  * they move into the new folder right away.
  */
-export async function newFolderDialog({ accountId, threads } = {}) {
+export async function newFolderDialog({ accountId, threads, onMade } = {}) {
   if (!S.accounts.length) return;
   if (document.querySelector('.folder-sheet')) return;
   let account = accountId || (threads && threads[0] && threads[0].accountId) || (S.view.kind === 'folder' && S.view.accountId) || S.accountFilter || S.accounts[0].id;
@@ -494,6 +516,7 @@ export async function newFolderDialog({ accountId, threads } = {}) {
       S.expanded.add(account);
       await loadFolders(account);
       renderSidebar();
+      if (onMade) { onMade(made); return; }
       if (threads && threads.length) {
         removeThreads(threads);
         try {
@@ -534,7 +557,7 @@ function renderSidebarFoot() {
   fill(foot, 
     h('button', { class: 'icon-btn', title: 'Settings (⌘,)', onclick: () => openSettings() }, icon('settings')),
     h('button', { class: 'icon-btn refresh-btn' + (S.loading || S.refreshingAll ? ' spinning' : ''), title: 'Check for new mail', onclick: () => refresh() }, icon('refresh')),
-    h('span', { class: 'sync-note' }, S.loading ? 'Checking mail…' : S.refreshingAll ? 'Updating every folder…' : (S.lastSync ? `Updated ${fmtDate(S.lastSync)}` : ''))
+    syncNote()
   );
   const u = S.update || {};
   if (u.state === 'ready') {
@@ -542,6 +565,21 @@ function renderSidebarFoot() {
   } else if (u.state === 'downloading') {
     foot.append(h('span', { class: 'update-pill quiet', title: 'Downloading the new version' }, `Updating ${Math.round((u.progress || 0) * 100)}%`));
   }
+}
+
+// what the bottom of the sidebar says while every folder is brought up to date, like Outlook's status bar
+function syncNote() {
+  const p = S.folderSync;
+  if (p && p.running && p.total) {
+    const pct = Math.round((p.done / p.total) * 100);
+    return h('span', { class: 'sync-note folders-sync', title: `Updating ${p.folder}` },
+      h('span', { class: 'sync-line', dir: 'auto' }, `Updating ${p.folder}\u2026 ${p.done + 1} of ${p.total}`),
+      h('span', { class: 'sync-bar' }, h('i', { style: { width: pct + '%' } })));
+  }
+  if (S.loading) return h('span', { class: 'sync-note' }, 'Checking mail\u2026');
+  if (S.refreshingAll) return h('span', { class: 'sync-note' }, 'Updating every folder\u2026');
+  if (p && !p.running && p.at && Date.now() - p.at < 60000) return h('span', { class: 'sync-note ok' }, icon('check'), 'All folders are up to date');
+  return h('span', { class: 'sync-note' }, S.lastSync ? `Updated ${fmtDate(S.lastSync)}` : '');
 }
 
 async function checkForUpdates() {
@@ -1108,7 +1146,7 @@ export async function openThread(t) {
   try {
     const msgs = await api.call('openThread', t.messageIds);
     if (S.selected !== t.id) return;
-    S.thread = msgs;
+    S.thread = msgs && msgs.length ? msgs : [{ error: "Couldn't open this email. Try again, or refresh the list." }];
     if (S.settings.markReadOnOpen && t.unread) {
       t.unread = 0;
       for (const id of t.messageIds) if (S.messages[id]) S.messages[id].flags.seen = true;
@@ -1253,6 +1291,7 @@ function messageCard(m, expanded) {
       h('div', { class: 'd-row' }, h('span', { class: 'd-k' }, 'Account'), h('span', { class: 'd-v' }, h('span', { class: 'dot', style: { background: a.color } }), ' ', a.email || '')));
   }
   if (expanded && m.unsubscribe) card._unsub = h('div', { class: 'unsub-bar' }, icon('unsubscribe'), h('span', { class: 'grow' }, 'This is a mailing list.'), h('button', { class: 'link-btn', onclick: () => unsubscribe(m) }, 'Unsubscribe'));
+  head.addEventListener('contextmenu', e => { e.preventDefault(); messageMenu({ x: e.clientX, y: e.clientY }, m, redraw); });
   card.appendChild(head);
   if (card._details) card.appendChild(card._details);
   if (card._unsub) card.appendChild(card._unsub);
@@ -1436,7 +1475,7 @@ function messageMenu(anchor, m, redraw) {
   popover(anchor, [
     ...(from.address ? [
       { label: `All email with ${displayName(from)}`, icon: 'user', run: () => showPerson(from) },
-      { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(from, m.accountId) },
+      { label: 'Rules', icon: 'rules', hint: '\u203a', run: () => rulesMenu(anchor, from, m.accountId) },
       { label: 'Copy sender address', icon: 'clip', run: () => navigator.clipboard.writeText(from.address).then(() => toast('Address copied')).catch(() => {}) },
       mine ? null : { label: blocked ? `Unblock ${from.address}` : 'Block this sender', icon: 'spam', run: () => toggleBlock(from.address) },
       '-'] : []),
@@ -1627,7 +1666,7 @@ function moreMenu(anchor, t) {
   const m = (S.thread || []).filter(x => !x.error).pop() || {};
   popover(anchor, [
     from ? { label: `All email with ${displayName(latest.from)}`, icon: 'user', run: () => showPerson(latest.from) } : null,
-    from ? { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(latest.from, t.accountId) } : null,
+    from ? { label: 'Rules', icon: 'rules', hint: '\u203a', run: () => rulesMenu(anchor, latest.from, t.accountId) } : null,
     from ? { label: blocked ? `Unblock ${from}` : `Block ${from}`, icon: 'spam', run: () => toggleBlock(from) } : null,
     { label: muted ? 'Unmute this conversation' : 'Mute this conversation', icon: 'clock', run: async () => {
       const list = S.settings.mutedThreads || [];
@@ -1678,7 +1717,7 @@ function rowMenu(anchor, t) {
     ...(many || !from.address ? [] : [
       '-',
       { label: `All email with ${displayName(from)}`, icon: 'user', run: () => showPerson(from) },
-      { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(from, t.accountId) },
+      { label: 'Rules', icon: 'rules', hint: '\u203a', run: () => rulesMenu(anchor, from, t.accountId) },
       mine ? null : { label: blocked ? `Unblock ${from.address}` : 'Block this sender', icon: 'spam', run: () => toggleBlock(from.address) }
     ])
   ].filter(Boolean), { width: 270 });
@@ -1688,6 +1727,33 @@ const sameAddress = (a, b) => String(a || '').trim().toLowerCase() === String(b 
 
 function makeRule(person, accountId) {
   openSettings('rules', null, { rule: { field: 'from', contains: person.address, accountId: accountId || '' } });
+}
+
+// Right-click › Rules, the way Outlook does it: one click to always move a sender's mail, or the full rule editor.
+function rulesMenu(anchor, person, accountId) {
+  const name = displayName(person) || person.address;
+  popover(anchor, [
+    { title: 'Rules' },
+    accountId ? { label: `Always move messages from ${name}…`, icon: 'move', run: () => quickMoveRule(anchor, person, accountId) } : null,
+    { label: 'Create rule…', icon: 'plus', run: () => makeRule(person, accountId) },
+    { label: 'Manage rules…', icon: 'rules', run: () => openSettings('rules') }
+  ].filter(Boolean), { width: 290 });
+}
+
+async function quickMoveRule(anchor, person, accountId) {
+  if (!S.folders[accountId]) await loadFolders(accountId);
+  const skip = new Set(['\\Inbox', '\\Drafts', '\\Sent', '\\Flagged', '\\All']);
+  const make = async folder => {
+    const rule = { id: Date.now().toString(36), field: 'from', contains: person.address, action: 'move', folder, accountId, enabled: true };
+    S.settings = await api.call('setSettings', { rules: [...(S.settings.rules || []), rule] });
+    let n = 0;
+    try { n = await api.call('runRuleNow', rule); } catch (err) { toast(cleanErr(err), { error: true }); }
+    toast(`Email from ${displayName(person) || person.address} now goes to ${folder}${n ? `. Moved ${n} from your inbox.` : '.'}`);
+    loadView({ silent: true });
+  };
+  const items = (S.folders[accountId] || []).filter(f => !skip.has(f.specialUse) && f.path !== 'INBOX')
+    .map(f => ({ label: folderLabel(f), icon: SPECIAL_ICON[f.specialUse] || 'folder', run: () => make(f.path) }));
+  popover(anchor, [{ title: 'Always move to' }, { label: 'New folder…', icon: 'folderPlus', run: () => newFolderDialog({ accountId, onMade: f => make(f.path) }) }, '-', ...items], { width: 260 });
 }
 
 async function toggleBlock(address) {
@@ -1726,7 +1792,6 @@ function personCard(count) {
       h('div', { class: 'pmeta' }, `${count} conversation${count === 1 ? '' : 's'}`, info.wrote ? ' · you have written to them' : '', info.blocked ? ' · blocked' : '')),
     h('div', { class: 'person-actions' },
       h('button', { class: 'btn small primary', title: `Write to ${name}`, onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), 'Email'),
-      h('button', { class: 'icon-btn', title: 'Make a rule for this sender', onclick: () => makeRule(p, '') }, icon('rules')),
       h('button', { class: 'icon-btn', title: 'Copy address', onclick: () => { navigator.clipboard.writeText(p.address).then(() => toast('Address copied')).catch(() => {}); } }, icon('clip')),
       h('button', { class: 'icon-btn', title: 'Close', onclick: clearSearch }, icon('x'))));
 }
@@ -1904,6 +1969,11 @@ async function boot() {
       if (f && (f.unseen !== c.unseen || f.total !== c.total)) { f.unseen = c.unseen; f.total = c.total; touched = true; }
     }
     if (touched) renderSidebar();
+  });
+  api.on('folders-progress', p => {
+    S.folderSync = p;
+    if (!p.running) { S.lastSync = p.at || Date.now(); for (const a of S.accounts) loadFolders(a.id); setTimeout(renderSidebarFoot, 61000); }
+    renderSidebarFoot();
   });
   api.on('settings', s => { applySettings(s); renderRows(); });
   api.on('account-status', st => {

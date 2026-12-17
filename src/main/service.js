@@ -144,6 +144,7 @@ class MailService extends EventEmitter {
     this.accounts = new Map();
     this.cache = new Map(); // accountId -> { [path]: { uidValidity, messages: {uid: summary} } }
     this.parsedCache = new Map(); // message id -> { parsed, at }
+    this.found = new Map(); // message id -> summary, for mail a search found outside the loaded folders
     this._cacheTimers = new Map();
     for (const cfg of this.config.get('accounts')) this._mount(cfg);
     this._snoozeTimer = setInterval(() => { this._wakeSnoozed().catch(() => {}); this._runOutbox().catch(() => {}); this._checkFollowUps().catch(() => {}); this._pollTracked().catch(() => {}); }, 30 * 1000);
@@ -476,7 +477,7 @@ class MailService extends EventEmitter {
   _findSummary(id) {
     const { accountId, path: folder, uid } = splitId(id);
     const c = this.cache.get(accountId);
-    return (c && c[folder] && c[folder].messages[uid]) || (this.config.get('snoozed')[id] || {}).summary || null;
+    return (c && c[folder] && c[folder].messages[uid]) || this.found.get(id) || (this.config.get('snoozed')[id] || {}).summary || null;
   }
 
   /**
@@ -614,17 +615,27 @@ class MailService extends EventEmitter {
     if (this._refreshingAll) return this._refreshingAll;
     this._refreshingAll = (async () => {
       let synced = 0;
+      // list every account's folders first, so the progress shown is out of the real total
+      const plan = [];
       for (const [id, acc] of [...this.accounts]) {
         if (acc.closed) continue;
         let folders;
         try { folders = await acc.listFolders(); } catch { continue; } // offline or signed out: skip this account
-        const wanted = folders.filter(f => f.specialUse !== '\\All').slice(0, REFRESH_ALL_MAX);
+        this.emit('folders-changed', folders.map(f => ({ accountId: id, path: f.path, unseen: f.unseen, total: f.total, inView: false })));
+        plan.push({ id, acc, folders, wanted: folders.filter(f => f.specialUse !== '\\All').slice(0, REFRESH_ALL_MAX) });
+      }
+      const total = plan.reduce((n, p) => n + p.wanted.length, 0);
+      let done = 0;
+      for (const { id, acc, folders, wanted } of plan) {
         for (const f of wanted) {
           if (!this.accounts.has(id) || acc.closed) break;
+          this.emit('folders-progress', { running: true, done, total, accountId: id, folder: f.name || f.path });
           try { await this._syncFolder(id, f.path, 100); synced++; } catch { /* a folder the server won't open: skip it */ }
+          done++;
         }
         this.emit('folders-changed', folders.map(f => ({ accountId: id, path: f.path, unseen: f.unseen, total: f.total, inView: false })));
       }
+      this.emit('folders-progress', { running: false, done, total, at: Date.now() });
       // note where every folder stands now, so the regular checks only report what changes next
       await this._checkFolders({ wide: true }).catch(() => {});
       this.emit('changed', {});
@@ -975,7 +986,13 @@ class MailService extends EventEmitter {
     }));
     const messages = lists.flat();
     const map = {};
-    for (const m of messages) map[m.id] = m;
+    for (const m of messages) {
+      map[m.id] = m;
+      // remember what search found, so opening it works even when its folder (like All Mail) isn't loaded
+      this.found.delete(m.id);
+      this.found.set(m.id, m);
+    }
+    while (this.found.size > 3000) this.found.delete(this.found.keys().next().value);
     return { threads: groupThreads(messages), messages: map, errors };
   }
 
@@ -1077,7 +1094,8 @@ class MailService extends EventEmitter {
 
   /** Every message in a conversation, oldest first. Gmail also pulls your own replies from All Mail. */
   async openThread(messageIds) {
-    const summaries = messageIds.map(id => this._findSummary(id)).filter(Boolean);
+    // a message we have no summary for still opens: its id says where it lives
+    const summaries = messageIds.map(id => this._findSummary(id) || { id, ...splitId(id), date: 0 });
     let extra = [];
     const first = summaries[0];
     if (first && first.gmThreadId) {

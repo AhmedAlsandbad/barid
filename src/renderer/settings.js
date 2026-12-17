@@ -120,7 +120,68 @@ export function hideWelcome() {
 
 // ------------------------------------------------------------ add account
 
+const SAMPLE = { gmail: 'you@gmail.com', outlook: 'you@outlook.com', office365: 'you@example.com', icloud: 'you@icloud.com', yahoo: 'you@yahoo.com', other: 'you@example.com' };
+const ONE_CLICK = { gmail: 'google', outlook: 'microsoft', yahoo: 'yahoo' };
+
+/** Sign in through the browser and add the account. Barid comes back to the front by itself. */
+async function browserSignIn(kind, provider, loginHint = '', name = '') {
+  const res = await api.call('oauthSignIn', kind, loginHint);
+  return api.call('addAccount', { email: res.email || loginHint, name, provider, oauthToken: res.token });
+}
+
+async function accountAdded(acc) {
+  hideWelcome();
+  await reloadAccounts();
+  loadView();
+  toast(`${acc.email} added. Getting your mail\u2026`);
+}
+
+/**
+ * Add account from the sidebar or the menu: pick a provider first. Gmail, Outlook and Yahoo
+ * open the browser straight away; the rest go to the form.
+ */
+function providerPicker() {
+  const err = h('div', { class: 'err-text' });
+  const ui = sheet('Add an account', h('div', { class: 'pane picker', style: { padding: '4px 24px 20px', overflowY: 'auto' } },
+    h('p', { class: 'sub' }, 'Gmail, Outlook and Yahoo sign you in through your browser, then bring you right back here. No passwords to type.'),
+    h('div', { class: 'providers one-click' }, TILES.map(t => {
+      const kind = ONE_CLICK[t.key];
+      const hint = kind ? 'Sign in with your browser' : TILE_HINTS[t.key];
+      const btn = h('button', { class: 'provider', 'data-provider': t.key },
+        h('span', { class: 'pmark', style: { background: t.color }, innerHTML: t.svg }),
+        h('span', { class: 'ptext' }, h('b', null, t.name), h('small', null, hint)),
+        kind ? icon('external') : icon('chevron'));
+      btn.onclick = async () => {
+        if (!kind) { ui.close(); openAddAccount(t.key); return; }
+        err.textContent = '';
+        const g = await api.call('guessSettings', SAMPLE[t.key]).catch(() => null);
+        if (!g || !(g.oauthReady && g.oauthReady[kind])) { ui.close(); openAddAccount(t.key); return; }
+        const small = btn.querySelector('small');
+        btn.classList.add('busy');
+        ui.box.querySelectorAll('.provider').forEach(b => { b.disabled = true; });
+        fill(small, h('span', { class: 'spinner' }), 'Waiting for your browser\u2026');
+        try {
+          const acc = await browserSignIn(kind, g.provider);
+          ui.close();
+          accountAdded(acc);
+        } catch (e) {
+          err.textContent = cleanErr(e);
+          btn.classList.remove('busy');
+          ui.box.querySelectorAll('.provider').forEach(b => { b.disabled = false; });
+          fill(small, hint);
+        }
+      };
+      return btn;
+    })),
+    err,
+    h('div', { class: 'picker-foot' },
+      h('button', { class: 'link-btn', onclick: () => { ui.close(); openAddAccount('email'); } }, 'Use an email address and password instead'))
+  ), { cls: 'add-account' });
+}
+
 export function openAddAccount(providerKey) {
+  if (!providerKey) { providerPicker(); return; }
+  if (providerKey === 'email') providerKey = null;
   const tileKey = providerKey && providerKey !== 'other' ? providerKey : null;
   let guess = null;
   let showAdvanced = providerKey === 'other';
@@ -184,9 +245,7 @@ export function openAddAccount(providerKey) {
         err.textContent = '';
         spinBtn(btn, true, 'Waiting for your browser\u2026');
         try {
-          const res = await api.call('oauthSignIn', kind, email.value.trim());
-          const acc = await api.call('addAccount', { email: res.email || email.value.trim(), name: name.value.trim(), provider: g.provider, oauthToken: res.token });
-          done(acc);
+          done(await browserSignIn(kind, g.provider, email.value.trim(), name.value.trim()));
         } catch (e) { err.textContent = cleanErr(e); spinBtn(btn, false, label); }
       };
       return h('div', null, btn,
@@ -218,12 +277,12 @@ export function openAddAccount(providerKey) {
 
   async function done(acc) {
     ui.close();
-    hideWelcome();
-    await reloadAccounts();
-    loadView();
-    toast(`${acc.email} added. Getting your mail…`);
+    accountAdded(acc);
   }
 
+  // the browser sign-in button shows up while you type, as soon as the address is a Gmail, Outlook or Yahoo one
+  let typing = null;
+  email.addEventListener('input', () => { clearTimeout(typing); if (isEmail(email.value.trim())) typing = setTimeout(fillGuess, 350); });
   email.addEventListener('change', fillGuess);
   email.addEventListener('blur', fillGuess);
   email.addEventListener('keydown', e => { if (e.key === 'Enter') { fillGuess(); pass.focus(); } });

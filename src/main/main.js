@@ -277,6 +277,7 @@ function wireService() {
     send('folders-changed', list);
     if (list.some(c => c.inView)) send('mail-changed', { fromServer: true });
   });
+  service.on('folders-progress', p => send('folders-progress', p));
   service.on('settings', s => { webApps.setCustomApps(s.customApps); applyTheme(); send('settings', s); syncTray(); applyLoginItem(s); });
   service.on('unread', () => countUnread());
   service.on('snooze-woke', list => {

@@ -812,3 +812,11 @@ body.solo .reader .toolbar { padding-left: 84px; }
 .chip.save-search svg, .chip.saved-chip svg { width: 13px; height: 13px; }
 .chip.saved-chip { color: var(--muted); border-style: dashed; cursor: default; }
 .nav-item.saved-search .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Outlook-style status at the bottom of the sidebar while every folder updates */
+.sync-note.folders-sync { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0; }
+.sync-note .sync-line { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sync-note .sync-bar { width: 100%; max-width: 140px; height: 3px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.sync-note .sync-bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width .35s ease; }
+.sync-note.ok { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; color: var(--muted); }
+.sync-note.ok svg { width: 12px; height: 12px; color: #2f9e6b; }

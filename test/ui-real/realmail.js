@@ -203,6 +203,10 @@ async function until(what, fn, ms = 15000) {
     await refreshBtn.click();
     check(await until('refresh finishes', async () => !(await win.locator('.list-head .spinning, #loadingBar:not(.hidden)').count()), 15000).catch(() => false), 'Check for new mail finishes');
 
+    check(await until('account folders shown open', async () => win.locator('.nav-item.sub', { hasText: 'Archive' }).count()).catch(() => false), 'every folder of the account shows in the sidebar without clicking, like Outlook');
+    check(await until('all folders updated', async () => win.locator('#sidebarFoot .sync-note', { hasText: /All folders are up to date|Updating/ }).count(), 20000).catch(() => false), 'the bottom of the sidebar shows folders updating, then up to date');
+    await shot('real-folders');
+
     console.log('Pull to refresh');
     await win.evaluate(() => {
       window.__sawBusy = false;
@@ -283,7 +287,7 @@ async function until(what, fn, ms = 15000) {
     check(await until('read state flipped on the server', async () => (await has('INBOX', 'Your order shipped')).seen === !seenNow).catch(() => false), 'the read / unread button on a row changes it on the server');
 
     await row('Your order shipped').click({ button: 'right' });
-    await until('row menu opens', async () => win.locator('.popover button', { hasText: 'Make a rule' }).count());
+    await until('row menu opens', async () => win.locator('.popover button', { hasText: 'Rules' }).count());
     await shot('real-row-menu');
     await win.locator('.popover button').filter({ has: win.locator('span', { hasText: /^Star$/ }) }).click();
     check(await until('starred from the menu', async () => (await has('INBOX', 'Your order shipped')).flagged).catch(() => false), 'Star from the right-click menu stars it on the server');
@@ -295,10 +299,13 @@ async function until(what, fn, ms = 15000) {
 
     console.log('Make a rule from an email');
     await row('Quote request').click({ button: 'right' });
-    await win.locator('.popover button', { hasText: 'Make a rule' }).click();
+    await win.locator('.popover button', { hasText: 'Rules' }).click();
+    check(await until('rules submenu', async () => win.locator('.popover button', { hasText: 'Always move messages from' }).count()).catch(() => false), 'right-click › Rules offers Always move messages from…, like Outlook');
+    await shot('real-rules-menu');
+    await win.locator('.popover button', { hasText: 'Create rule' }).click();
     await until('rules open', async () => win.locator('.settings .rule-form').count());
     const ruleText = await win.locator('.settings .rule-form input.input').first().inputValue();
-    check(ruleText === 'sara@client.test', 'Make a rule opens Rules with the sender already filled in');
+    check(ruleText === 'sara@client.test', 'Rules › Create rule opens Rules with the sender already filled in');
     await shot('real-rule');
     await win.keyboard.press('Escape');
     await until('settings closed', async () => !(await win.locator('.settings').count()), 5000).catch(() => {});
@@ -318,6 +325,8 @@ async function until(what, fn, ms = 15000) {
     check(await until('person card shows', async () => win.locator('.person-card', { hasText: 'sara@client.test' }).count()).catch(() => false), 'clicking the sender shows their card');
     check(await until('their mail in every folder', async () => (await rowCount('Filed elsewhere')) && (await rowCount('Quote request'))).catch(() => false), 'it lists their mail from every folder, not only the inbox');
     check(!(await rowCount('Fresh one')), 'and nobody else\'s mail');
+    await row('Filed elsewhere').click();
+    check(await until('found email opens', async () => (await win.locator('#reader .msg .msg-body').count()) && /Archived by another device/.test(await win.locator('#reader iframe.mail-frame').first().contentFrame().locator('body').innerText().catch(() => ''))).catch(() => false), 'an email opened from their card shows its message, not an empty reader');
     await shot('real-person');
     await win.locator('.person-card [title="Close"]').click();
     check(await until('back to the inbox', async () => !(await win.locator('.person-card').count()) && (await rowCount('Quote request'))).catch(() => false), 'closing the card goes back to the inbox');
@@ -353,7 +362,12 @@ async function until(what, fn, ms = 15000) {
     console.log('Make folders');
     check(!(await win.locator('.nav-item', { hasText: /^VIP/ }).count()), 'there is no VIP in the sidebar any more');
     check(!(await win.locator('.nav-item.app-item', { hasText: 'Slack' }).count()), 'Slack is not in the apps list');
-    await win.locator('.nav-item.new-folder').click();
+    check(!(await win.locator('.nav-item.new-folder').count()), 'New folder is not a button in the sidebar any more');
+    const sidebarNewFolder = async () => {
+      await win.locator('.nav-item', { hasText: 'Inbox' }).first().click({ button: 'right' });
+      await win.locator('.popover button', { hasText: 'New folder' }).click();
+    };
+    await sidebarNewFolder();
     await until('new folder window', async () => win.locator('.folder-sheet input.input').count(), 5000);
     await win.locator('.folder-sheet input.input').fill('Clients');
     await shot('real-new-folder');
@@ -361,7 +375,7 @@ async function until(what, fn, ms = 15000) {
     const folderOnServer = async name => (await seeder.list()).some(f => f.path === name || f.name === name);
     check(await until('folder made on the server', async () => folderOnServer('Clients')).catch(() => false), 'New folder makes the folder on the server');
     check(await until('folder in favourites', async () => win.locator('.nav-item', { hasText: 'Clients' }).count()).catch(() => false), 'and it shows in the sidebar straight away');
-    await win.locator('.nav-item.new-folder').click();
+    await sidebarNewFolder();
     await until('new folder window again', async () => win.locator('.folder-sheet input.input').count(), 5000);
     await win.locator('.folder-sheet input.input').fill('clients');
     await win.locator('.folder-sheet button[type=submit]').click();
