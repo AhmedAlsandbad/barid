@@ -121,7 +121,14 @@ class DemoService extends EventEmitter {
   suggestContacts(q) { return [{ name: 'Sara Haddad', address: 'sara@client.ae' }, { name: 'Lina Mostafa', address: 'lina@studio.co' }].filter(c => (c.name + c.address).toLowerCase().includes(String(q).toLowerCase())); }
   async folders(accountId) {
     const base = [['INBOX', 'Inbox', '\\Inbox', 3], ['Archive', 'Archive', '\\Archive', 0], ['Sent', 'Sent', '\\Sent', 0], ['Drafts', 'Drafts', '\\Drafts', 0], ['Junk', 'Junk', '\\Junk', 0], ['Trash', 'Trash', '\\Trash', 0], ['Clients', 'Clients', null, 2], ['Receipts', 'Receipts', null, 0]];
-    return base.map(([p, name, specialUse, unseen]) => ({ path: p, name, specialUse, unseen: accountId === 'w' || p !== 'Clients' ? unseen : 0, total: 10, depth: 0 }));
+    // counts come from the demo's own mail, so the sidebar and the Today panel agree with the list
+    const mine = this.msgs.filter(m => m.accountId === accountId);
+    const real = path => mine.filter(m => m.path === path);
+    return base.map(([p, name, specialUse, unseen]) => {
+      const list = real(p);
+      const fake = accountId === 'w' || p !== 'Clients' ? unseen : 0;
+      return { path: p, name, specialUse, unseen: list.length ? list.filter(m => !m.flags.seen).length : fake, total: list.length || (specialUse === '\\Drafts' ? 0 : 10), depth: 0 };
+    });
   }
   _strip(m) { const { _body, _attach, ...rest } = m; return rest; }
   setActiveView() { /* the demo has no server to watch */ }

@@ -289,19 +289,34 @@ export function announce(text, { assertive = false } = {}) {
 /** The newest message on screen that can still be taken back with ⌘Z. */
 export function undoToast() {
   const box = document.getElementById('toasts');
-  return box ? [...box.querySelectorAll('.toast button.undo')].pop() || null : null;
+  return box ? [...box.querySelectorAll('.toast:not(.leaving) button.undo')].pop() || null : null;
+}
+
+const lessMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Take a toast away. It shrinks out over a moment so the ones under it slide up instead of jumping. */
+export function dismissToast(el) {
+  if (!el || !el.isConnected || el.classList.contains('leaving')) return;
+  clearTimeout(el.timer);
+  if (lessMotion()) { el.remove(); return; }
+  el.style.maxHeight = el.offsetHeight + 'px';
+  el.classList.add('leaving');
+  el.addEventListener('animationend', () => el.remove(), { once: true });
+  setTimeout(() => el.remove(), 400); // in case the animation never runs
 }
 
 export function toast(text, { error = false, action, onAction, ms = 4000, spoken } = {}) {
   const box = document.getElementById('toasts');
   const el = h('div', { class: 'toast' + (error ? ' err' : '') }, h('span', null, text),
-    action ? h('button', { class: action === 'Undo' ? 'undo' : null, onclick: () => { onAction && onAction(); el.remove(); announce(action === 'Undo' ? 'Undone.' : ''); } }, action) : null);
+    action ? h('button', { class: action === 'Undo' ? 'undo' : null, onclick: () => { onAction && onAction(); dismissToast(el); announce(action === 'Undo' ? 'Undone.' : ''); } }, action) : null);
   box.appendChild(el);
   // keep the pile short: the oldest messages make way for new ones
-  while (box.children.length > 3) { clearTimeout(box.firstChild.timer); box.firstChild.remove(); }
-  el.timer = setTimeout(() => el.remove(), error ? Math.max(ms, 7000) : ms);
+  const shown = () => [...box.children].filter(x => !x.classList.contains('leaving'));
+  while (shown().length > 3) dismissToast(shown()[0]);
+  el.timer = setTimeout(() => dismissToast(el), error ? Math.max(ms, 7000) : ms);
   // the screen shows a countdown; VoiceOver hears it once, with how to take it back
   el.setText = t => { el.firstChild.textContent = t; };
+  el.close = () => dismissToast(el);
   announce((spoken || text) + (action === 'Undo' ? '. Press Command Z to undo.' : ''), { assertive: error });
   return el;
 }

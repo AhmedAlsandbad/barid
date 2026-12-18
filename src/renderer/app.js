@@ -76,6 +76,7 @@ export async function reloadAccounts() {
   const folded = new Set(S.settings.collapsedAccounts || []);
   for (const a of S.accounts) if (!folded.has(a.id)) S.expanded.add(a.id);
   renderSidebar();
+  refreshToday();
   for (const a of S.accounts) loadFolders(a.id);
   maybeTour();
 }
@@ -100,6 +101,12 @@ async function loadFolders(accountId) {
     S.status[accountId] = { state: 'error', error: cleanErr(err) };
   }
   renderSidebar();
+  refreshToday();
+}
+
+// the Today panel follows the counts while nothing is open
+function refreshToday() {
+  if (!currentThread() && S.multi.size <= 1 && document.querySelector('#reader .today, #reader .reader-empty')) renderReader();
 }
 
 export function cleanErr(err) {
@@ -165,6 +172,7 @@ function applyResult(res) {
   S.errors = res.errors || [];
   for (const e of S.errors) S.status[e.accountId] = { state: 'error', error: e.error };
   if (S.view.kind === 'unified' && S.view.box === 'inbox') S.inboxUnread = S.threads.reduce((n, t) => n + (t.unread ? 1 : 0), 0);
+  refreshToday();
   if (S.selected && !S.threads.find(t => t.id === S.selected)) {
     // the conversation got a new id (new reply) — follow it by its messages
     const prev = S.threadFor;
@@ -1514,8 +1522,9 @@ function renderReader(loading = false) {
   }
   const t = currentThread();
   if (!t) {
+    if (S.accounts.length) { const again = !!r.querySelector('.today'); fill(r, h('div', { class: 'toolbar drag' }), todayPanel(!again)); return; }
     fill(r, h('div', { class: 'toolbar drag' }), h('div', { class: 'reader-empty' }, logo(),
-      h('b', null, S.accounts.length ? 'No message selected' : 'Welcome to Barid'),
+      h('b', null, 'Welcome to Barid'),
       h('span', { class: 'kbd-hint' }, 'Press ', h('kbd', null, 'C'), ' to write, ', h('kbd', null, 'J'), ' ', h('kbd', null, 'K'), ' to move, ', h('kbd', null, '?'), ' for all shortcuts')));
     return;
   }
@@ -1561,7 +1570,8 @@ function renderReader(loading = false) {
   else {
     const n = S.thread.length;
     const newestFirst = S.settings.newestFirst !== false && n > 1;
-    const quick = h('div', { class: 'quick-reply' + (newestFirst ? ' top' : ''), onclick: () => reply('reply') }, icon('reply'),
+    const quick = h('div', { class: 'quick-reply' + (newestFirst ? ' top' : ''), role: 'button', tabindex: '0', onclick: () => reply('reply'),
+      onkeydown: e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); reply('reply'); } } }, icon('reply'),
       h('span', { class: 'grow' }, `Reply to ${displayName(S.thread[n - 1]?.from) || 'sender'}…`),
       h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); reply('replyAll'); } }, 'Reply all'),
       h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); reply('forward'); } }, 'Forward'));
@@ -1571,6 +1581,47 @@ function renderReader(loading = false) {
     else { cards.forEach(c => body.appendChild(c)); body.appendChild(quick); }
   }
   fill(r, tb, body);
+}
+
+// What the reading pane shows before an email is picked: today at a glance, per account
+function todayCounts(a) {
+  const folders = S.folders[a.id] || [];
+  const inbox = folders.find(f => f.specialUse === '\\Inbox');
+  const drafts = folders.find(f => f.specialUse === '\\Drafts');
+  const listed = S.view.kind === 'unified' && S.view.box === 'inbox' ? S.threads.filter(t => t.accountId === a.id && t.unread).length : 0;
+  return { unread: inbox ? inbox.unseen || 0 : listed, drafts: drafts ? drafts.total || 0 : 0, inbox, draftsFolder: drafts };
+}
+
+function todayPanel(enter = true) {
+  const now = new Date();
+  const hour = now.getHours();
+  const hello = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const rows = S.accounts.map(a => ({ a, ...todayCounts(a) }));
+  const unread = rows.reduce((n, x) => n + x.unread, 0);
+  const drafts = rows.reduce((n, x) => n + x.drafts, 0);
+  const firstUnread = S.threads.find(t => t.unread);
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const open = (a, f, box) => f ? setView({ kind: 'folder', accountId: a.id, path: f.path, name: f.name }) : setView({ kind: 'unified', box });
+  const tile = (label, n, ic, run, hint) => h('button', { class: 'today-tile', onclick: run, title: hint, 'aria-label': `${label}: ${n}` },
+    h('span', { class: 'tt-icon' }, icon(ic)), h('span', { class: 'tt-num' }, n), h('span', { class: 'tt-label' }, label));
+  return h('section', { class: 'today' + (enter ? ' enter' : ''), 'aria-label': 'Today' },
+    h('div', { class: 'today-head' },
+      h('div', { class: 'today-date' }, now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })),
+      h('h2', null, hello),
+      h('p', { class: 'today-sum' }, unread ? `${plural(unread, 'unread email', 'unread emails')} across ${plural(rows.length, 'account', 'accounts')}.` : 'You are all caught up.')),
+    h('div', { class: 'today-tiles' },
+      tile('Unread', unread, 'unread', () => setView({ kind: 'unified', box: 'unread' }), 'Show unread mail from every account'),
+      tile('Drafts', drafts, 'draft', () => setView({ kind: 'unified', box: 'drafts' }), 'Show your drafts'),
+      S.scheduled.length ? tile('Scheduled', S.scheduled.length, 'clock', () => setView({ kind: 'unified', box: 'scheduled' }), 'Mail waiting to be sent later') : null),
+    h('div', { class: 'today-accts', role: 'list' }, rows.map(x => h('div', { class: 'today-acct', role: 'listitem' },
+      h('span', { class: 'dot', style: { background: x.a.color } }),
+      h('span', { class: 'ta-name', title: x.a.email }, x.a.label || x.a.email),
+      h('button', { class: 'ta-count' + (x.unread ? ' has' : ''), title: `Open ${x.a.label || x.a.email} inbox`, onclick: () => open(x.a, x.inbox, 'inbox') }, plural(x.unread, 'unread', 'unread')),
+      h('button', { class: 'ta-count', title: `Open ${x.a.label || x.a.email} drafts`, onclick: () => open(x.a, x.draftsFolder, 'drafts') }, plural(x.drafts, 'draft', 'drafts'))))),
+    h('div', { class: 'today-actions' },
+      firstUnread ? h('button', { class: 'btn primary', onclick: () => openThread(firstUnread) }, icon('mailOpen'), 'Read the newest unread') : null,
+      h('button', { class: 'btn', onclick: () => openCompose({ mode: 'new' }) }, icon('compose'), 'New message')),
+    h('span', { class: 'kbd-hint' }, 'Press ', h('kbd', null, 'C'), ' to write, ', h('kbd', null, 'J'), ' ', h('kbd', null, 'K'), ' to move, ', h('kbd', null, '?'), ' for all shortcuts'));
 }
 
 function messageCard(m, expanded) {
@@ -1658,11 +1709,14 @@ function messageCard(m, expanded) {
       const canPreview = att => previewable(att.filename, att.contentType);
       const previewList = m.attachments.filter(canPreview);
       bodyEl.appendChild(h('div', { class: 'atts' }, m.attachments.map(att => h('div', {
-        class: 'att' + (canPreview(att) ? ' can-preview' : ''), title: canPreview(att) ? `Preview ${att.filename}` : att.filename,
-        onclick: e => { if (!e.target.closest('button') && canPreview(att)) quickLook(m, previewList, previewList.indexOf(att)); }
+        class: 'att' + (canPreview(att) ? ' can-preview' : ''), title: att.filename,
+        // reachable with Tab: the whole name shows while it has focus, and Enter or Space previews it
+        tabindex: '0', role: 'group', 'aria-label': `${att.filename}, ${fmtSize(att.size)}`,
+        onclick: e => { if (!e.target.closest('button') && canPreview(att)) quickLook(m, previewList, previewList.indexOf(att)); },
+        onkeydown: e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget && canPreview(att)) { e.preventDefault(); quickLook(m, previewList, previewList.indexOf(att)); } }
       },
         h('div', { class: 'ext', style: { background: extColor(att.filename) } }, (att.filename.split('.').pop() || '').slice(0, 4)),
-        h('div', { class: 'meta' }, h('div', { class: 'fn', title: att.filename }, att.filename), h('div', { class: 'sz' }, fmtSize(att.size))),
+        h('div', { class: 'meta' }, h('div', { class: 'fn', dir: 'auto' }, att.filename), h('div', { class: 'sz' }, fmtSize(att.size))),
         canPreview(att)
           ? h('button', { class: 'icon-btn', title: 'Preview', onclick: () => quickLook(m, previewList, previewList.indexOf(att)) }, icon('eye'))
           : null,
@@ -2356,7 +2410,16 @@ darkQuery.addEventListener('change', () => { paintTheme(); if (S.thread) renderR
 
 export function paintTheme() {
   const s = S.settings;
-  applyTheme(s.palette, isDark(), { accent: s.accentColor, backdrop: s.backdrop, font: s.font, backdropImage: S.backdropImage });
+  const dark = isDark();
+  const paint = () => applyTheme(s.palette, dark, { accent: s.accentColor, backdrop: s.backdrop, font: s.font, backdropImage: S.backdropImage });
+  // switching between light and dark crossfades in about 180ms; with Reduce motion on it just switches
+  const was = document.documentElement.dataset.mode;
+  const flips = was && was !== (dark ? 'dark' : 'light');
+  if (flips && document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches && document.visibilityState === 'visible') {
+    const vt = document.startViewTransition(() => { paint(); if (S.thread && $('reader')) renderReader(); });
+    // a second switch while one is fading just skips the first fade; that's fine, not an error
+    for (const p of [vt.ready, vt.finished, vt.updateCallbackDone]) p.catch(() => {});
+  } else paint();
 }
 
 function renderAll() { renderSidebar(); renderList(); renderReader(); }
@@ -2397,7 +2460,7 @@ async function boot() {
       const f = (S.folders[c.accountId] || []).find(x => x.path === c.path);
       if (f && (f.unseen !== c.unseen || f.total !== c.total)) { f.unseen = c.unseen; f.total = c.total; touched = true; }
     }
-    if (touched) renderSidebar();
+    if (touched) { renderSidebar(); refreshToday(); }
   });
   api.on('folders-progress', p => {
     S.folderSync = p;

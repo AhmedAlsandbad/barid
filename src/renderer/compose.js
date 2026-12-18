@@ -463,7 +463,7 @@ export function openCompose(opts = {}) {
       const tick = setInterval(() => {
         left -= 1;
         if (left > 0) { t.setText(`Sending in ${left}s…`); return; }
-        clearInterval(tick); t.remove(); clearTimeout(t.timer);
+        clearInterval(tick); t.close();
         reallySend(true);
       }, 1000);
       return;

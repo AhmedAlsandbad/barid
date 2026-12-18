@@ -162,12 +162,16 @@ body.no-avatars .row .avatar { display: none; }
 .row .badges .star { color: var(--star); }
 .count-pill { font-size: 11px; color: var(--muted); border: 1px solid var(--border-strong); border-radius: 6px; padding: 0 5px; line-height: 16px; font-weight: 500; }
 .row .acct-tag { font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; margin-right: 6px; }
+/* hover buttons sit on the name line, where the time and badges were, so the preview stays readable */
 .row .hover-actions {
-  position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: none; gap: 2px; padding: 3px;
-  background: var(--raised); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 2px 10px rgba(0,0,0,.08);
+  position: absolute; right: 8px; top: calc(var(--row-pad) - 5px); display: none; gap: 1px; padding: 2px;
+  background: var(--raised); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.07);
 }
-.row:hover .hover-actions { display: flex; }
-.row .hover-actions .icon-btn { width: 26px; height: 26px; }
+.row:hover .hover-actions { display: flex; animation: actsIn .12s ease-out; }
+.row:hover .top { padding-right: 124px; }
+.row:hover .top .when, .row:hover .top .badges { display: none; }
+.row .hover-actions .icon-btn { width: 24px; height: 24px; }
+@keyframes actsIn { from { opacity: 0; transform: translateX(4px); } }
 .row .snz { color: var(--accent-strong); font-size: 11.5px; font-weight: 600; }
 .empty { padding: 60px 30px; text-align: center; color: var(--muted); }
 .empty svg { width: 46px; height: 46px; opacity: .35; margin-bottom: 10px; }
@@ -206,18 +210,22 @@ body.no-avatars .row .avatar { display: none; }
 .link-btn { border: 0; background: none; color: var(--accent-strong); cursor: pointer; padding: 2px 4px; font-weight: 600; font-size: 12px; }
 .atts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .att {
-  display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; min-width: 200px; max-width: 280px;
+  display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; min-width: 200px; max-width: 340px;
   background: var(--panel);
 }
 .att .ext { width: 32px; height: 32px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: #fff; text-transform: uppercase; flex: none; }
 .att .meta { flex: 1; min-width: 0; }
 .att .fn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+/* the whole file name while the pointer or the keyboard is on it */
+.att:hover .fn, .att:focus-within .fn { white-space: normal; overflow-wrap: anywhere; }
+.att:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .att .sz { color: var(--muted); font-size: 11.5px; }
 .quick-reply {
   display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--muted);
   cursor: text; background: var(--raised); margin-top: 6px;
 }
 .quick-reply:hover { border-color: var(--border-strong); }
+.quick-reply:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .quick-reply .grow { flex: 1; }
 .reader-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--faint); gap: 8px; }
 .reader-empty .logo { width: 72px; height: 72px; opacity: .9; }
@@ -425,8 +433,8 @@ body.pane-off .back-btn { display: inline-flex; }
 .row { transition: background-color .12s ease; content-visibility: auto; contain-intrinsic-size: auto 84px; }
 .row.leaving { overflow: hidden; animation: leave .19s ease-in forwards; pointer-events: none; }
 @keyframes leave { 40% { opacity: 0; transform: translateX(24px); } to { opacity: 0; transform: translateX(24px); height: 0; padding-top: 0; padding-bottom: 0; border-bottom-width: 0; } }
-.read-scroll.enter { animation: readerIn .18s ease-out; }
-@keyframes readerIn { from { opacity: 0; transform: translateY(4px); } }
+.read-scroll.enter { animation: readerIn .16s cubic-bezier(.2,.8,.2,1); }
+@keyframes readerIn { from { opacity: 0; transform: translateY(6px); } }
 .popover { animation: popIn .12s ease-out; transform-origin: top left; }
 @keyframes popIn { from { opacity: 0; transform: scale(.97) translateY(-3px); } }
 .nav-item, .btn, .icon-btn, .chip, .theme-card, .layout-card { transition: background-color .12s ease, color .12s ease, border-color .12s ease, box-shadow .12s ease, transform .08s ease; }
@@ -1013,10 +1021,6 @@ body.look-outlook .person-card, body.look-outlook .person-card .pact { border-ra
 .list-enter .row:nth-child(13) { animation-delay: 286ms; }
 .list-enter .row:nth-child(14) { animation-delay: 308ms; }
 @keyframes rowIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.read-scroll.enter .msg { animation: cardRise .3s cubic-bezier(.2,.8,.2,1) both; }
-.read-scroll.enter .msg:nth-child(3) { animation-delay: 40ms; }
-.read-scroll.enter .msg:nth-child(4) { animation-delay: 80ms; }
-@keyframes cardRise { from { opacity: 0; transform: translateY(10px) scale(.995); } to { opacity: 1; transform: none; } }
 .compose-btn { transition: background-color .15s ease, box-shadow .2s ease, transform .15s ease; }
 .compose-btn:hover { transform: translateY(-1px); box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 35%, transparent); }
 .nav-item.active { animation: navPick .22s ease-out; }
@@ -1155,3 +1159,39 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
 @media (prefers-reduced-motion: reduce) { mark.hit, .search-suggest .sg-row, .scope-switch button { animation: none !important; transition: none !important; } }
 .search-panel .sp-presets { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
 .search-panel .sp-presets .chip { font-size: 11.5px; padding: 2px 8px; }
+
+/* ---------- Today: what the reading pane shows before an email is picked ---------- */
+.today { flex: 1; overflow-y: auto; padding: 48px 48px 32px; display: flex; flex-direction: column; gap: 22px; max-width: 640px; width: 100%; margin: 0 auto; }
+.today.enter { animation: readerIn .16s cubic-bezier(.2,.8,.2,1); }
+.today-date { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent-strong); }
+.today h2 { margin: 4px 0 2px; font-size: 24px; font-weight: 700; letter-spacing: -.01em; }
+.today-sum { margin: 0; color: var(--muted); font-size: 13.5px; }
+.today-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.today-tile { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 10px; align-items: center; text-align: left;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--raised); padding: 12px 14px; cursor: pointer; color: var(--text); }
+.today-tile:hover { border-color: var(--border-strong); background: var(--hover); }
+.today-tile:focus-visible, .ta-count:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.today-tile .tt-icon { grid-row: 1 / 3; width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent-strong); }
+.today-tile .tt-icon svg { width: 17px; height: 17px; }
+.today-tile .tt-num { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.today-tile .tt-label { font-size: 12px; color: var(--muted); }
+.today-accts { border: 1px solid var(--border); border-radius: 12px; background: var(--raised); overflow: hidden; }
+.today-acct { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.today-acct:last-child { border-bottom: 0; }
+.today-acct .ta-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.ta-count { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12.5px; padding: 3px 8px; border-radius: 7px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.ta-count:hover { background: var(--hover); color: var(--text); }
+.ta-count.has { color: var(--accent-strong); font-weight: 650; }
+.today-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.today .kbd-hint { color: var(--faint); }
+
+/* ---------- toasts leave by shrinking, so the ones below slide into place instead of jumping ---------- */
+.toast.leaving { animation: toastOut .16s ease-in forwards; overflow: hidden; pointer-events: none; }
+@keyframes toastOut { to { opacity: 0; transform: translateY(4px) scale(.98); max-height: 0; padding-top: 0; padding-bottom: 0; margin-top: -8px; } }
+
+/* ---------- light and dark crossfade (the Mac's reduce-motion setting skips it) ---------- */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 180ms; animation-timing-function: ease; }
+@media (prefers-reduced-motion: reduce) {
+  .today, .toast.leaving, .row:hover .hover-actions { animation: none !important; }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+}

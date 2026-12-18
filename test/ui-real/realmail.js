@@ -108,6 +108,8 @@ async function until(what, fn, ms = 15000) {
     console.log('Inbox');
     await until('the inbox shows the seeded mail', async () => (await rowCount('Logo drafts')) && (await rowCount('Quote request')));
     check(true, 'all five emails show in the unified inbox');
+    check(await until('Today panel', async () => /unread/i.test(await win.locator('#reader .today').innerText().catch(() => '')), 8000).catch(() => false), 'before an email is opened, the reading pane shows Today with unread mail per account');
+    check(await win.locator('#reader .today .today-acct').count() >= 1, 'and each account has its own line there');
     await shot('real-inbox');
 
     console.log('Opening and reading');
@@ -303,6 +305,17 @@ async function until(what, fn, ms = 15000) {
 
     console.log('Reply');
     await row('Quote request').click();
+    await until('the email is open', async () => win.locator('#reader .msg-actions [title="Reply"]').count());
+    await win.locator('#reader .msg-actions [title="Reply"]').first().click();
+    check(await until('reply box opens', async () => win.locator('.compose').count(), 5000).catch(() => false), 'the Reply button inside the email opens the reply box');
+    await win.keyboard.press('Escape');
+    await until('reply box closed', async () => !(await win.locator('.compose').count()), 5000).catch(() => {});
+    await win.locator('#reader .quick-reply').first().focus();
+    await win.keyboard.press('Enter');
+    check(await until('reply box opens from the keyboard', async () => win.locator('.compose').count(), 5000).catch(() => false), 'the Reply to… bar opens the reply box with Enter too');
+    await win.keyboard.press('Escape');
+    await until('reply box closed', async () => !(await win.locator('.compose').count()), 5000).catch(() => {});
+    await row('Quote request').click();
     await win.keyboard.press('r');
     await until('reply opens', async () => win.locator('.compose').count());
     const replyTo = await win.locator('.compose .recips').first().innerText();
@@ -320,6 +333,11 @@ async function until(what, fn, ms = 15000) {
     await row('Your order shipped').hover();
     const boxes = await win.locator('.row', { hasText: 'Your order shipped' }).first().locator('.hover-actions .icon-btn').evaluateAll(els => els.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right]; }));
     check(boxes.length >= 4 && boxes.every((b, i) => i === 0 || b[0] >= boxes[i - 1][1] - 0.5), 'the buttons on a row sit side by side without covering each other');
+    const cover = await win.locator('.row', { hasText: 'Your order shipped' }).first().evaluate(r => {
+      const a = r.querySelector('.hover-actions').getBoundingClientRect(), p = r.querySelector('.prev').getBoundingClientRect();
+      return { clear: a.bottom <= p.top + 0.5, timeHidden: getComputedStyle(r.querySelector('.when')).display === 'none' };
+    });
+    check(cover.clear && cover.timeHidden, 'the row buttons sit on the name line, where the time was, and leave the preview line readable');
     await shot('real-hover');
     const seenNow = (await has('INBOX', 'Your order shipped')).seen;
     await win.locator('.row', { hasText: 'Your order shipped' }).first().locator('.hover-actions [data-act="unread"]').click();
@@ -571,6 +589,10 @@ async function until(what, fn, ms = 15000) {
     check(Boolean(rsvp) && /PARTSTAT=ACCEPTED/.test(rsvp.raw.toString().replace(/\r?\n[ \t]/g, '')), 'and says it is accepted, in a form calendars understand');
     check(await until('chosen answer shows', async () => win.locator('#reader .invite-answers button.chosen[data-answer="yes"]').count(), 5000).catch(() => false), 'the card shows Yes as chosen');
 
+    const attTile = win.locator('#reader .att', { hasText: 'agenda.txt' }).first();
+    await attTile.focus();
+    const attState = await attTile.evaluate(el => ({ label: el.getAttribute('aria-label') || '', wraps: getComputedStyle(el.querySelector('.fn')).whiteSpace }));
+    check(attState.label.startsWith('agenda.txt') && attState.wraps === 'normal', 'a file reached with the keyboard shows and says its whole name');
     await win.locator('#reader .att', { hasText: 'agenda.txt' }).first().click();
     check(await until('preview opens', async () => win.locator('.quicklook .ql-text', { hasText: 'Terms' }).count(), 8000).catch(() => false), 'clicking an attachment previews it inside Barid');
     await pause(600);
@@ -602,6 +624,23 @@ async function until(what, fn, ms = 15000) {
       if (process.env.SHOTS) await popup.screenshot({ path: path.join(process.env.SHOTS, 'own-window.png') });
       await popup.close();
     }
+
+    console.log('Motion');
+    const toastRun = () => win.evaluate(async () => {
+      const u = await import('./util.js');
+      const box = document.getElementById('toasts');
+      const t = u.toast('Motion check');
+      u.dismissToast(t);
+      const leaving = t.classList.contains('leaving') && t.isConnected;
+      await new Promise(r => setTimeout(r, 450));
+      return { leaving, gone: !box.contains(t) };
+    });
+    const tr = await toastRun();
+    check(tr.leaving && tr.gone, 'a toast shrinks away instead of vanishing, so the ones below don\u2019t jump');
+    await win.emulateMedia({ reducedMotion: 'reduce' });
+    const tr2 = await toastRun();
+    check(!tr2.leaving && tr2.gone, 'with Reduce motion on, it goes straight away');
+    await win.emulateMedia({ reducedMotion: null });
 
     console.log('Settings stay after a restart');
     await win.keyboard.press('Meta+,').catch(() => {});
