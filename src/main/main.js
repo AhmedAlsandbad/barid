@@ -22,7 +22,7 @@ const notified = new Set();
 let safeLook = false;
 
 const API_METHODS = new Set([
-  'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'reauthAccount', 'approveSender', 'setGatekeeper',
+  'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'cancelSignIn', 'reopenSignIn', 'reauthAccount', 'approveSender', 'setGatekeeper',
   'createFolder', 'renameFolder', 'deleteFolder', 'markFolderRead', 'queueSend', 'deleteForever', 'emptyTrash', 'emptyBox', 'emptyFolder',
   'showOriginal', 'answerReceipt', 'labelChoices', 'setLabels', 'listContacts', 'saveContact', 'deleteContact',
   'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking', 'copyToAccount',

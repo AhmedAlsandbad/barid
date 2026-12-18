@@ -68,3 +68,16 @@ test('connections asking for a new token at once share one refresh', async t => 
   assert.deepStrictEqual(all.map(a => a.accessToken), ['NEW', 'NEW', 'NEW']);
   assert.strictEqual(svc.secrets.get('a1').refreshToken, 'R+', 'the new refresh token is saved for next time');
 });
+
+test('a sign-in left waiting can be opened again or cancelled', async () => {
+  const opened = [];
+  const control = {};
+  const p = oauth.signIn('google', { clientId: 'id' }, async url => { opened.push(url); }, 60000, null, control);
+  await new Promise(r => setTimeout(r, 50));
+  assert.strictEqual(typeof control.reopen, 'function');
+  await control.reopen();
+  assert.strictEqual(opened.length, 2, 'the same sign-in page opens again');
+  assert.strictEqual(opened[0], opened[1]);
+  control.cancel();
+  await assert.rejects(p, /cancelled/);
+});

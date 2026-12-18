@@ -1349,11 +1349,28 @@ function onRowClick(e, t) {
 
 // ---------------------------------------------------------------- reading
 
+/** Move the highlight to the picked row without redrawing the whole list (smooth on big mailboxes). */
+function syncSelection() {
+  const list = $('list');
+  if (!list || S.multi.size || !list.querySelector('.row[data-id]')) return false;
+  for (const r of list.querySelectorAll('.row[data-id]')) r.classList.toggle('sel', r.dataset.id === S.selected);
+  return true;
+}
+/** Redraw one row in place, for example after it was read. */
+function redrawRow(t) {
+  const old = document.querySelector(`#list .row[data-id="${CSS.escape(t.id)}"]`);
+  if (!old) return false;
+  const row = threadRow(t, S.accounts.length > 1 && S.view.kind === 'unified');
+  old.replaceWith(row);
+  return true;
+}
+
 export async function openThread(t) {
+  const hadMulti = S.multi.size > 0;
   S.selected = t.id;
   S.threadFor = t.messageIds;
   S.thread = null;
-  renderRows();
+  if (hadMulti || !syncSelection()) renderRows();
   renderReader(true);
   document.querySelector(`.row[data-id="${CSS.escape(t.id)}"]`)?.scrollIntoView({ block: 'nearest' });
   try {
@@ -1364,7 +1381,9 @@ export async function openThread(t) {
       t.unread = 0;
       for (const id of t.messageIds) if (S.messages[id]) S.messages[id].flags.seen = true;
       if (S.view.kind === 'unified' && S.view.box === 'inbox') S.inboxUnread = Math.max(0, S.inboxUnread - 1);
-      renderRows(); renderSidebar();
+      // the Unread view drops read mail, so it needs the whole list; elsewhere one row is enough
+      if (S.view.box === 'unread' || S.listFilter === 'unread' || !redrawRow(t)) renderRows();
+      renderSidebar();
     }
     renderReader();
     const list = visibleThreads();
@@ -1779,6 +1798,16 @@ async function unsubscribe(m) {
   } catch (err) { toast(cleanErr(err), { error: true }); }
 }
 
+/** How far to invert mail in dark mode so white paper lands exactly on the card colour, not on black. */
+function paperInvertAmount(color) {
+  const probe = document.createElement('span');
+  probe.style.color = color; document.body.appendChild(probe);
+  const rgb = getComputedStyle(probe).color.match(/\d+(\.\d+)?/g); probe.remove();
+  if (!rgb || rgb.length < 3) return 1;
+  const light = rgb.slice(0, 3).reduce((sum, n) => sum + Number(n), 0) / 765;
+  return Math.min(1, Math.max(0.8, 1 - light));
+}
+
 function mailFrame(m, allowRemote) {
   const css = getComputedStyle(document.documentElement);
   const v = name => css.getPropertyValue(name).trim();
@@ -1795,6 +1824,8 @@ function mailFrame(m, allowRemote) {
 img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg,[style*=background-image],[background]{filter:invert(1) hue-rotate(180deg)}' : ''}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d9d5cd;color:#6b6f76}</style></head>
 <body dir="auto">${m.html || ''}</body></html>`;
   const frame = h('iframe', { class: 'mail-frame' + (paper ? ' paper' : '') + (invert ? ' invert' : ''), sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox', srcdoc: doc, title: 'Message' });
+  // the turned-dark paper should melt into the card, not sit on it as a black block
+  if (invert) { frame.style.background = '#fff'; frame.style.filter = `invert(${paperInvertAmount(v('--raised'))}) hue-rotate(180deg)`; }
   frame.addEventListener('load', () => {
     const d = frame.contentDocument;
     if (!d) return;

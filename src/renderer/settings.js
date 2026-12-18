@@ -123,8 +123,19 @@ const SAMPLE = { gmail: 'you@gmail.com', outlook: 'you@outlook.com', office365: 
 const ONE_CLICK = { gmail: 'google', outlook: 'microsoft', yahoo: 'yahoo' };
 
 /** Sign in through the browser and add the account. Barid comes back to the front by itself. */
+/** While the browser is open: a bar to open the page again or give up, instead of a 5-minute wait. */
+function whileSigningIn(run) {
+  const bar = h('div', { class: 'signin-wait', role: 'status' },
+    h('span', { class: 'spinner' }),
+    h('span', { class: 'grow' }, 'Finish signing in in your browser. Barid comes back by itself.'),
+    h('button', { class: 'link-btn', onclick: () => api.call('reopenSignIn').catch(() => {}) }, 'Open the page again'),
+    h('button', { class: 'link-btn', onclick: () => api.call('cancelSignIn').catch(() => {}) }, 'Cancel'));
+  document.body.appendChild(bar);
+  return Promise.resolve().then(run).finally(() => bar.remove());
+}
+
 async function browserSignIn(kind, provider, loginHint = '', name = '') {
-  const res = await api.call('oauthSignIn', kind, loginHint);
+  const res = await whileSigningIn(() => api.call('oauthSignIn', kind, loginHint));
   return api.call('addAccount', { email: res.email || loginHint, name, provider, oauthToken: res.token });
 }
 
@@ -432,7 +443,7 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
       isOauth ? h('div', { style: { margin: '10px 0' } },
         h('button', { class: 'btn', onclick: async e => {
           spinBtn(e.currentTarget, true, 'Waiting for your browser\u2026');
-          try { await api.call('reauthAccount', a.id); await reloadAccounts(); loadView({ silent: true }); toast('Signed in again'); accountId = null; draw(); }
+          try { await whileSigningIn(() => api.call('reauthAccount', a.id)); await reloadAccounts(); loadView({ silent: true }); toast('Signed in again'); accountId = null; draw(); }
           catch (err2) { err.textContent = cleanErr(err2); spinBtn(e.currentTarget, false, 'Sign in again'); }
         } }, 'Sign in again'),
         h('div', { class: 'help' }, 'Use this if the provider signed Barid out.')) : null,

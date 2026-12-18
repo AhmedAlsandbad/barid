@@ -127,6 +127,8 @@ class DemoService extends EventEmitter {
   setActiveView() { /* the demo has no server to watch */ }
   undoMove() { throw new Error('The demo can\u2019t undo that.'); }
   reauthAccount() { return true; }
+  cancelSignIn() { return true; }
+  reopenSignIn() { return false; }
   approveSender() { return true; }
   setGatekeeper() { return true; }
   createFolder() { return true; }

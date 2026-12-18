@@ -246,6 +246,18 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await win.waitForSelector('.welcome', { timeout: 15000 });
     await pause(400);
     await win.screenshot({ path: path.join(out, '6-welcome.png') });
+    // browser sign-in: while the browser is open, Barid offers to open the page again or cancel
+    await app.evaluate(({ shell }) => { global.__opened = 0; shell.openExternal = async () => { global.__opened++; return true; }; });
+    await win.locator('.provider', { hasText: 'Outlook' }).click();
+    await win.waitForSelector('.signin-wait', { timeout: 8000 }).catch(() => errors.push('No "waiting for your browser" bar during browser sign-in'));
+    await pause(400);
+    await win.screenshot({ path: path.join(out, '7-signin-wait.png') });
+    await win.locator('.signin-wait button', { hasText: 'Open the page again' }).click().catch(() => {});
+    await pause(200);
+    if ((await app.evaluate(() => global.__opened)) !== 2) errors.push('"Open the page again" did not open the sign-in page again');
+    await win.locator('.signin-wait button', { hasText: 'Cancel' }).click().catch(() => {});
+    await win.waitForSelector('.signin-wait', { state: 'detached', timeout: 5000 }).catch(() => errors.push('Cancel did not stop the browser sign-in'));
+    if (!/cancelled/i.test(await win.locator('.welcome .err-text').first().innerText().catch(() => ''))) errors.push('Cancelling the sign-in did not say so');
     await win.locator('.provider', { hasText: 'Gmail' }).click();
     await win.waitForSelector('.add-account', { timeout: 5000 });
     await pause(600);
