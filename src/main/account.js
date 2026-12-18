@@ -199,7 +199,9 @@ class MailAccount extends EventEmitter {
       flags: flagsOf(flags),
       hasAttachments: info.hasAttachments,
       size: msg.size || 0,
-      bulk: /list-unsubscribe:\s*\S|precedence:\s*(bulk|list|junk)/i.test(String(msg.headers || '')),
+      bulk: /list-unsubscribe:\s*\S|list-id:\s*\S|precedence:\s*(bulk|list|junk)/i.test(String(msg.headers || '')),
+      auto: /auto-submitted:\s*(?!no\b)\S|x-autoreply:\s*\S|x-autorespond:\s*\S|precedence:\s*auto_reply|x-auto-response-suppress:\s*(all|oof|autoreply)/i.test(String(msg.headers || '')),
+      important: isImportant(msg.headers),
       preview: (previews && previews.get(msg.uid)) || ''
     };
   }
@@ -234,7 +236,7 @@ class MailAccount extends EventEmitter {
       for (const m of await c.fetchAll(`${from}:${end}`, { uid: true, flags: true })) if (m.uid) byUid.set(m.uid, m);
       const light = [...byUid.values()].sort((a, b) => a.uid - b.uid);
       const missing = light.filter(m => !reuse[m.uid]).map(m => m.uid);
-      const query = { uid: true, flags: true, envelope: true, internalDate: true, size: true, bodyStructure: true, headers: ['references', 'list-unsubscribe', 'precedence'] };
+      const query = { uid: true, flags: true, envelope: true, internalDate: true, size: true, bodyStructure: true, headers: ['references', 'list-unsubscribe', 'precedence', 'list-id', 'auto-submitted', 'x-autoreply', 'x-autorespond', 'x-auto-response-suppress', 'importance', 'x-priority', 'priority'] };
       if (this.isGmail()) query.threadId = true;
       const raw = missing.length ? await c.fetchAll(compactUids(missing), query, { uid: true }) : [];
       const previewMap = new Map();
@@ -282,13 +284,43 @@ class MailAccount extends EventEmitter {
     const c = await this.client();
     const lock = await c.getMailboxLock(path);
     try {
-      const msg = await c.fetchOne(String(uid), { source: true, flags: true, uid: true }, { uid: true });
+      const gmail = this.hasLabels(c);
+      const msg = await c.fetchOne(String(uid), { source: true, flags: true, uid: true, ...(gmail ? { labels: true } : {}) }, { uid: true });
       if (!msg || !msg.source) throw new Error('This message is no longer on the server.');
       const parsed = await simpleParser(msg.source);
-      return { parsed, source: msg.source, flags: msg.flags };
+      return { parsed, source: msg.source, flags: msg.flags, labels: gmail && msg.labels ? [...msg.labels] : null };
     } finally {
       lock.release();
     }
+  }
+
+  /** Gmail keeps labels, not folders: one email can carry several. */
+  hasLabels(c) {
+    const caps = (c || this.work || {}).capabilities;
+    return !!(caps && (caps.has ? caps.has('X-GM-EXT-1') : caps['X-GM-EXT-1']));
+  }
+
+  /** Add and remove Gmail labels on messages, without moving them. */
+  async setLabels(path, uids, add, remove) {
+    const c = await this.client();
+    if (!this.hasLabels(c)) throw new Error('Labels only work with Gmail accounts.');
+    const lock = await c.getMailboxLock(path);
+    try {
+      const set = uids.join(',');
+      if (add && add.length) await c.messageFlagsAdd(set, add, { uid: true, useLabels: true });
+      if (remove && remove.length) await c.messageFlagsRemove(set, remove, { uid: true, useLabels: true });
+    } finally { lock.release(); }
+  }
+
+  /** Delete everything in a folder for good (for Trash and Junk). Returns how many went. */
+  async emptyFolder(path) {
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try {
+      const n = (c.mailbox && c.mailbox.exists) || 0;
+      if (n) await c.messageDelete('1:*');
+      return n;
+    } finally { lock.release(); }
   }
 
   async createFolder(path) {
@@ -330,6 +362,17 @@ class MailAccount extends EventEmitter {
     }
   }
 
+  /** Mark every message in a folder as read, however many there are. */
+  async markAllSeen(path) {
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try {
+      if (c.mailbox && c.mailbox.exists) await c.messageFlagsAdd('1:*', ['\\Seen']);
+    } finally {
+      lock.release();
+    }
+  }
+
   async move(path, uids, destination) {
     if (!destination || destination === path) return null;
     const c = await this.client();
@@ -362,17 +405,19 @@ class MailAccount extends EventEmitter {
         ? { gmraw: String(text).replace(/\bwith:(\S+)/gi, '{from:$1 to:$1 cc:$1}') }
         : parseSearchQuery(text);
       const wantAttachment = !!q.hasAttachment;
-      if (wantAttachment) { delete q.hasAttachment; if (!Object.keys(q).length) q.all = true; }
+      const exclude = q.exclude;
+      if (wantAttachment) delete q.hasAttachment;
+      if (!Object.keys(q).length) q.all = true;
       let uids = await c.search(q, { uid: true });
       if (!uids || !uids.length) return [];
-      uids = uids.slice(wantAttachment ? -1000 : -limit);
-      const query = { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, headers: ['references', 'list-unsubscribe', 'precedence'] };
+      uids = uids.slice(wantAttachment || exclude ? -1000 : -limit);
+      const query = { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, headers: ['references', 'list-unsubscribe', 'precedence', 'list-id', 'auto-submitted', 'x-autoreply', 'x-autorespond', 'x-auto-response-suppress', 'importance', 'x-priority', 'priority'] };
       if (this.isGmail()) query.threadId = true;
       const raw = await c.fetchAll(uids.join(','), query, { uid: true });
       const previews = new Map();
       await this._fetchPreviews(c, raw, previews);
       const out = raw.map(m => this._summary(path, m, previews));
-      return (wantAttachment ? out.filter(m => m.hasAttachments) : out).slice(-limit);
+      return out.filter(m => (!wantAttachment || m.hasAttachments) && notExcluded(m, exclude)).slice(-limit);
     } finally {
       lock.release();
     }
@@ -388,7 +433,7 @@ class MailAccount extends EventEmitter {
     try {
       const uids = await c.search({ threadId: gmThreadId }, { uid: true });
       if (!uids || !uids.length) return [];
-      const raw = await c.fetchAll(uids.join(','), { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, threadId: true, headers: ['references', 'list-unsubscribe', 'precedence'] }, { uid: true });
+      const raw = await c.fetchAll(uids.join(','), { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, threadId: true, headers: ['references', 'list-unsubscribe', 'precedence', 'list-id', 'auto-submitted', 'x-autoreply', 'x-autorespond', 'x-auto-response-suppress', 'importance', 'x-priority', 'priority'] }, { uid: true });
       return raw.map(m => this._summary(all, m, new Map()));
     } finally {
       lock.release();
@@ -480,12 +525,16 @@ class MailAccount extends EventEmitter {
  */
 function parseSearchQuery(text) {
   const criteria = {};
+  const exclude = { from: [], to: [] };
   const rest = [];
-  for (const token of String(text || '').match(/(\w+):("[^"]+"|\S+)|"[^"]+"|\S+/g) || []) {
-    const m = token.match(/^(from|to|with|subject|has|is|before|after):"?([^"]+)"?$/i);
+  for (const token of String(text || '').match(/-?(\w+):("[^"]+"|\S+)|"[^"]+"|\S+/g) || []) {
+    const m = token.match(/^(-?)(from|to|with|subject|has|is|before|after):"?([^"]+)"?$/i);
     if (!m) { rest.push(token.replace(/"/g, '')); continue; }
-    const [, key, value] = m;
+    const [, neg, key, value] = m;
     const k = key.toLowerCase();
+    // leaving a sender out: checked after the fetch, so several can be left out at once on any server
+    if (neg && (k === 'from' || k === 'to')) { exclude[k].push(value.toLowerCase()); continue; }
+    if (neg) continue;
     if (k === 'from' || k === 'to' || k === 'subject') criteria[k] = value;
     else if (k === 'with') criteria.or = [{ from: value }, { to: value }, { cc: value }];
     else if (k === 'has' && /attach/i.test(value)) criteria.hasAttachment = true;
@@ -499,7 +548,22 @@ function parseSearchQuery(text) {
   const free = rest.join(' ').trim();
   if (free && criteria.or) criteria.text = free; // already looking at one person: the words can be anywhere in their mail
   else if (free) criteria.or = [{ subject: free }, { from: free }, { to: free }, { body: free }];
+  if (exclude.from.length || exclude.to.length) Object.defineProperty(criteria, 'exclude', { value: exclude, enumerable: false });
   return criteria;
 }
 
-module.exports = { MailAccount, inspectStructure, decodePreview, parseReferences, decodeQP, compactUids, parseSearchQuery };
+/** Does a summary escape every "-from:" and "-to:" in the search? */
+function notExcluded(m, exclude) {
+  if (!exclude) return true;
+  const who = p => `${(p && p.name) || ''} ${(p && p.address) || ''}`.toLowerCase();
+  const from = who(m.from);
+  const to = [...(m.to || []), ...(m.cc || [])].map(who).join(' ');
+  return !exclude.from.some(v => from.includes(v)) && !exclude.to.some(v => to.includes(v));
+}
+
+/** The sender marked it important (Outlook's Importance, the older X-Priority 1-2, or Priority: urgent). */
+function isImportant(headers) {
+  return /(^|\n)(importance:\s*high|x-priority:\s*[12]\b|priority:\s*urgent)/i.test(String(headers || ''));
+}
+
+module.exports = { MailAccount, inspectStructure, decodePreview, parseReferences, decodeQP, compactUids, parseSearchQuery, notExcluded };

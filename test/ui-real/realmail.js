@@ -103,7 +103,7 @@ async function until(what, fn, ms = 15000) {
     });
     const row = subject => win.locator('.row', { hasText: subject }).first();
     const rowCount = subject => win.locator('.row', { hasText: subject }).count();
-    const shot = name => process.env.SHOTS && win.screenshot({ path: path.join(process.env.SHOTS, name + '.png') });
+    const shot = async name => { if (!process.env.SHOTS) return; await win.waitForTimeout(450); await win.screenshot({ path: path.join(process.env.SHOTS, name + '.png') }); };
 
     console.log('Inbox');
     await until('the inbox shows the seeded mail', async () => (await rowCount('Logo drafts')) && (await rowCount('Quote request')));
@@ -203,6 +203,10 @@ async function until(what, fn, ms = 15000) {
     await refreshBtn.click();
     check(await until('refresh finishes', async () => !(await win.locator('.list-head .spinning, #loadingBar:not(.hidden)').count()), 15000).catch(() => false), 'Check for new mail finishes');
 
+    check(await until('account folders shown open', async () => win.locator('.nav-item.sub', { hasText: 'Archive' }).count()).catch(() => false), 'every folder of the account shows in the sidebar without clicking, like Outlook');
+    check(await until('all folders updated', async () => win.locator('#sidebarFoot .sync-note', { hasText: /All folders are up to date|Updating/ }).count(), 20000).catch(() => false), 'the bottom of the sidebar shows folders updating, then up to date');
+    await shot('real-folders');
+
     console.log('Pull to refresh');
     await win.evaluate(() => {
       window.__sawBusy = false;
@@ -254,8 +258,23 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.compose input[placeholder="Subject"]').fill('Hello from Barid');
     await win.locator('.compose .editor').click();
     await win.keyboard.type('This is a practice email.');
+    await win.locator('.compose .fmt [title="Emoji"]').click();
+    await win.locator('.popover .emoji-grid button').nth(8).click();
+    check(/\u{1F44D}/u.test(await win.locator('.compose .editor').innerText()), 'the emoji button puts an emoji in the message');
+    await win.locator('.compose .fmt [title="Text colour"]').click();
+    check(await win.locator('.popover .swatch').count() >= 9, 'text colour and highlight swatches are there');
+    await win.keyboard.press('Escape');
+    check(await win.locator('.compose .fmt [title="Numbered list"]').count() && await win.locator('.compose .fmt [title="Text size"]').count() && await win.locator('.compose .fmt [title="Insert a picture"]').count(), 'numbered list, text size and picture buttons are in the toolbar');
+    // a pasted picture (a tiny red square) goes inside the email
+    await win.locator('.compose .editor').click();
+    await win.keyboard.press('End');
+    await win.evaluate(() => document.execCommand('insertHTML', false, '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR4nGP4z8DwHwyhJBgYADm3B/m1yHUuAAAAAElFTkSuQmCC" alt="">'));
+    await shot('compose-tools');
     await win.locator('.compose .split-main').click();
     check(await until('the practice server received it', async () => srv.received.find(m => m.parsed.subject === 'Hello from Barid'), 20000).then(Boolean).catch(() => false), 'Send delivers the email');
+    const hello = srv.received.find(m => m.parsed.subject === 'Hello from Barid');
+    const helloRaw = hello ? hello.raw.toString() : '';
+    check(hello && /src="?cid:pic1\./.test(helloRaw.replace(/=\r?\n/g, '').replace(/=3D/g, '=')) && !/data:image/.test(helloRaw) && hello.parsed.attachments.some(a => a.contentType === 'image/png' && a.cid), 'a pasted picture travels inside the email, so it shows in any mail app');
     check(await until('a copy is in Sent', async () => has('Sent', 'Hello from Barid'), 15000).then(Boolean).catch(() => false), 'a copy lands in Sent');
 
     console.log('Reply');
@@ -283,7 +302,7 @@ async function until(what, fn, ms = 15000) {
     check(await until('read state flipped on the server', async () => (await has('INBOX', 'Your order shipped')).seen === !seenNow).catch(() => false), 'the read / unread button on a row changes it on the server');
 
     await row('Your order shipped').click({ button: 'right' });
-    await until('row menu opens', async () => win.locator('.popover button', { hasText: 'Make a rule' }).count());
+    await until('row menu opens', async () => win.locator('.popover button', { hasText: 'Rules' }).count());
     await shot('real-row-menu');
     await win.locator('.popover button').filter({ has: win.locator('span', { hasText: /^Star$/ }) }).click();
     check(await until('starred from the menu', async () => (await has('INBOX', 'Your order shipped')).flagged).catch(() => false), 'Star from the right-click menu stars it on the server');
@@ -295,10 +314,13 @@ async function until(what, fn, ms = 15000) {
 
     console.log('Make a rule from an email');
     await row('Quote request').click({ button: 'right' });
-    await win.locator('.popover button', { hasText: 'Make a rule' }).click();
+    await win.locator('.popover button', { hasText: 'Rules' }).click();
+    check(await until('rules submenu', async () => win.locator('.popover button', { hasText: 'Always move messages from' }).count()).catch(() => false), 'right-click › Rules offers Always move messages from…, like Outlook');
+    await shot('real-rules-menu');
+    await win.locator('.popover button', { hasText: 'Create rule' }).click();
     await until('rules open', async () => win.locator('.settings .rule-form').count());
     const ruleText = await win.locator('.settings .rule-form input.input').first().inputValue();
-    check(ruleText === 'sara@client.test', 'Make a rule opens Rules with the sender already filled in');
+    check(ruleText === 'sara@client.test', 'Rules › Create rule opens Rules with the sender already filled in');
     await shot('real-rule');
     await win.keyboard.press('Escape');
     await until('settings closed', async () => !(await win.locator('.settings').count()), 5000).catch(() => {});
@@ -318,6 +340,8 @@ async function until(what, fn, ms = 15000) {
     check(await until('person card shows', async () => win.locator('.person-card', { hasText: 'sara@client.test' }).count()).catch(() => false), 'clicking the sender shows their card');
     check(await until('their mail in every folder', async () => (await rowCount('Filed elsewhere')) && (await rowCount('Quote request'))).catch(() => false), 'it lists their mail from every folder, not only the inbox');
     check(!(await rowCount('Fresh one')), 'and nobody else\'s mail');
+    await row('Filed elsewhere').click();
+    check(await until('found email opens', async () => (await win.locator('#reader .msg .msg-body').count()) && /Archived by another device/.test(await win.locator('#reader iframe.mail-frame').first().contentFrame().locator('body').innerText().catch(() => ''))).catch(() => false), 'an email opened from their card shows its message, not an empty reader');
     await shot('real-person');
     await win.locator('.person-card [title="Close"]').click();
     check(await until('back to the inbox', async () => !(await win.locator('.person-card').count()) && (await rowCount('Quote request'))).catch(() => false), 'closing the card goes back to the inbox');
@@ -353,7 +377,12 @@ async function until(what, fn, ms = 15000) {
     console.log('Make folders');
     check(!(await win.locator('.nav-item', { hasText: /^VIP/ }).count()), 'there is no VIP in the sidebar any more');
     check(!(await win.locator('.nav-item.app-item', { hasText: 'Slack' }).count()), 'Slack is not in the apps list');
-    await win.locator('.nav-item.new-folder').click();
+    check(!(await win.locator('.nav-item.new-folder').count()), 'New folder is not a button in the sidebar any more');
+    const sidebarNewFolder = async () => {
+      await win.locator('.nav-item', { hasText: 'Inbox' }).first().click({ button: 'right' });
+      await win.locator('.popover button', { hasText: 'New folder' }).click();
+    };
+    await sidebarNewFolder();
     await until('new folder window', async () => win.locator('.folder-sheet input.input').count(), 5000);
     await win.locator('.folder-sheet input.input').fill('Clients');
     await shot('real-new-folder');
@@ -361,7 +390,7 @@ async function until(what, fn, ms = 15000) {
     const folderOnServer = async name => (await seeder.list()).some(f => f.path === name || f.name === name);
     check(await until('folder made on the server', async () => folderOnServer('Clients')).catch(() => false), 'New folder makes the folder on the server');
     check(await until('folder in favourites', async () => win.locator('.nav-item', { hasText: 'Clients' }).count()).catch(() => false), 'and it shows in the sidebar straight away');
-    await win.locator('.nav-item.new-folder').click();
+    await sidebarNewFolder();
     await until('new folder window again', async () => win.locator('.folder-sheet input.input').count(), 5000);
     await win.locator('.folder-sheet input.input').fill('clients');
     await win.locator('.folder-sheet button[type=submit]').click();
@@ -378,6 +407,114 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.folder-sheet input.input').fill('Receipts');
     await win.locator('.folder-sheet button[type=submit]').click();
     check(await until('moved into the new folder', async () => (await folderOnServer('Receipts')) && (await has('Receipts', 'Invoice 42')) && !(await has('INBOX', 'Invoice 42'))).catch(() => false), 'Move to › New folder makes the folder and moves the email into it');
+
+    console.log('Right-click a folder: rename, mark all read, delete');
+    await seeder.mailboxCreate('Old projects');
+    await seeder.append('Old projects', await build({ from: 'pm@client.test', to: srv.user, subject: 'Phase one', text: 'Done.', date: new Date() }));
+    await win.locator('[title="Check for new mail"]').first().click();
+    const acctFolder = name => win.locator('.nav-item.sub', { hasText: name }).first();
+    await until('folder listed', async () => acctFolder('Old projects').count(), 20000).catch(() => {});
+    await win.evaluate(() => window.barid.call('refreshAllFolders')).catch(() => {});
+    await until('folder unread count', async () => /1/.test(await acctFolder('Old projects').innerText()), 20000).catch(() => {});
+    await acctFolder('Old projects').click({ button: 'right' });
+    await shot('real-folder-menu');
+    check(await win.locator('.popover button', { hasText: 'Rename' }).count() && await win.locator('.popover button', { hasText: 'Delete folder' }).count(), 'right-clicking a folder offers Rename and Delete, like Outlook');
+    if (await win.locator('.popover button', { hasText: 'Mark all as read' }).count()) {
+      await win.locator('.popover button', { hasText: 'Mark all as read' }).click();
+      const st = async () => (await seeder.status('Old projects', { unseen: true })).unseen;
+      check(await until('all read on server', async () => (await st()) === 0, 8000).catch(() => false), 'Mark all as read marks the whole folder read on the server');
+      await acctFolder('Old projects').click({ button: 'right' });
+    }
+    await win.locator('.popover button', { hasText: 'Rename' }).click();
+    await until('rename window', async () => win.locator('.folder-sheet input.input').count(), 5000);
+    await win.locator('.folder-sheet input.input').fill('Archive 2025');
+    await win.locator('.folder-sheet button[type=submit]').click();
+    check(await until('renamed on server', async () => (await folderOnServer('Archive 2025')) && !(await folderOnServer('Old projects')), 8000).catch(() => false), 'Rename changes the folder name on the server');
+    check(await until('renamed in sidebar', async () => acctFolder('Archive 2025').count(), 8000).catch(() => false), 'and in the sidebar');
+    await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0 }); });
+    await acctFolder('Archive 2025').click({ button: 'right' });
+    await win.locator('.popover button', { hasText: 'Delete folder' }).click();
+    check(await until('deleted on server', async () => !(await folderOnServer('Archive 2025')), 8000).catch(() => false), 'Delete folder removes it from the server after you confirm');
+
+    console.log('Important, read receipts, Show original, forward as attachment');
+    await seeder.append('INBOX', await build({ from: 'Boss <boss@client.test>', to: srv.user, subject: 'Urgent: contract', messageId: '<urgent-ui@client.test>', date: new Date(), text: 'Please sign today.',
+      headers: { Importance: 'High', 'X-Priority': '1 (Highest)', 'Disposition-Notification-To': 'boss@client.test',
+        'Authentication-Results': 'mx.barid.test; spf=pass smtp.mailfrom=client.test; dkim=pass header.d=client.test; dmarc=pass' } }));
+    await win.locator('.nav-item[data-box="inbox"]').click();
+    await win.locator('[title="Check for new mail"]').first().click();
+    await until('urgent email listed', async () => rowCount('Urgent: contract'), 20000);
+    check(await row('Urgent: contract').locator('.badges .imp').count(), 'an email the sender marked important shows a red ! in the list');
+    await row('Urgent: contract').click();
+    await until('urgent open', async () => win.locator('#reader .imp-chip').count(), 15000).catch(() => {});
+    check(await win.locator('#reader .imp-chip').count(), 'and says Important when you open it');
+    check(await win.locator('#reader .receipt-bar').count(), 'Barid asks before sending the read receipt the sender wanted');
+    await shot('important-receipt');
+    const sentBefore = srv.received.length;
+    await win.locator('#reader .receipt-bar button', { hasText: 'Send receipt' }).click();
+    check(await until('receipt arrived', async () => srv.received.slice(sentBefore).find(m => /^Read: Urgent: contract/.test(m.parsed.subject || '')), 15000).then(Boolean).catch(() => false), 'Send receipt tells the sender you read it');
+    check(!(await win.locator('#reader .receipt-bar').count()), 'and the bar goes away');
+    await win.locator('#reader .msg:not(.collapsed) .msg-actions [title="More"]').first().click();
+    await win.locator('.popover button', { hasText: 'Show original' }).click();
+    check(await until('original open', async () => win.locator('.orig-sheet .orig-source').count(), 8000).catch(() => false), 'Show original opens the email as it arrived');
+    check((await win.locator('.orig-sheet .orig-pill.ok').count()) === 3, 'with the sender checks (SPF, DKIM, DMARC) shown as passed');
+    await shot('show-original');
+    await win.keyboard.press('Escape');
+    await until('original closed', async () => !(await win.locator('.orig-sheet').count()), 5000).catch(() => {});
+    await win.locator('#reader .msg:not(.collapsed) .msg-actions [title="More"]').first().click();
+    await win.locator('.popover button', { hasText: 'Forward as attachment' }).click();
+    await until('compose opens', async () => win.locator('.compose').count());
+    check(await win.locator('.compose .rchip.eml').count(), 'Forward as attachment puts the whole email in as a file');
+    await win.locator('.compose .recips input').first().fill('lawyer@firm.test');
+    await win.locator('.compose .recips input').first().press('Enter');
+    await win.locator('.compose [data-opt="important"]').click();
+    await win.locator('.compose [data-opt="readReceipt"]').click();
+    check(await win.locator('.compose [data-opt="important"].on').count() && await win.locator('.compose [data-opt="readReceipt"].on').count(), 'Important and Receipt switch on in the new message');
+    await shot('forward-attachment');
+    await win.locator('.compose .split-main').click();
+    const fwd = await until('forward arrived', async () => srv.received.find(m => m.parsed.subject === 'Fwd: Urgent: contract'), 25000).catch(() => null);
+    check(fwd && /message\/rfc822/i.test(fwd.raw.toString()) && /Please sign today/.test(fwd.raw.toString()), 'the forwarded email arrives as an attachment');
+    check(fwd && fwd.parsed.headers.get('priority') === 'high' && fwd.parsed.headers.get('disposition-notification-to'), 'marked important, asking for a read receipt');
+
+    console.log('Empty Junk');
+    await seeder.append('Junk', await build({ from: 'promo@spam.test', to: srv.user, subject: 'You won a prize', text: 'Click.' }));
+    await win.evaluate(() => window.barid.call('refreshAllFolders')).catch(() => {});
+    await acctFolder('Junk').click({ button: 'right' });
+    check(await win.locator('.popover button', { hasText: 'Empty Junk' }).count(), 'right-clicking Junk offers Empty Junk');
+    await win.locator('.popover button', { hasText: 'Empty Junk' }).click();
+    check(await until('junk empty', async () => (await seeder.status('Junk', { messages: true })).messages === 0, 8000).catch(() => false), 'Empty Junk deletes what is in Junk, after you confirm');
+
+    console.log('Contacts');
+    await win.locator('.nav-item[data-box="contacts"]').click();
+    await until('contacts open', async () => win.locator('.contacts-sheet').count(), 5000);
+    check(await until('people listed', async () => win.locator('.contacts-sheet .ct-row', { hasText: 'boss@client.test' }).count(), 5000).catch(() => false), 'Contacts lists the people you email');
+    await win.locator('.contacts-sheet .ct-row', { hasText: 'boss@client.test' }).click();
+    await win.locator('.ct-form [name=name]').fill('Omar Khalil');
+    await win.locator('.ct-form [name=company]').fill('Client Co');
+    await win.locator('.ct-form [name=phone]').fill('+971 50 123 4567');
+    await win.locator('.ct-form button[type=submit]').click();
+    check(await until('saved', async () => win.locator('.contacts-sheet .ct-row', { hasText: 'Omar Khalil' }).count(), 5000).catch(() => false), 'you can give a contact a name, company and phone');
+    await win.locator('.contacts-sheet .ct-tools button').click();
+    await win.locator('.ct-form [name=name]').fill('Lina Mostafa');
+    await win.locator('.ct-form [name=address]').fill('lina@studio.test');
+    await win.locator('.ct-form button[type=submit]').click();
+    check(await until('added', async () => win.locator('.contacts-sheet .ct-row', { hasText: 'Lina Mostafa' }).count(), 5000).catch(() => false), 'and add a new contact by hand');
+    await win.locator('.contacts-sheet .ct-row', { hasText: 'Omar Khalil' }).click();
+    await shot('contacts');
+    const saved = await win.evaluate(() => window.barid.call('person', 'boss@client.test'));
+    check(saved.name === 'Omar Khalil' && saved.company === 'Client Co', 'the contact is saved in Barid');
+    await win.keyboard.press('Escape');
+    await until('contacts closed', async () => !(await win.locator('.contacts-sheet').count()), 5000).catch(() => {});
+
+    console.log('Add account from the sidebar');
+    await win.locator('.nav-item', { hasText: 'Add account' }).click();
+    check(await until('provider picker', async () => win.locator('.picker-sheet .provider[data-provider="gmail"]').count(), 5000).catch(() => false), 'Add account opens the provider picker, not a bare form');
+    check(/browser/i.test(await win.locator('.picker-sheet .provider[data-provider="gmail"]').innerText()), 'Gmail offers to sign in with the browser');
+    check(await win.locator('.picker-sheet .provider[data-provider="yahoo"]').count() && await win.locator('.picker-sheet .provider[data-provider="outlook"]').count(), 'and so do Outlook / Hotmail and Yahoo');
+    await shot('real-add-account');
+    await win.locator('.picker-sheet .picker-foot .link-btn').click();
+    check(await until('password form', async () => win.locator('.sheet input[type=password], .sheet input[type=email]').count(), 5000).catch(() => false), 'the email and password form is still there for other mail');
+    await win.keyboard.press('Escape');
+    await until('sheet closed', async () => !(await win.locator('.overlay .sheet').count()), 5000).catch(() => {});
 
     console.log('Newest on top, invites, previews, own window');
     const t0 = Date.now();
@@ -445,6 +582,34 @@ async function until(what, fn, ms = 15000) {
     console.log('Settings stay after a restart');
     await win.keyboard.press('Meta+,').catch(() => {});
     if (!(await win.locator('.settings').count())) await win.locator('[title="Settings (⌘,)"]').click();
+    await win.locator('.settings .nav-item', { hasText: 'Appearance' }).click();
+    console.log('Mailbird and Outlook styles');
+    for (const look of ['mailbird', 'outlook']) {
+      await win.locator(`.look-card[data-look="${look}"]`).click();
+      check(await until(`${look} style on`, async () => win.evaluate(l => document.body.classList.contains('look-' + l), look), 5000).catch(() => false), `picking the ${look === 'mailbird' ? 'Mailbird' : 'Outlook'} style changes the whole app`);
+      await win.keyboard.press('Escape');
+      await until('settings closed', async () => !(await win.locator('.settings').count()), 5000).catch(() => {});
+      await row('Quote request').click().catch(() => {});
+      await pause(600);
+      await shot('look-' + look);
+      await win.locator('[title="Settings (⌘,)"]').click();
+      await win.locator('.settings .nav-item', { hasText: 'Appearance' }).click();
+    }
+    await win.locator('.look-card[data-look="barid"]').click();
+    check(await until('barid style back', async () => win.evaluate(() => document.body.classList.contains('look-barid')), 5000).catch(() => false), 'and Barid\'s own style comes back');
+    console.log('Automatic replies');
+    await win.locator('.settings .nav-item', { hasText: 'Automatic replies' }).click();
+    await win.locator('.settings label.toggle', { hasText: 'Send automatic replies' }).locator('input').check();
+    await win.locator('.settings .ar-samples .chip', { hasText: 'Out of office' }).click();
+    check(await until('auto reply on', async () => (await win.locator('.ar-status.on').count()) > 0, 5000).catch(() => false), 'turning on automatic replies with a message says they are on');
+    await pause(600);
+    await shot('autoreply-settings');
+    await win.keyboard.press('Escape');
+    check(await until('bar shows', async () => win.locator('.autoreply-bar').isVisible(), 5000).catch(() => false), 'the sidebar shows that automatic replies are on, like Outlook');
+    await shot('autoreply-bar');
+    await win.locator('.autoreply-bar button', { hasText: 'Turn off' }).click();
+    check(await until('bar gone', async () => !(await win.locator('.autoreply-bar').count()), 5000).catch(() => false), 'and Turn off switches them off in one click');
+    await win.locator('[title="Settings (⌘,)"]').click();
     await win.locator('.settings .nav-item', { hasText: 'Appearance' }).click();
     await win.locator('.seg button', { hasText: 'Dark' }).click();
     await win.keyboard.press('Escape');

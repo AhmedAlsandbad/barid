@@ -85,10 +85,23 @@ const ICONS = {
   underline: '<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>',
+  listOl: '<path d="M10 6h10M10 12h10M10 18h10"/><path d="M4 5h1.5v4M3.5 9h3M3.6 14.2c.3-.7 2.9-.9 2.9.6 0 1.2-3 2.2-3 3.2h3"/>',
+  textSize: '<path d="M3 19 8.5 5h1L15 19M5 14h8M16 19l3-8 3 8M17 16.5h4"/>',
+  eraser: '<path d="m7 21-4-4a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4 4a2 2 0 0 1 0 2.8L11 20M7 21h13M9 11l5 5"/>',
+  smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="2.4"/>',
+  textColor: '<path d="M6 16 11 4h2l5 12M8 11.5h8"/><rect x="4" y="18.5" width="16" height="2.5" rx="1" fill="currentColor" stroke="none"/>',
+  important: '<path d="M12 4.5v10"/><circle cx="12" cy="19" r="1.3" fill="currentColor" stroke="none"/>',
+  receipt: '<path d="m2.5 12.5 4 4 8-9"/><path d="m11.5 15.5 1 1 8-9"/>',
+  tag: '<path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1.5 1.5 0 0 1 0 2.1l-6.1 6.1a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8" cy="8" r="1.4"/>',
+  code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15"/>',
+  book: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3"/><circle cx="12" cy="9" r="2.2"/><path d="M8.5 14.5c.6-1.6 2-2.4 3.5-2.4s2.9.8 3.5 2.4"/>',
+  attachMail: '<rect x="3" y="6" width="13" height="10" rx="1.5"/><path d="m3.5 7 6.5 5 6-5"/><path d="M20 10v7a3 3 0 0 1-6 0v-2"/>',
   quote: '<path d="M6 17c-1.5 0-2.5-1.2-2.5-3 0-3 2-6 5-7M16 17c-1.5 0-2.5-1.2-2.5-3 0-3 2-6 5-7"/>',
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   more: '<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  userX: '<circle cx="10" cy="8" r="4"/><path d="M3 21a7 7 0 0 1 12.5-4.3"/><path d="m17 15 4 4M21 15l-4 4"/>',
+  sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M14 9l2 2"/>',
   palette: '<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1.2" fill="currentColor"/><circle cx="12" cy="7.5" r="1.2" fill="currentColor"/><circle cx="16" cy="10" r="1.2" fill="currentColor"/><path d="M12 21a2 2 0 0 1 0-4h2a3 3 0 0 0 3-3"/>',
@@ -138,7 +151,7 @@ export function initials(name, address) {
 // Sender photos: Gravatar first, then the company's logo for work mail. What we find is kept
 // on this Mac for two weeks, looked up only when the row scrolls into view, a few at a time,
 // so a long inbox never fires hundreds of requests at once.
-const PHOTO_KEY = 'barid.photos.v1';
+const PHOTO_KEY = 'barid.photos.v2'; // v2: shared mail platforms no longer give every sender the platform's logo
 const PHOTO_TTL = 14 * 864e5, MISS_TTL = 3 * 864e5;
 let photoStore = {};
 try { photoStore = JSON.parse(localStorage.getItem(PHOTO_KEY) || '{}') || {}; } catch { photoStore = {}; }
@@ -158,12 +171,23 @@ function knownPhoto(address) {
   return Date.now() - e[1] < (e[0] ? PHOTO_TTL : MISS_TTL) ? e[0] : undefined;
 }
 const GENERIC = /^(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|protonmail|proton|pm|gmx|mail|zoho|yandex)\./;
-function probeImage(src, ms = 6000) {
+// Mail platforms that send for many different people. Their own logo says nothing about who wrote,
+// so a sender there gets the publication's own picture where the address names it, or their initials.
+const SHARED = /(^|\.)(substack\.com|beehiiv\.com|ghost\.io|convertkit\.com|kit\.com|mailchimpapp\.com|mcsv\.net|mailerlite\.com|sendgrid\.net|amazonses\.com|mailgun\.org|sendinblue\.com|brevo\.com|revue\.email|buttondown\.email|patreon\.com|linkedin\.com|facebookmail\.com|googlegroups\.com|groups\.io)$/;
+export function photoDomain(address) {
+  const [local, domain = ''] = String(address || '').toLowerCase().split('@');
+  if (!domain || GENERIC.test(domain)) return '';
+  // growthack88@substack.com writes from growthack88.substack.com, which has the newsletter's own picture
+  if (domain === 'substack.com' && /^[a-z0-9-]+$/.test(local) && !/^(no-?reply|hello|support|info|news)$/.test(local)) return `${local}.substack.com`;
+  if (SHARED.test(domain)) return '';
+  return domain;
+}
+function probeImage(src, ms = 6000, minWidth = 2) {
   return new Promise(resolve => {
     const img = new Image();
     const done = ok => { clearTimeout(timer); img.onload = img.onerror = null; resolve(ok); };
     const timer = setTimeout(() => done(null), ms);
-    img.onload = () => done(img.naturalWidth > 1);
+    img.onload = () => done(img.naturalWidth >= minWidth);
     img.onerror = () => done(false);
     img.src = src;
   });
@@ -175,8 +199,12 @@ async function findPhoto(address) {
   const ok = await probeImage(g);
   if (ok) return g;
   if (ok === null || !navigator.onLine) return undefined; // offline or slow: try again another time
-  const domain = address.split('@')[1];
-  return GENERIC.test(domain) ? '' : `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
+  const domain = photoDomain(address);
+  if (!domain) return '';
+  // the icon service answers a 16px globe when a site has no icon: that's not a picture of anyone
+  const icon = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
+  const got = await probeImage(icon, 6000, 24);
+  return got === null ? undefined : got ? icon : "";
 }
 const photoQueue = [];
 const photoInflight = new Map();
@@ -253,6 +281,8 @@ export function toast(text, { error = false, action, onAction, ms = 4000 } = {})
   const el = h('div', { class: 'toast' + (error ? ' err' : '') }, h('span', null, text),
     action ? h('button', { onclick: () => { onAction && onAction(); el.remove(); } }, action) : null);
   box.appendChild(el);
+  // keep the pile short: the oldest messages make way for new ones
+  while (box.children.length > 3) { clearTimeout(box.firstChild.timer); box.firstChild.remove(); }
   el.timer = setTimeout(() => el.remove(), error ? Math.max(ms, 7000) : ms);
   el.setText = t => { el.firstChild.textContent = t; };
   return el;
@@ -264,6 +294,7 @@ export function popover(anchor, items, { width } = {}) {
   closePopover();
   const pop = h('div', { class: 'popover', style: width ? { width: width + 'px' } : null });
   for (const it of items) {
+    if (!it) continue;
     if (it === '-') pop.appendChild(h('hr'));
     else if (it.title) pop.appendChild(h('div', { class: 'pop-title' }, it.title));
     else if (it.el) pop.appendChild(it.el);

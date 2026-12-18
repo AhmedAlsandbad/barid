@@ -235,6 +235,15 @@ class DemoService extends EventEmitter {
   }
   deleteForever(ids) { return this._remove(ids); }
   async emptyTrash() { const n = this.msgs.filter(m => m.path === 'Trash').length; this.msgs = this.msgs.filter(m => m.path !== 'Trash'); this.emit('changed', {}); return n; }
+  async emptyBox(box) { const p = box === 'junk' ? 'Junk' : 'Trash'; const n = this.msgs.filter(m => m.path === p).length; this.msgs = this.msgs.filter(m => m.path !== p); this.emit('changed', {}); return n; }
+  async emptyFolder(accountId, path) { const n = this.msgs.filter(m => m.accountId === accountId && m.path === path).length; this.msgs = this.msgs.filter(m => !(m.accountId === accountId && m.path === path)); this.emit('changed', {}); return n; }
+  async showOriginal(id) { const m = this.msgs.find(x => x.id === id) || {}; return { subject: m.subject || '', source: `From: ${m.from && m.from.address}\nSubject: ${m.subject}\n\n${m._body || ''}`, size: 0, checks: { spf: 'pass', dkim: 'pass', dmarc: 'pass' } }; }
+  async answerReceipt() { return { sent: false }; }
+  async labelChoices() { return null; }
+  async setLabels() { return true; }
+  listContacts(q = '') { const seen = new Map(); for (const m of this.msgs) seen.set(m.from.address, { address: m.from.address, name: m.from.name, company: '', phone: '', note: '', saved: false, wrote: false, count: 1, last: m.date }); return [...seen.values()].filter(c => (c.name + c.address).toLowerCase().includes(String(q).toLowerCase())); }
+  saveContact(c) { return { ...c, saved: true }; }
+  deleteContact() { return true; }
   reorderAccount() { return this.listAccounts(); }
   async saveServerDraft() { return null; }
   queueSend(draft) { return this.scheduleSend(draft, Date.now()); }

@@ -33,6 +33,11 @@ function uniq(list) {
 
 function buildFromMessage(mode, m) {
   const subj = m.subject || '';
+  if (mode === 'forwardAttachment') {
+    // the whole email goes along as a file, the way Outlook's "Forward as attachment" does
+    const name = (subj.replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'message') + '.eml';
+    return { to: [], cc: [], subject: /^fwd?:/i.test(subj) ? subj : 'Fwd: ' + subj, quoted: '', inReplyTo: null, references: [], replyToId: null, forward: null, forwardEml: [{ id: m.id, filename: name }] };
+  }
   const people = (m.replyTo && m.replyTo.length ? m.replyTo : [m.from]).filter(Boolean);
   let to = [], cc = [];
   if (mode === 'reply' || mode === 'replyAll') {
@@ -150,7 +155,8 @@ export function openCompose(opts = {}) {
     accountId: startAccount.id, fromAddress: startAccount.email, to: base.to, cc: base.cc || [], bcc: opts.bcc || [], subject: base.subject,
     inReplyTo: base.inReplyTo, references: base.references, replyToId: base.replyToId, attachments: [],
     forward: base.forward ? base.forward.attachments.map(a => ({ ...a, from: base.forward.id })) : [],
-    followUpDays: 0, serverDraftId: null, trackOpens: false
+    forwardEml: base.forwardEml || [],
+    followUpDays: 0, serverDraftId: null, trackOpens: false, important: false, readReceipt: false
   };
   const back = opts.restore;
   if (back) {
@@ -161,6 +167,8 @@ export function openCompose(opts = {}) {
       inReplyTo: back.inReplyTo, references: back.references, replyToId: back.replyToId,
       attachments: (back.attachments || []).map(a => ({ ...a })),
       forward: (back.forwardAttachments || []).map(a => ({ from: a.fromMessage, index: a.index, filename: a.filename })),
+      forwardEml: (back.forwardMessages || []).map(a => ({ id: a.id, filename: a.filename })),
+      important: !!back.important, readReceipt: !!back.readReceipt,
       serverDraftId: back.serverDraftId || null
     });
   }
@@ -168,7 +176,7 @@ export function openCompose(opts = {}) {
   let sending = false;
   let dirty = false;
 
-  const editor = h('div', { class: 'editor', contentEditable: 'true', 'data-placeholder': 'Write your message…', spellcheck: true });
+  const editor = h('div', { class: 'editor', contentEditable: 'true', 'data-placeholder': 'Write your message…', spellcheck: true, dir: 'auto' });
   const bodyText = opts.body ? escapeHtml(opts.body).replace(/\n/g, '<br>') : '';
   editor.innerHTML = back ? (back.bodyHtml || escapeHtml(back.text || '').replace(/\n/g, '<br>')) : `<div>${bodyText || '<br>'}</div>${sigHtml(startAccount)}${base.quoted || ''}`;
   let draftTimer = null;
@@ -206,10 +214,19 @@ export function openCompose(opts = {}) {
   const sendBtn = h('button', { class: 'btn primary split-main', onclick: () => doSend() }, icon('send'), 'Send');
   const laterBtn = h('button', { class: 'btn primary split-more', title: 'Send later', onclick: () => laterMenu() }, icon('down'));
 
+  function toggleBtn(key, label, title, ic) {
+    const b = h('button', { class: 'btn small toggle' + (draft[key] ? ' on' : ''), title, 'aria-pressed': String(!!draft[key]), 'data-opt': key, onclick: () => {
+      draft[key] = !draft[key]; dirty = true;
+      b.classList.toggle('on', draft[key]); b.setAttribute('aria-pressed', String(draft[key]));
+    } }, icon(ic), label);
+    return b;
+  }
+
   function drawAtts() {
-    const all = [...draft.forward.map((a, i) => ({ ...a, kind: 'fwd', i })), ...draft.attachments.map((a, i) => ({ ...a, kind: 'new', i }))];
-    fill(attBox, ...all.map(a => h('span', { class: 'rchip' }, icon('clip'), h('span', null, `${a.filename}${a.size ? ' · ' + fmtSize(a.size) : ''}`),
-      h('button', { title: 'Remove', onclick: () => { (a.kind === 'fwd' ? draft.forward : draft.attachments).splice(a.i, 1); drawAtts(); } }, icon('x')))));
+    const all = [...draft.forwardEml.map((a, i) => ({ ...a, kind: 'eml', i })), ...draft.forward.map((a, i) => ({ ...a, kind: 'fwd', i })), ...draft.attachments.map((a, i) => ({ ...a, kind: 'new', i }))];
+    const listOf = { eml: draft.forwardEml, fwd: draft.forward, new: draft.attachments };
+    fill(attBox, ...all.map(a => h('span', { class: 'rchip' + (a.kind === 'eml' ? ' eml' : ''), title: a.kind === 'eml' ? 'The whole email goes along as a file' : '' }, icon(a.kind === 'eml' ? 'attachMail' : 'clip'), h('span', null, `${a.filename}${a.size ? ' · ' + fmtSize(a.size) : ''}`),
+      h('button', { title: 'Remove', onclick: () => { listOf[a.kind].splice(a.i, 1); drawAtts(); } }, icon('x')))));
   }
   drawAtts();
 
@@ -220,10 +237,69 @@ export function openCompose(opts = {}) {
   }
 
   const fmt = (cmd, arg) => () => { editor.focus(); document.execCommand(cmd, false, arg); };
+  // keep the caret where it was while a menu is open
+  let savedRange = null;
+  const keepCaret = () => { const sel = window.getSelection(); if (sel.rangeCount && editor.contains(sel.anchorNode)) savedRange = sel.getRangeAt(0).cloneRange(); };
+  const restoreCaret = () => { editor.focus(); if (savedRange) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(savedRange); } };
+  const sizeMenu = anchor => {
+    keepCaret();
+    popover(anchor, [['Small', '2'], ['Normal', '3'], ['Large', '5'], ['Huge', '6']].map(([label, v]) => ({ label, run: () => { restoreCaret(); document.execCommand('fontSize', false, v); dirty = true; } })), { width: 150 });
+  };
+  const colorMenu = anchor => {
+    keepCaret();
+    const colors = ['#1f2328', '#6b7280', '#d93025', '#e8710a', '#f9ab00', '#188038', '#1a73e8', '#7c3aed', '#c2185b'];
+    popover(anchor, [{ title: 'Text colour' }, { el: h('div', { class: 'swatches' }, colors.map(c => h('button', { class: 'swatch', title: c, style: { background: c }, onclick: () => { closePopover(); restoreCaret(); document.execCommand('foreColor', false, c); dirty = true; } }))) },
+      { title: 'Highlight' }, { el: h('div', { class: 'swatches' }, ['#fff3a3', '#c7f0d1', '#cfe3ff', '#ffd6e0', 'transparent'].map(c => h('button', { class: 'swatch', title: c === 'transparent' ? 'No highlight' : c, style: { background: c, border: '1px solid var(--border)' }, onclick: () => { closePopover(); restoreCaret(); document.execCommand('hiliteColor', false, c); dirty = true; } }))) }], { width: 230 });
+  };
+  const EMOJI = '\u{1F600} \u{1F642} \u{1F60A} \u{1F602} \u{1F609} \u{1F60D} \u{1F914} \u{1F64F} \u{1F44D} \u{1F44F} \u{1F44B} \u{1F91D} \u{1F4AA} \u{1F525} \u{2728} \u{1F389} \u{2705} \u{274C} \u{26A0}\u{FE0F} \u{1F4CC} \u{1F4CE} \u{1F4C5} \u{23F0} \u{1F4DE} \u{1F4E7} \u{1F4B0} \u{1F4C8} \u{1F680} \u{2764}\u{FE0F} \u{1F339} \u{2615} \u{1F31F}'.split(' ');
+  const emojiMenu = anchor => {
+    keepCaret();
+    popover(anchor, [{ el: h('div', { class: 'emoji-grid' }, EMOJI.map(e => h('button', { onclick: () => { closePopover(); restoreCaret(); document.execCommand('insertText', false, e); dirty = true; } }, e))) }], { width: 260 });
+  };
+  // pictures go into the message itself, and are sent inside it so every mail app shows them
+  const insertPicture = file => new Promise(resolve => {
+    if (!file || !/^image\//.test(file.type)) return resolve(false);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        let url = reader.result;
+        const max = 1400;
+        if (img.width > max || file.size > 1.5e6) {
+          const scale = Math.min(1, max / img.width);
+          const c = document.createElement('canvas');
+          c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          url = c.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', 0.85);
+        }
+        restoreCaret();
+        document.execCommand('insertHTML', false, `<img src="${url}" alt="" style="max-width:100%;height:auto">`);
+        dirty = true; saveDraft();
+        resolve(true);
+      };
+      img.onerror = () => resolve(false);
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+  const pickPicture = () => {
+    keepCaret();
+    const f = h('input', { type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' } });
+    f.onchange = async () => { for (const file of f.files) await insertPicture(file); f.remove(); };
+    document.body.appendChild(f);
+    f.click();
+  };
+  editor.addEventListener('paste', async e => {
+    const files = [...(e.clipboardData && e.clipboardData.files || [])].filter(x => /^image\//.test(x.type));
+    if (!files.length) return;
+    e.preventDefault();
+    keepCaret();
+    for (const file of files) await insertPicture(file);
+  });
   const ccRows = h('div', { class: showCc ? '' : 'hidden' }, ccRow, bccRow);
   const sheet = h('div', { class: 'sheet compose' },
     h('div', { class: 'sheet-head' },
-      h('h2', null, opts.mode === 'reply' ? 'Reply' : opts.mode === 'replyAll' ? 'Reply all' : opts.mode === 'forward' ? 'Forward' : 'New message'),
+      h('h2', null, opts.mode === 'reply' ? 'Reply' : opts.mode === 'replyAll' ? 'Reply all' : opts.mode === 'forward' || opts.mode === 'forwardAttachment' ? 'Forward' : 'New message'),
       h('button', { class: 'icon-btn', title: 'Bigger', onclick: () => sheet.classList.toggle('full') }, icon('expand')),
       h('button', { class: 'icon-btn', title: 'Close (Esc)', onclick: () => close() }, icon('x'))),
     h('div', { class: 'c-field' }, h('label', null, 'From'), fromSel),
@@ -234,8 +310,16 @@ export function openCompose(opts = {}) {
       h('button', { class: 'icon-btn', title: 'Bold (⌘B)', onclick: fmt('bold') }, icon('bold')),
       h('button', { class: 'icon-btn', title: 'Italic (⌘I)', onclick: fmt('italic') }, icon('italic')),
       h('button', { class: 'icon-btn', title: 'Underline (⌘U)', onclick: fmt('underline') }, icon('underline')),
+      h('button', { class: 'icon-btn', title: 'Text size', onclick: e => sizeMenu(e.currentTarget) }, icon('textSize')),
+      h('button', { class: 'icon-btn', title: 'Text colour', onclick: e => colorMenu(e.currentTarget) }, icon('textColor')),
+      h('span', { class: 'sep' }),
       h('button', { class: 'icon-btn', title: 'Bulleted list', onclick: fmt('insertUnorderedList') }, icon('list')),
+      h('button', { class: 'icon-btn', title: 'Numbered list', onclick: fmt('insertOrderedList') }, icon('listOl')),
       h('button', { class: 'icon-btn', title: 'Quote', onclick: fmt('formatBlock', 'blockquote') }, icon('quote')),
+      h('button', { class: 'icon-btn', title: 'Clear formatting', onclick: fmt('removeFormat') }, icon('eraser')),
+      h('span', { class: 'sep' }),
+      h('button', { class: 'icon-btn', title: 'Insert a picture', onclick: pickPicture }, icon('image')),
+      h('button', { class: 'icon-btn', title: 'Emoji', onclick: e => emojiMenu(e.currentTarget) }, icon('smile')),
       h('button', { class: 'icon-btn', title: 'Link' }, icon('link')),
       h('button', { class: 'icon-btn', title: 'Attach files', onclick: addFiles }, icon('clip')),
       h('span', { class: 'sep' }),
@@ -245,6 +329,8 @@ export function openCompose(opts = {}) {
     errBox,
     h('div', { class: 'sheet-foot' },
       h('div', { class: 'split' }, sendBtn, laterBtn),
+      toggleBtn('important', 'Important', 'Mark as important: it shows with a red ! for the other person', 'important'),
+      toggleBtn('readReceipt', 'Receipt', 'Ask for a read receipt: the other person\u2019s mail app asks them to tell you they read it', 'receipt'),
       S.settings.trackingUrl
         ? h('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12px', color: 'var(--muted)' }, title: 'Get notified when this email is opened' },
             h('input', { type: 'checkbox', onchange: e => { draft.trackOpens = e.target.checked; } }), 'Track opens')
@@ -339,7 +425,9 @@ export function openCompose(opts = {}) {
       text: editor.innerText, bodyHtml: editor.innerHTML,
       inReplyTo: draft.inReplyTo, references: draft.references, replyToId: draft.replyToId,
       attachments: draft.attachments.map(a => ({ path: a.path, filename: a.filename, size: a.size })),
-      forwardAttachments: draft.forward.map(a => ({ fromMessage: a.from, index: a.index, filename: a.filename }))
+      forwardAttachments: draft.forward.map(a => ({ fromMessage: a.from, index: a.index, filename: a.filename })),
+      forwardMessages: draft.forwardEml.map(a => ({ id: a.id, filename: a.filename })),
+      important: !!draft.important, readReceipt: !!draft.readReceipt
     };
   }
 
@@ -351,7 +439,7 @@ export function openCompose(opts = {}) {
     if (!draft.to.length && !draft.cc.length && !draft.bcc.length) { errBox.textContent = 'Add at least one recipient.'; toRow.focusInput(); return false; }
     if (!draft.subject.trim() && !(await api.confirm('Send without a subject?', '', 'Send'))) return false;
     const wordsAttach = /\b(attach(ed|ment|ing)?|enclosed)\b|مرفق|مرفقات/i.test(editor.innerText.split(/On .* wrote:|---------- Forwarded/)[0]);
-    if (wordsAttach && !draft.attachments.length && !draft.forward.length && !(await api.confirm('Send without an attachment?', 'Your message mentions an attachment, but nothing is attached.', 'Send anyway'))) return false;
+    if (wordsAttach && !draft.attachments.length && !draft.forward.length && !draft.forwardEml.length && !(await api.confirm('Send without an attachment?', 'Your message mentions an attachment, but nothing is attached.', 'Send anyway'))) return false;
     errBox.textContent = '';
     return true;
   }

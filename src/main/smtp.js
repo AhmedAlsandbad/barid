@@ -18,8 +18,26 @@ function transportFor(cfg, auth) {
   });
 }
 
+/**
+ * Pictures pasted into a message (and signature logos) are data: URLs in the editor.
+ * Most mail apps hide data: pictures, so they travel inside the email as cid: attachments instead.
+ */
+function inlineDataUrls(mail) {
+  if (!mail.html || !/src\s*=\s*["']data:image\//i.test(mail.html)) return mail;
+  const attachments = [...(mail.attachments || [])];
+  let n = 0;
+  const html = mail.html.replace(/(src\s*=\s*["'])data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)(["'])/gi, (all, pre, type, data, post) => {
+    const cid = `pic${++n}.${Date.now().toString(36)}@barid`;
+    const ext = (type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
+    attachments.push({ filename: `picture-${n}.${ext}`, content: Buffer.from(data.replace(/\s+/g, ''), 'base64'), contentType: type, cid, contentDisposition: 'inline' });
+    return `${pre}cid:${cid}${post}`;
+  });
+  return { ...mail, html, attachments };
+}
+
 /** Build the RFC 822 message once, so the same bytes are sent and saved to Sent. */
-async function buildRaw(mail) {
+async function buildRaw(input) {
+  const mail = inlineDataUrls(input);
   const composer = new MailComposer(mail);
   return new Promise((resolve, reject) => composer.compile().build((err, msg) => err ? reject(err) : resolve(msg)));
 }
@@ -39,7 +57,7 @@ async function send(cfg, auth, draft) {
     references: draft.references && draft.references.length ? draft.references : undefined,
     attachments: draft.attachments || [],
     icalEvent: draft.icalEvent || undefined,
-    headers: { 'X-Mailer': 'Barid' }
+    headers: { 'X-Mailer': 'Barid', ...(draft.headers || {}) },
   };
   const raw = await buildRaw(mail);
   const transport = transportFor(cfg, auth);
@@ -60,4 +78,4 @@ async function verify(cfg, auth) {
   try { await t.verify(); } finally { t.close(); }
 }
 
-module.exports = { send, verify, buildRaw };
+module.exports = { send, verify, buildRaw, inlineDataUrls };

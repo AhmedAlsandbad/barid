@@ -192,7 +192,8 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     if (await win.locator('#sidePane').isVisible()) errors.push('Closing the calendar did not close it');
 
     // Mailbird-style extras: new folder, unsubscribe, templates, send later, undo send
-    await win.locator('.nav-item.new-folder').click();
+    await win.locator('.nav-item', { hasText: 'Inbox' }).first().click({ button: 'right' });
+    await win.locator('.popover button', { hasText: 'New folder' }).click();
     await win.waitForSelector('.folder-sheet input', { timeout: 5000 });
     await shot('13-new-folder.png');
     await win.keyboard.press('Escape');

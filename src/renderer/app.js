@@ -1,5 +1,6 @@
 import { h, fill, icon, logo, avatar, displayName, fmtDate, fmtSize, toast, popover, closePopover, extColor } from './util.js';
 import { openCompose, handleMailto } from './compose.js';
+import { parseQuery, buildQuery, queryChips } from './query.js';
 import { applyTheme, palette } from './themes.js';
 import { startTour, endTour } from './tour.js';
 import { initApps, openApp, closeApp, toggleSide, appInfo, appBadge, appTile, openAppId, sideAppId, refreshAppPanes } from './apps.js';
@@ -70,6 +71,9 @@ export async function reloadAccounts() {
   S.accounts = await api.call('listAccounts');
   if (!S.accounts.length) { showWelcome(); renderAll(); return; }
   hideWelcome();
+  // every account's folders show open, like Outlook, unless you folded one away
+  const folded = new Set(S.settings.collapsedAccounts || []);
+  for (const a of S.accounts) if (!folded.has(a.id)) S.expanded.add(a.id);
   renderSidebar();
   for (const a of S.accounts) loadFolders(a.id);
   maybeTour();
@@ -193,6 +197,7 @@ function visibleThreads() {
 
 async function runSearch(q) {
   ++loadSeq; // a list load still on its way must not replace the results
+  listEnter();
   S.searchMode = true;
   S.loading = true;
   renderListHead();
@@ -217,7 +222,16 @@ export function setView(view) {
   S.threads = []; S.messages = {};
   S.subPick.clear();
   renderAll();
+  listEnter();
   loadView({ cachedFirst: true });
+}
+
+// rows slide in one after another when you open a folder or a search, then stay still while mail updates
+let listEnterTimer = null;
+function listEnter() {
+  document.body.classList.add('list-enter');
+  clearTimeout(listEnterTimer);
+  listEnterTimer = setTimeout(() => document.body.classList.remove('list-enter'), 900);
 }
 
 // ---------------------------------------------------------------- sidebar
@@ -310,6 +324,17 @@ function countBadge(key, n) {
 
 function renderSidebar() {
   const sb = $('sidebar');
+  if (!sb._menu) {
+    sb._menu = true;
+    sb.addEventListener('contextmenu', e => {
+      if (e.defaultPrevented || e.target.closest('input, textarea')) return;
+      e.preventDefault();
+      popover({ x: e.clientX, y: e.clientY }, [
+        { label: 'New folder…', icon: 'folderPlus', hint: '\u21e7N', run: () => newFolderDialog() },
+        { label: 'Rules…', icon: 'rules', run: () => openSettings('rules') }
+      ]);
+    });
+  }
   fill(sb, 
     h('div', { class: 'sidebar-top drag' }),
     h('button', { class: 'compose-btn', onclick: () => openCompose({ mode: 'new' }) }, icon('compose'), 'New message'),
@@ -320,10 +345,12 @@ function renderSidebar() {
         const count = b.box === 'inbox' ? S.inboxUnread : b.box === 'scheduled' ? S.scheduled.length : null;
         if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
         if (b.box === 'gatekeeper' && !(S.settings.gatekeeper && S.settings.gatekeeper.on) && !active) return null;
-        const item = h('button', { class: 'nav-item' + (active ? ' active' : ''), onclick: () => setView({ kind: 'unified', box: b.box }) },
+        const item = h('button', { class: 'nav-item' + (active ? ' active' : ''), dataset: { box: b.box }, onclick: () => setView({ kind: 'unified', box: b.box }) },
           icon(b.icon), h('span', { class: 'label' }, b.label), count ? countBadge('box:' + b.box, count) : null);
-        return b.box === 'unread' ? [item, h('button', { class: 'nav-item new-folder', title: 'Make a folder (Shift+N)', onclick: () => newFolderDialog() }, icon('folderPlus'), h('span', { class: 'label' }, 'New folder'))] : item;
+        item.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); popover({ x: e.clientX, y: e.clientY }, [{ label: 'New folder…', icon: 'folderPlus', hint: '\u21e7N', run: () => newFolderDialog() }]); });
+        return item;
       }),
+      h('button', { class: 'nav-item', dataset: { box: 'contacts' }, onclick: () => openContacts() }, icon('book'), h('span', { class: 'label' }, 'Contacts')),
       (S.settings.snippets || []).length ? [
         h('h6', null, 'Snippets'),
         (S.settings.snippets || []).map(sn => h('button', { class: 'nav-item', title: sn.subject || sn.name, onclick: () => openCompose({
@@ -344,6 +371,7 @@ function renderSidebar() {
       h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account')),
       renderAppsNav()
     ),
+    autoReplyBar(),
     h('div', { class: 'sidebar-foot', id: 'sidebarFoot' })
   );
   renderSidebarFoot();
@@ -374,7 +402,14 @@ function renderAccountNav(a) {
   return [
     h('button', {
       class: 'nav-item' + (open ? ' open' : ''), title: a.email,
-      onclick: () => { open ? S.expanded.delete(a.id) : S.expanded.add(a.id); if (!open && !S.folders[a.id]) loadFolders(a.id); renderSidebar(); }
+      onclick: () => {
+        open ? S.expanded.delete(a.id) : S.expanded.add(a.id);
+        if (!open && !S.folders[a.id]) loadFolders(a.id);
+        renderSidebar();
+        const folded = S.accounts.filter(x => !S.expanded.has(x.id)).map(x => x.id);
+        S.settings = { ...S.settings, collapsedAccounts: folded };
+        api.call('setSettings', { collapsedAccounts: folded }).catch(() => {});
+      }
     },
     icon('chevron', 'chev'), h('span', { class: 'dot', style: { background: a.color } }),
     h('span', { class: 'label' }, a.label || a.email),
@@ -438,6 +473,27 @@ function folderMenu(anchor, a, f) {
   popover(anchor, [
     { label: meta.fav ? 'Remove from Favourites' : 'Add to Favourites', icon: 'star', run: () => setMeta({ fav: !meta.fav }) },
     { label: 'New folder…', icon: 'folderPlus', run: () => newFolderDialog({ accountId: a.id }) },
+    f.unseen ? { label: 'Mark all as read', icon: 'mailOpen', run: async () => {
+      try { await api.call('markFolderRead', a.id, f.path); toast(`Everything in ${folderLabel(f)} is read`); await reloadFolders(); loadView({ silent: true }); }
+      catch (err) { toast(cleanErr(err), { error: true }); }
+    } } : null,
+    ['\\Trash', '\\Junk'].includes(f.specialUse) ? { label: `Empty ${f.specialUse === '\\Trash' ? 'Trash' : 'Junk'}…`, icon: 'trash', run: async () => {
+      const what = f.specialUse === '\\Trash' ? 'Trash' : 'Junk';
+      if (!(await api.confirm(`Empty ${what}?`, `Everything in ${what} for ${a.email} is deleted for good.`, `Empty ${what}`))) return;
+      try { const n = await api.call('emptyFolder', a.id, f.path); toast(`${what} emptied (${n} message${n === 1 ? '' : 's'})`); await reloadFolders(); loadView({ silent: true }); }
+      catch (err) { toast(cleanErr(err), { error: true }); }
+    } } : null,
+    !f.specialUse && f.path !== 'INBOX' ? { label: 'Rename…', icon: 'compose', run: () => renameFolderDialog(a, f) } : null,
+    !f.specialUse && f.path !== 'INBOX' ? { label: 'Delete folder…', icon: 'trash', run: async () => {
+      if (!(await api.confirm(`Delete “${folderLabel(f)}”?`, 'The folder and every email in it are deleted from the server. This can\u2019t be undone.', 'Delete folder'))) return;
+      try {
+        await api.call('deleteFolder', a.id, f.path);
+        toast(`Folder “${folderLabel(f)}” deleted`);
+        if (S.view.kind === 'folder' && S.view.accountId === a.id && S.view.path === f.path) setView({ kind: 'unified', box: 'inbox' });
+        await reloadFolders();
+      } catch (err) { toast(cleanErr(err), { error: true }); }
+    } } : null,
+    '-',
     { title: 'Folder colour' },
     { el: h('div', { style: { display: 'flex', gap: '6px', padding: '2px 4px' } },
       colors.map(c => h('button', {
@@ -448,13 +504,50 @@ function folderMenu(anchor, a, f) {
   ], { width: 220 });
 }
 
+async function reloadFolders() {
+  await Promise.all(S.accounts.map(a => loadFolders(a.id)));
+  renderSidebar();
+}
+
+function renameFolderDialog(a, f) {
+  if (document.querySelector('.folder-sheet')) return;
+  const nameInput = h('input', { class: 'input', value: f.name || folderLabel(f), maxLength: 120, spellcheck: false, dir: 'auto' });
+  const err = h('div', { class: 'form-error hidden' });
+  const parent = f.delimiter && f.path.includes(f.delimiter) ? f.path.slice(0, f.path.lastIndexOf(f.delimiter) + 1) : '';
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  const form = h('form', { class: 'sheet folder-sheet', onsubmit: async e => {
+    e.preventDefault();
+    const name = nameInput.value.trim();
+    if (!name || name === (f.name || folderLabel(f))) return close();
+    try {
+      await api.call('renameFolder', a.id, f.path, parent + name);
+      const metas = { ...(S.settings.folderMeta || {}) };
+      const oldKey = a.id + '|' + f.path;
+      if (metas[oldKey]) { metas[a.id + '|' + parent + name] = metas[oldKey]; delete metas[oldKey]; await api.call('setSettings', { folderMeta: metas }); }
+      close();
+      toast(`Renamed to \u201c${name}\u201d`);
+      if (S.view.kind === 'folder' && S.view.accountId === a.id && S.view.path === f.path) setView({ kind: 'folder', accountId: a.id, path: parent + name, name });
+      await reloadFolders();
+    } catch (x) { err.textContent = cleanErr(x); err.classList.remove('hidden'); }
+  } },
+  h('div', { class: 'sheet-head' }, icon('folder'), h('h2', null, 'Rename folder'), h('button', { class: 'icon-btn', type: 'button', title: 'Close', onclick: close }, icon('x'))),
+  h('div', { class: 'sheet-body' }, nameInput, err),
+  h('div', { class: 'sheet-foot' }, h('span', { class: 'grow' }), h('button', { type: 'button', class: 'btn', onclick: close }, 'Cancel'), h('button', { type: 'submit', class: 'btn primary' }, 'Rename')));
+  const overlay = h('div', { class: 'overlay' }, form);
+  overlay.addEventListener('mousedown', e => { if (e.target === overlay) close(); });
+  document.body.appendChild(overlay);
+  document.addEventListener('keydown', onKey, true);
+  setTimeout(() => { nameInput.focus(); nameInput.select(); }, 40);
+}
+
 // ---------------------------------------------------------------- new folder
 
 /**
  * Make a folder: pick the account and where it goes, name it, done. When emails are passed,
  * they move into the new folder right away.
  */
-export async function newFolderDialog({ accountId, threads } = {}) {
+export async function newFolderDialog({ accountId, threads, onMade } = {}) {
   if (!S.accounts.length) return;
   if (document.querySelector('.folder-sheet')) return;
   let account = accountId || (threads && threads[0] && threads[0].accountId) || (S.view.kind === 'folder' && S.view.accountId) || S.accountFilter || S.accounts[0].id;
@@ -494,6 +587,7 @@ export async function newFolderDialog({ accountId, threads } = {}) {
       S.expanded.add(account);
       await loadFolders(account);
       renderSidebar();
+      if (onMade) { onMade(made); return; }
       if (threads && threads.length) {
         removeThreads(threads);
         try {
@@ -528,13 +622,29 @@ function folderLabel(f) {
   return f.name;
 }
 
+/** Outlook's reminder that automatic replies are on, with a one-click way out. */
+function autoReplyBar() {
+  const ar = S.settings.autoReply || {};
+  if (!ar.on) return null;
+  const waiting = ar.start && Date.now() < ar.start;
+  const over = ar.end && Date.now() > ar.end;
+  const when = waiting ? `Start ${fmtDate(ar.start)}` : ar.end ? (over ? 'Ended' : `Until ${fmtDate(ar.end)}`) : 'Until you turn it off';
+  return h('div', { class: 'autoreply-bar' + (over ? ' over' : '') },
+    h('button', { class: 'ar-text', title: 'Change your automatic reply', onclick: () => openSettings('autoreply') }, icon('reply'),
+      h('span', null, h('b', null, 'Out of office on'), h('small', null, when))),
+    h('button', { class: 'btn small', onclick: async () => {
+      const next = await api.call('setSettings', { autoReply: { on: false } });
+      S.settings = next; renderSidebar(); toast('Automatic replies are off');
+    } }, 'Turn off'));
+}
+
 function renderSidebarFoot() {
   const foot = $('sidebarFoot');
   if (!foot) return;
   fill(foot, 
     h('button', { class: 'icon-btn', title: 'Settings (⌘,)', onclick: () => openSettings() }, icon('settings')),
     h('button', { class: 'icon-btn refresh-btn' + (S.loading || S.refreshingAll ? ' spinning' : ''), title: 'Check for new mail', onclick: () => refresh() }, icon('refresh')),
-    h('span', { class: 'sync-note' }, S.loading ? 'Checking mail…' : S.refreshingAll ? 'Updating every folder…' : (S.lastSync ? `Updated ${fmtDate(S.lastSync)}` : ''))
+    syncNote()
   );
   const u = S.update || {};
   if (u.state === 'ready') {
@@ -542,6 +652,21 @@ function renderSidebarFoot() {
   } else if (u.state === 'downloading') {
     foot.append(h('span', { class: 'update-pill quiet', title: 'Downloading the new version' }, `Updating ${Math.round((u.progress || 0) * 100)}%`));
   }
+}
+
+// what the bottom of the sidebar says while every folder is brought up to date, like Outlook's status bar
+function syncNote() {
+  const p = S.folderSync;
+  if (p && p.running && p.total) {
+    const pct = Math.round((p.done / p.total) * 100);
+    return h('span', { class: 'sync-note folders-sync', title: `Updating ${p.folder}` },
+      h('span', { class: 'sync-line', dir: 'auto' }, `Updating ${p.folder}\u2026 ${p.done + 1} of ${p.total}`),
+      h('span', { class: 'sync-bar' }, h('i', { style: { width: pct + '%' } })));
+  }
+  if (S.loading) return h('span', { class: 'sync-note' }, 'Checking mail\u2026');
+  if (S.refreshingAll) return h('span', { class: 'sync-note' }, 'Updating every folder\u2026');
+  if (p && !p.running && p.at && Date.now() - p.at < 60000) return h('span', { class: 'sync-note ok' }, icon('check'), 'All folders are up to date');
+  return h('span', { class: 'sync-note' }, S.lastSync ? `Updated ${fmtDate(S.lastSync)}` : '');
 }
 
 async function checkForUpdates() {
@@ -559,6 +684,27 @@ function viewTitle() {
   return (BOXES.find(b => b.box === S.view.box) || {}).label || 'Inbox';
 }
 
+/** Empty Trash or Junk, from the list header: every account in the unified box, or this account's folder. */
+function emptyButton() {
+  if (!S.threads.length || S.searchMode) return null;
+  let what, run;
+  if (S.view.kind === 'unified' && (S.view.box === 'trash' || S.view.box === 'junk')) {
+    what = S.view.box === 'trash' ? 'Trash' : 'Junk';
+    run = () => api.call('emptyBox', S.view.box);
+  } else if (S.view.kind === 'folder') {
+    const f = (S.folders[S.view.accountId] || []).find(x => x.path === S.view.path);
+    if (!f || !['\\Trash', '\\Junk'].includes(f.specialUse)) return null;
+    what = f.specialUse === '\\Trash' ? 'Trash' : 'Junk';
+    run = () => api.call('emptyFolder', S.view.accountId, f.path);
+  } else return null;
+  return h('button', { class: 'btn small danger', onclick: async () => {
+    const where = S.view.kind === 'unified' && S.accounts.length > 1 ? `, in every account,` : '';
+    if (!(await api.confirm(`Empty ${what}?`, `Everything in ${what}${where} is deleted for good.`, `Empty ${what}`))) return;
+    try { const n = await run(); toast(`${what} emptied (${n} message${n === 1 ? '' : 's'})`); loadView({ silent: true }); reloadFolders(); }
+    catch (e) { toast(cleanErr(e), { error: true }); }
+  } }, `Empty ${what}`);
+}
+
 function renderListHead() {
   const head = $('listHead');
   if (!head) return renderList();
@@ -566,13 +712,7 @@ function renderListHead() {
   fill(head, 
     h('h1', null, viewTitle(), sub ? h('span', { class: 'sub' }, sub) : null),
     S.settings.calendarApp && appInfo(S.settings.calendarApp) ? h('button', { class: 'icon-btn' + (sideAppId() ? ' active' : ''), title: (sideAppId() ? 'Hide ' : 'Show ') + appInfo(S.settings.calendarApp).name + ' beside your mail', onclick: () => { toggleSide(S.settings.calendarApp); renderListHead(); } }, icon('calendar')) : null,
-    S.view.kind === 'unified' && S.view.box === 'trash' && S.threads.length
-      ? h('button', { class: 'btn small danger', onclick: async () => {
-          if (!(await api.confirm('Empty the trash?', 'Everything in Trash, in every account, is deleted for good.', 'Empty trash'))) return;
-          try { const n = await api.call('emptyTrash'); toast(`Trash emptied (${n} messages)`); loadView({ silent: true }); }
-          catch (e) { toast(cleanErr(e), { error: true }); }
-        } }, 'Empty trash')
-      : null,
+    emptyButton(),
     S.threads.some(t => t.unread) && !S.searchMode
       ? h('button', { class: 'btn small', title: 'Mark every conversation here as read', onclick: () => act('read', S.threads.filter(t => t.unread)) }, 'Mark all read')
       : null,
@@ -586,10 +726,11 @@ export function renderList() {
   const pane = $('listPane');
   const threads = visibleThreads();
   const searchInput = h('input', {
-    id: 'searchInput', placeholder: isSubsView() ? 'Find a newsletter' : 'Search mail (from:, has:attachment, is:unread\u2026)', value: S.query, spellcheck: false,
-    oninput: e => { S.query = e.target.value; S.person = null; if (!S.query) { S.searchMode = false; loadView({ silent: true }); } else renderRows(); },
+    id: 'searchInput', placeholder: isSubsView() ? 'Find a newsletter' : 'Search mail or a person', value: S.query, spellcheck: false,
+    oninput: e => { S.query = e.target.value; S.person = null; if (!S.query) { S.searchMode = false; closeSuggest(); loadView({ silent: true }); } else { renderRows(); suggestSenders(e.target); } },
+    onblur: () => setTimeout(closeSuggest, 150),
     onkeydown: e => {
-      if (e.key === 'Enter' && S.query.trim() && !isSubsView()) runSearch(S.query.trim());
+      if (e.key === 'Enter' && S.query.trim() && !isSubsView()) { closeSuggest(); runSearch(S.query.trim()); }
       if (e.key === 'Escape') { clearSearch(); e.target.blur(); }
       if (e.key === 'ArrowDown') { e.preventDefault(); e.target.blur(); move(1); }
     }
@@ -597,10 +738,11 @@ export function renderList() {
   fill(pane, 
     h('div', { class: 'loading-bar' + (S.loading ? '' : ' hidden'), id: 'loadingBar' }),
     h('div', { class: 'list-head drag', id: 'listHead' }),
-    h('div', { class: 'search' }, icon('search'), searchInput, S.query ? h('button', { class: 'icon-btn clear', title: 'Clear', onclick: clearSearch }, icon('x')) : null),
-    filterRow(),
-    S.person ? personCard(threads.length)
-      : S.searchMode ? h('div', { class: 'filters' }, h('span', { class: 'chip on' }, `${threads.length} result${threads.length === 1 ? '' : 's'} for “${S.query}”`),
+    h('div', { class: 'search' }, icon('search'), searchInput, S.query ? h('button', { class: 'icon-btn clear', title: 'Clear', onclick: clearSearch }, icon('x')) : null,
+      isSubsView() ? null : h('button', { class: 'icon-btn search-opts' + (S.searchMode && !S.person ? ' on' : ''), title: 'Search options: pick a sender, leave one out, dates, files', onclick: e => searchPanel(e.currentTarget) }, icon('sliders'))),
+    S.person ? null : filterRow(),
+    S.person ? personCard()
+      : S.searchMode ? h('div', { class: 'filters search-chips' }, searchChips(), h('span', { class: 'result-count' }, `${threads.length} result${threads.length === 1 ? '' : 's'}`),
         isSaved(S.query.trim()) ? h('span', { class: 'chip saved-chip' }, icon('check'), 'Saved')
           : h('button', { class: 'chip save-search', title: 'Keep this search in the sidebar', onclick: () => saveSearch(S.query) }, icon('star'), 'Save search')) : null,
     !navigator.onLine ? h('div', { class: 'banner' }, icon('info'), h('span', null, 'You are offline. Your mail is still here, and Barid catches up when you are back online.'), fixButton('offline', null)) :
@@ -625,10 +767,108 @@ export function renderList() {
 }
 
 function clearSearch() {
+  if (S.person) S.listFilter = '';
   S.query = ''; S.searchMode = false; S.person = null;
   renderList();
   if (savedSearches().length) renderSidebar();
   loadView({ silent: true });
+}
+
+// ---------------------------------------------------------------- search: pick a sender, or leave one out
+
+function searchFor(parts) {
+  const q = buildQuery(parts);
+  closeSuggest(); closePopover();
+  if (!q) { clearSearch(); return; }
+  S.query = q; S.person = null;
+  renderList();
+  runSearch(q);
+}
+
+// each part of the search is a chip you can take off on its own
+function searchChips() {
+  const parts = parseQuery(S.query);
+  return queryChips(parts).map(c => h('span', { class: 'chip on q-chip' + (c.kind === 'not' ? ' not' : '') },
+    c.kind === 'not' ? icon('userX') : c.kind === 'from' ? icon('user') : null, h('span', { dir: 'auto' }, c.label),
+    h('button', { class: 'chip-x', title: 'Take this off the search', onclick: () => { const next = parseQuery(S.query); c.drop(next); searchFor(next); } }, icon('x'))));
+}
+
+let suggestSeq = 0;
+function closeSuggest() { document.querySelector('.search-suggest')?.remove(); }
+// while you type a name, offer the people it matches: search their mail, or leave them out
+async function suggestSenders(input) {
+  const text = input.value.trim();
+  const seq = ++suggestSeq;
+  if (text.length < 2 || /:/.test(text) || isSubsView()) { closeSuggest(); return; }
+  let people = [];
+  try { people = await api.call('suggestContacts', text); } catch { people = []; }
+  if (seq !== suggestSeq || document.activeElement !== input) return;
+  closeSuggest();
+  if (!people.length) return;
+  const parts = parseQuery(S.query.replace(text, '').trim());
+  const pick = (address, not) => { const next = { ...parts, words: '' }; (not ? next.notFrom : next.from).push(address); searchFor(next); };
+  const box = h('div', { class: 'search-suggest', onmousedown: e => e.preventDefault() },
+    h('button', { class: 'sg-row sg-words', onclick: () => { closeSuggest(); runSearch(S.query.trim()); } }, icon('search'), h('span', { class: 'grow', dir: 'auto' }, `Search for \u201c${text}\u201d`), h('kbd', null, '\u21b5')),
+    h('div', { class: 'sg-title' }, 'People'),
+    people.slice(0, 6).map(p => h('div', { class: 'sg-row sg-person', onclick: () => pick(p.address, false) },
+      avatar(p, 26),
+      h('div', { class: 'grow sg-who' }, h('b', { dir: 'auto' }, p.name || p.address), p.name ? h('span', null, p.address) : null),
+      h('button', { class: 'sg-btn', title: `Only email from ${p.name || p.address}`, onclick: e => { e.stopPropagation(); pick(p.address, false); } }, icon('user'), 'From'),
+      h('button', { class: 'sg-btn not', title: `Everything except email from ${p.name || p.address}`, onclick: e => { e.stopPropagation(); pick(p.address, true); } }, icon('userX'), 'Not from'))));
+  input.closest('.search').appendChild(box);
+}
+
+// the options panel: every part of a search as a field, like Outlook's search filters
+function searchPanel(anchor) {
+  closeSuggest();
+  const parts = parseQuery(S.searchMode && !S.person ? S.query : '');
+  const people = (kind, list) => {
+    const wrap = h('div', { class: 'sp-people' });
+    const inputEl = h('input', { class: 'input', placeholder: kind === 'notFrom' ? 'Leave out a sender' : 'Name or address', spellcheck: false });
+    const draw = () => {
+      fill(wrap, list.map((v, i) => h('span', { class: 'chip on q-chip' + (kind === 'notFrom' ? ' not' : '') }, h('span', null, v),
+        h('button', { class: 'chip-x', type: 'button', onclick: () => { list.splice(i, 1); draw(); } }, icon('x')))), inputEl);
+    };
+    const add = v => { v = v.trim(); if (v && !list.includes(v)) list.push(v); inputEl.value = ''; draw(); inputEl.focus(); };
+    const dl = h('datalist', { id: 'sp-' + kind });
+    inputEl.setAttribute('list', 'sp-' + kind);
+    inputEl.addEventListener('input', async () => {
+      const t = inputEl.value.trim();
+      if (t.length < 2) return;
+      const found = await api.call('suggestContacts', t).catch(() => []);
+      fill(dl, found.map(p => h('option', { value: p.address }, p.name || '')));
+      if (found.some(p => p.address === t)) add(t);
+    });
+    inputEl.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ',') && inputEl.value.trim()) { e.preventDefault(); add(inputEl.value); } });
+    draw();
+    return h('div', null, wrap, dl);
+  };
+  const from = [...parts.from], notFrom = [...parts.notFrom], to = [...parts.to];
+  const subject = h('input', { class: 'input', value: parts.subject, placeholder: 'Words in the subject', dir: 'auto' });
+  const words = h('input', { class: 'input', value: parts.words, placeholder: 'Words anywhere in the email', dir: 'auto' });
+  const box = (label, on) => { const c = h('input', { type: 'checkbox', checked: on }); return [c, h('label', { class: 'sp-check' }, c, label)]; };
+  const [files, filesEl] = box('Has files', parts.hasAttachment);
+  const [unread, unreadEl] = box('Unread', parts.unread);
+  const [starred, starredEl] = box('Starred', parts.starred);
+  const after = h('input', { class: 'input', type: 'date', value: parts.after });
+  const before = h('input', { class: 'input', type: 'date', value: parts.before });
+  const row = (label, el) => h('div', { class: 'sp-row' }, h('span', { class: 'sp-k' }, label), el);
+  const collect = () => ({ from, notFrom, to, subject: subject.value.trim(), words: words.value.trim(), hasAttachment: files.checked, unread: unread.checked, starred: starred.checked, after: after.value, before: before.value });
+  const panel = h('form', { class: 'search-panel', onsubmit: e => { e.preventDefault(); searchFor(collect()); } },
+    h('div', { class: 'sp-head' }, icon('sliders'), h('b', null, 'Search options')),
+    row('From', people('from', from)),
+    row('Not from', people('notFrom', notFrom)),
+    row('To', people('to', to)),
+    row('Subject', subject),
+    row('Has words', words),
+    row('Date', h('div', { class: 'sp-dates' }, after, h('span', null, 'to'), before)),
+    h('div', { class: 'sp-checks' }, filesEl, unreadEl, starredEl),
+    h('div', { class: 'sp-foot' },
+      h('button', { class: 'link-btn', type: 'button', onclick: () => { closePopover(); clearSearch(); } }, 'Clear'),
+      h('button', { class: 'btn primary', type: 'submit' }, icon('search'), 'Search')));
+  const pop = popover(anchor, [{ el: panel }], { width: 340 });
+  pop.classList.add('search-pop');
+  setTimeout(() => panel.querySelector('input')?.focus(), 30);
 }
 
 // ---------------------------------------------------------------- quick filters
@@ -888,6 +1128,7 @@ function renderRows() {
   markArrivals(list);
 }
 
+let lastRowClick = null;
 function threadRow(t, multiAccount) {
   const latest = S.messages[t.latestId] || {};
   const a = acct(t.accountId) || {};
@@ -899,8 +1140,18 @@ function threadRow(t, multiAccount) {
   const row = h('div', {
     class: 'row' + (t.unread ? ' unread' : '') + (sel ? ' sel' : ''), dataset: { id: t.id },
     draggable: true,
-    onclick: e => onRowClick(e, t),
-    ondblclick: e => { if (!e.target.closest('button')) openInWindow(t); }
+    onclick: e => {
+      // the second click of a double-click belongs to the email the first one picked
+      if (e.detail > 1 && lastRowClick && lastRowClick.id !== t.id && Date.now() - lastRowClick.at < 800) return;
+      if (e.detail <= 1) lastRowClick = { id: t.id, at: Date.now() };
+      onRowClick(e, t);
+    },
+    // the list can refresh between the two clicks: open the email the first click landed on
+    ondblclick: e => {
+      if (e.target.closest('button')) return;
+      const first = lastRowClick && Date.now() - lastRowClick.at < 800 ? S.threads.find(x => x.id === lastRowClick.id) : null;
+      openInWindow(first || t);
+    }
   },
   multiAccount ? h('span', { class: 'acct-bar', style: { background: a.color } }) : null,
   t.unread ? h('span', { class: 'unread-dot' }) : null,
@@ -909,7 +1160,7 @@ function threadRow(t, multiAccount) {
     h('div', { class: 'top' },
       h('span', { class: 'who', dir: 'auto' }, who || '(unknown)'),
       t.count > 1 ? h('span', { class: 'count-pill' }, t.count) : null,
-      h('span', { class: 'badges' }, t.hasAttachments ? icon('clip') : null, t.flagged ? icon('starFill', 'star') : null),
+      h('span', { class: 'badges' }, t.important ? h('span', { class: 'imp', title: 'Marked important by the sender' }, icon('important')) : null, t.hasAttachments ? icon('clip') : null, t.flagged ? icon('starFill', 'star') : null),
       h('span', { class: 'when' }, latest.snoozedUntil ? '' : fmtDate(t.date))),
     h('div', { class: 'subj', dir: 'auto' }, t.subject || '(no subject)'),
     h('div', { class: 'prev', dir: 'auto' },
@@ -1108,7 +1359,7 @@ export async function openThread(t) {
   try {
     const msgs = await api.call('openThread', t.messageIds);
     if (S.selected !== t.id) return;
-    S.thread = msgs;
+    S.thread = msgs && msgs.length ? msgs : [{ error: "Couldn't open this email. Try again, or refresh the list." }];
     if (S.settings.markReadOnOpen && t.unread) {
       t.unread = 0;
       for (const id of t.messageIds) if (S.messages[id]) S.messages[id].flags.seen = true;
@@ -1231,7 +1482,7 @@ function messageCard(m, expanded) {
       h('div', { class: 'from-line' },
         h('button', { class: 'sender-link name', dir: 'auto', title: personTitle, onclick: openPerson }, displayName(m.from) || '(unknown sender)'),
         m.from?.name && fromAddr ? h('span', { class: 'addr' }, fromAddr) : null,
-        null),
+        m.important ? h('span', { class: 'imp-chip', title: 'The sender marked this email important' }, icon('important'), 'Important') : null),
       expanded
         ? h('button', { class: 'to-line', dir: 'auto', title: 'Show details', onclick: e => { e.stopPropagation(); m._details = !m._details; redraw(); } },
           h('span', null, recipients.length ? `to ${recipients.map(nameOf).join(', ')}` : 'to undisclosed recipients'), icon('down', m._details ? 'flip' : ''))
@@ -1252,9 +1503,22 @@ function messageCard(m, expanded) {
       h('div', { class: 'd-row' }, h('span', { class: 'd-k' }, 'Date'), h('span', { class: 'd-v' }, new Date(m.date).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))),
       h('div', { class: 'd-row' }, h('span', { class: 'd-k' }, 'Account'), h('span', { class: 'd-v' }, h('span', { class: 'dot', style: { background: a.color } }), ' ', a.email || '')));
   }
+  if (expanded && m.receiptTo && !m._receiptDone) card._receipt = h('div', { class: 'unsub-bar receipt-bar' }, icon('receipt'),
+    h('span', { class: 'grow', dir: 'auto' }, `${displayName(m.from) || m.receiptTo} asked to know when you read this.`),
+    h('button', { class: 'link-btn', onclick: async e => {
+      e.stopPropagation();
+      try { const r = await api.call('answerReceipt', m.id, true); m._receiptDone = true; redraw(); toast(r.sent ? `Read receipt sent to ${r.to}` : 'Done'); }
+      catch (err) { toast(cleanErr(err), { error: true }); }
+    } }, 'Send receipt'),
+    h('button', { class: 'link-btn', onclick: async e => { e.stopPropagation(); await api.call('answerReceipt', m.id, false).catch(() => {}); m._receiptDone = true; redraw(); } }, 'Don\u2019t send'));
+  if (expanded && m.labels && m.labels.length) card._labels = h('div', { class: 'label-row' }, ...m.labels.map(l => h('span', { class: 'label-chip' }, icon('tag'), l.replace(/^\[(Gmail|Google Mail)\]\//, ''))),
+    h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); labelMenu(e.currentTarget, [m.id], m.accountId, m.labels, redraw, m); } }, 'Change'));
   if (expanded && m.unsubscribe) card._unsub = h('div', { class: 'unsub-bar' }, icon('unsubscribe'), h('span', { class: 'grow' }, 'This is a mailing list.'), h('button', { class: 'link-btn', onclick: () => unsubscribe(m) }, 'Unsubscribe'));
+  head.addEventListener('contextmenu', e => { e.preventDefault(); messageMenu({ x: e.clientX, y: e.clientY }, m, redraw); });
   card.appendChild(head);
   if (card._details) card.appendChild(card._details);
+  if (card._labels) card.appendChild(card._labels);
+  if (card._receipt) card.appendChild(card._receipt);
   if (card._unsub) card.appendChild(card._unsub);
   if (!expanded) {
     card.addEventListener('click', () => card.replaceWith(messageCard(m, true)));
@@ -1436,15 +1700,69 @@ function messageMenu(anchor, m, redraw) {
   popover(anchor, [
     ...(from.address ? [
       { label: `All email with ${displayName(from)}`, icon: 'user', run: () => showPerson(from) },
-      { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(from, m.accountId) },
+      { label: 'Rules', icon: 'rules', hint: '\u203a', run: () => rulesMenu(anchor, from, m.accountId) },
       { label: 'Copy sender address', icon: 'clip', run: () => navigator.clipboard.writeText(from.address).then(() => toast('Address copied')).catch(() => {}) },
       mine ? null : { label: blocked ? `Unblock ${from.address}` : 'Block this sender', icon: 'spam', run: () => toggleBlock(from.address) },
       '-'] : []),
+    { label: 'Forward as attachment', icon: 'attachMail', run: () => openCompose({ mode: 'forwardAttachment', message: m, accountId: m.accountId }) },
+    m.labels ? { label: 'Labels…', icon: 'tag', run: () => labelMenu(anchor, [m.id], m.accountId, m.labels, redraw, m) } : null,
+    '-',
     { label: 'Print', icon: 'external', run: () => api.printMessage(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
     { label: 'Save as PDF', icon: 'download', run: () => api.savePdf(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
     { label: 'Export .eml', icon: 'download', run: () => api.exportEml(m.id).catch(e => toast(cleanErr(e), { error: true })) },
+    { label: 'Show original', icon: 'code', run: () => showOriginal(m) },
     { label: m._showHeaders ? 'Hide headers' : 'Show headers', icon: 'info', run: () => { m._showHeaders = !m._showHeaders; redraw(); } }
   ].filter(Boolean), { width: 270 });
+}
+
+/** Gmail labels: tick the ones this email should have. It stays where it is. */
+async function labelMenu(anchor, ids, accountId, current, redraw, m) {
+  let choices;
+  try { choices = await api.call('labelChoices', accountId); } catch (e) { toast(cleanErr(e), { error: true }); return; }
+  if (!choices) { toast('Labels only work with Gmail accounts.'); return; }
+  const has = new Set(current || []);
+  const items = choices.length
+    ? choices.map(l => ({ label: l.replace(/^\[(Gmail|Google Mail)\]\//, ''), icon: has.has(l) ? 'check' : 'tag', run: async () => {
+        const on = has.has(l);
+        try {
+          await api.call('setLabels', ids, on ? [] : [l], on ? [l] : []);
+          if (m) m.labels = on ? (m.labels || []).filter(x => x !== l) : [...(m.labels || []), l];
+          toast(on ? `Label ${l} removed` : `Labelled ${l}`);
+          if (redraw) redraw();
+        } catch (e) { toast(cleanErr(e), { error: true }); }
+      } }))
+    : [{ title: 'No labels yet. Right-click your account in the sidebar and choose New folder to make one.' }];
+  popover(anchor, [{ title: 'Labels' }, ...items], { width: 260 });
+}
+
+/** The email exactly as it arrived, and whether the sender passed the checks mail servers run. */
+async function showOriginal(m) {
+  let o;
+  try { o = await api.call('showOriginal', m.id); } catch (e) { toast(cleanErr(e), { error: true }); return; }
+  const word = { pass: 'Passed', fail: 'Failed', softfail: 'Weak fail', neutral: 'No answer', none: 'Not set', temperror: 'Error', permerror: 'Error' };
+  const tone = v => v === 'pass' ? 'ok' : /fail/.test(v || '') ? 'bad' : 'meh';
+  const keys = ['spf', 'dkim', 'dmarc'].filter(k => o.checks[k]);
+  const failed = keys.some(k => /fail/.test(o.checks[k]));
+  const verdict = !keys.length ? 'This server didn\u2019t record any sender checks for this email.'
+    : failed ? 'Careful: this email failed a sender check, so it may not really be from who it says.'
+      : keys.every(k => o.checks[k] === 'pass') ? 'The sender passed every check, so it really came from their domain.' : 'Some checks gave no clear answer.';
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  const sheet = h('div', { class: 'sheet orig-sheet' },
+    h('div', { class: 'sheet-head' }, icon('code'), h('h2', null, 'Original email'),
+      h('button', { class: 'icon-btn', title: 'Close', onclick: close }, icon('x'))),
+    h('div', { class: 'orig-checks' },
+      h('div', { class: 'orig-verdict ' + (failed ? 'bad' : keys.length ? 'ok' : 'meh') }, verdict),
+      keys.length ? h('div', { class: 'orig-pills' }, ...keys.map(k => h('span', { class: 'orig-pill ' + tone(o.checks[k]) }, `${k.toUpperCase()}: ${word[o.checks[k]] || o.checks[k]}`))) : null),
+    h('pre', { class: 'orig-source' }, o.source),
+    h('div', { class: 'sheet-foot' },
+      h('button', { class: 'btn', onclick: () => navigator.clipboard.writeText(o.source).then(() => toast('Copied')).catch(() => {}) }, icon('clip'), 'Copy'),
+      h('button', { class: 'btn', onclick: () => api.exportEml(m.id).catch(e => toast(cleanErr(e), { error: true })) }, icon('download'), 'Download .eml'),
+      h('span', { class: 'grow' }),
+      h('button', { class: 'btn primary', onclick: close }, 'Done')));
+  const overlay = h('div', { class: 'overlay', onclick: e => { if (e.target === overlay) close(); } }, sheet);
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(overlay);
 }
 
 async function unsubscribe(m) {
@@ -1627,7 +1945,7 @@ function moreMenu(anchor, t) {
   const m = (S.thread || []).filter(x => !x.error).pop() || {};
   popover(anchor, [
     from ? { label: `All email with ${displayName(latest.from)}`, icon: 'user', run: () => showPerson(latest.from) } : null,
-    from ? { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(latest.from, t.accountId) } : null,
+    from ? { label: 'Rules', icon: 'rules', hint: '\u203a', run: () => rulesMenu(anchor, latest.from, t.accountId) } : null,
     from ? { label: blocked ? `Unblock ${from}` : `Block ${from}`, icon: 'spam', run: () => toggleBlock(from) } : null,
     { label: muted ? 'Unmute this conversation' : 'Mute this conversation', icon: 'clock', run: async () => {
       const list = S.settings.mutedThreads || [];
@@ -1640,6 +1958,9 @@ function moreMenu(anchor, t) {
     { label: 'Print', icon: 'external', run: () => api.printMessage(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
     { label: 'Save as PDF', icon: 'download', run: () => api.savePdf(m.html, m.subject).catch(e => toast(cleanErr(e), { error: true })) },
     { label: 'Export .eml', icon: 'download', run: () => api.exportEml(m.id || t.latestId).catch(e => toast(cleanErr(e), { error: true })) },
+    m.id ? { label: 'Forward as attachment', icon: 'attachMail', run: () => openCompose({ mode: 'forwardAttachment', message: m, accountId: m.accountId }) } : null,
+    m.labels ? { label: 'Labels…', icon: 'tag', run: () => labelMenu(anchor, t.messageIds, t.accountId, m.labels, renderReader, m) } : null,
+    m.id ? { label: 'Show original', icon: 'code', run: () => showOriginal(m) } : null,
     { label: m._showHeaders ? 'Hide headers' : 'Show headers', icon: 'info', run: () => { m._showHeaders = !m._showHeaders; renderReader(); } }
   ].filter(Boolean), { width: 280 });
 }
@@ -1678,7 +1999,7 @@ function rowMenu(anchor, t) {
     ...(many || !from.address ? [] : [
       '-',
       { label: `All email with ${displayName(from)}`, icon: 'user', run: () => showPerson(from) },
-      { label: 'Make a rule for this sender…', icon: 'rules', run: () => makeRule(from, t.accountId) },
+      { label: 'Rules', icon: 'rules', hint: '\u203a', run: () => rulesMenu(anchor, from, t.accountId) },
       mine ? null : { label: blocked ? `Unblock ${from.address}` : 'Block this sender', icon: 'spam', run: () => toggleBlock(from.address) }
     ])
   ].filter(Boolean), { width: 270 });
@@ -1688,6 +2009,33 @@ const sameAddress = (a, b) => String(a || '').trim().toLowerCase() === String(b 
 
 function makeRule(person, accountId) {
   openSettings('rules', null, { rule: { field: 'from', contains: person.address, accountId: accountId || '' } });
+}
+
+// Right-click › Rules, the way Outlook does it: one click to always move a sender's mail, or the full rule editor.
+function rulesMenu(anchor, person, accountId) {
+  const name = displayName(person) || person.address;
+  popover(anchor, [
+    { title: 'Rules' },
+    accountId ? { label: `Always move messages from ${name}…`, icon: 'move', run: () => quickMoveRule(anchor, person, accountId) } : null,
+    { label: 'Create rule…', icon: 'plus', run: () => makeRule(person, accountId) },
+    { label: 'Manage rules…', icon: 'rules', run: () => openSettings('rules') }
+  ].filter(Boolean), { width: 290 });
+}
+
+async function quickMoveRule(anchor, person, accountId) {
+  if (!S.folders[accountId]) await loadFolders(accountId);
+  const skip = new Set(['\\Inbox', '\\Drafts', '\\Sent', '\\Flagged', '\\All']);
+  const make = async folder => {
+    const rule = { id: Date.now().toString(36), field: 'from', contains: person.address, action: 'move', folder, accountId, enabled: true };
+    S.settings = await api.call('setSettings', { rules: [...(S.settings.rules || []), rule] });
+    let n = 0;
+    try { n = await api.call('runRuleNow', rule); } catch (err) { toast(cleanErr(err), { error: true }); }
+    toast(`Email from ${displayName(person) || person.address} now goes to ${folder}${n ? `. Moved ${n} from your inbox.` : '.'}`);
+    loadView({ silent: true });
+  };
+  const items = (S.folders[accountId] || []).filter(f => !skip.has(f.specialUse) && f.path !== 'INBOX')
+    .map(f => ({ label: folderLabel(f), icon: SPECIAL_ICON[f.specialUse] || 'folder', run: () => make(f.path) }));
+  popover(anchor, [{ title: 'Always move to' }, { label: 'New folder…', icon: 'folderPlus', run: () => newFolderDialog({ accountId, onMade: f => make(f.path) }) }, '-', ...items], { width: 260 });
 }
 
 async function toggleBlock(address) {
@@ -1706,6 +2054,7 @@ export async function showPerson(p) {
   if (!address) return;
   closeApp();
   S.person = { address, name: p.name || '' };
+  S.listFilter = '';
   S.personInfo = null;
   S.query = `with:${address}`;
   S.selected = null; S.thread = null; S.multi.clear();
@@ -1714,21 +2063,40 @@ export async function showPerson(p) {
   await runSearch(S.query);
 }
 
-function personCard(count) {
+function personCard() {
   const p = S.person;
   const info = S.personInfo || {};
   const name = p.name || info.name || p.address;
+  const all = S.threads || [];
+  const files = all.filter(t => t.hasAttachments).length;
+  const unread = all.filter(t => t.unread).length;
+  const last = all.reduce((n, t) => Math.max(n, t.date || 0), 0);
+  const tab = (key, label, n) => h('button', { class: 'ptab' + ((S.listFilter || '') === key ? ' on' : ''), onclick: () => { S.listFilter = key; renderList(); } },
+    label, n ? h('span', { class: 'ptab-n' }, n) : null);
+  // a contact page like Mailbird's: who they are, what you can do, and your mail with them
   return h('div', { class: 'person-card' },
-    avatar({ name, address: p.address }, 46),
-    h('div', { class: 'grow' },
-      h('div', { class: 'pname', dir: 'auto' }, name),
-      name !== p.address ? h('div', { class: 'paddr' }, p.address) : null,
-      h('div', { class: 'pmeta' }, `${count} conversation${count === 1 ? '' : 's'}`, info.wrote ? ' · you have written to them' : '', info.blocked ? ' · blocked' : '')),
+    h('div', { class: 'person-top' },
+      h('div', { class: 'person-photo' }, avatar({ name, address: p.address }, 64)),
+      h('div', { class: 'person-id' },
+        h('div', { class: 'pname', dir: 'auto' }, name),
+        name !== p.address ? h('div', { class: 'paddr' }, p.address) : null,
+        h('div', { class: 'pmeta' },
+          info.company ? h('span', { dir: 'auto' }, info.company) : null,
+          info.phone ? h('span', null, info.phone) : null,
+          info.wrote ? h('span', { class: 'pbadge' }, icon('check'), 'You write to each other') : null,
+          info.blocked ? h('span', { class: 'pbadge bad' }, icon('spam'), 'Blocked') : null,
+          last ? h('span', null, `Last email ${fmtDate(last)}`) : null)),
+      h('button', { class: 'icon-btn person-close', title: 'Close', onclick: clearSearch }, icon('x'))),
     h('div', { class: 'person-actions' },
-      h('button', { class: 'btn small primary', title: `Write to ${name}`, onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), 'Email'),
-      h('button', { class: 'icon-btn', title: 'Make a rule for this sender', onclick: () => makeRule(p, '') }, icon('rules')),
-      h('button', { class: 'icon-btn', title: 'Copy address', onclick: () => { navigator.clipboard.writeText(p.address).then(() => toast('Address copied')).catch(() => {}); } }, icon('clip')),
-      h('button', { class: 'icon-btn', title: 'Close', onclick: clearSearch }, icon('x'))));
+      h('button', { class: 'pact primary', onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), h('span', null, 'Email')),
+      h('button', { class: 'pact', onclick: () => { navigator.clipboard.writeText(p.address).then(() => toast('Address copied')).catch(() => {}); } }, icon('clip'), h('span', null, 'Copy')),
+      h('button', { class: 'pact', onclick: () => openContacts({ name, address: p.address }) }, icon('book'), h('span', null, info.saved ? 'Contact' : 'Save')),
+      h('button', { class: 'pact', onclick: e => rulesMenu(e.currentTarget, p, (all[0] || {}).accountId || '') }, icon('rules'), h('span', null, 'Rules')),
+      h('button', { class: 'pact', onclick: () => toggleBlock(p.address).then(() => api.call('person', p.address).then(i => { S.personInfo = i; renderList(); }).catch(() => {})) }, icon('spam'), h('span', null, info.blocked ? 'Unblock' : 'Block'))),
+    h('div', { class: 'person-tabs' },
+      tab('', 'Emails', all.length || null),
+      tab('unread', 'Unread', unread || null),
+      tab('files', 'Files', files || null)));
 }
 
 function snoozeMenu(anchor, threads) {
@@ -1846,6 +2214,7 @@ export function applySettings(s) {
   const paneChanged = (prev.readingPane && prev.readingPane !== s.readingPane) || (prev.newestFirst !== undefined && prev.newestFirst !== s.newestFirst);
   const lookChanged = ['theme', 'palette', 'darkMessages', 'accentColor'].some(k => prev[k] !== undefined && prev[k] !== s[k]);
   S.settings = s;
+  if (JSON.stringify(prev.autoReply || {}) !== JSON.stringify(s.autoReply || {}) && $('sidebar')) renderSidebar();
   paintTheme();
   const b = document.body.classList;
   b.toggle('glass', window.barid.platform === 'darwin' && s.glass !== false);
@@ -1855,6 +2224,7 @@ export function applySettings(s) {
   b.toggle('prev-1', s.previewLines === 1);
   b.toggle('prev-0', s.previewLines === 0);
   b.toggle('no-avatars', s.showAvatars === false);
+  for (const l of ['barid', 'mailbird', 'outlook']) b.toggle('look-' + l, (s.look || 'barid') === l);
   if ((paneChanged || (lookChanged && S.thread)) && document.getElementById('reader')) renderReader();
 }
 // Match Mac: follow the system when it switches between light and dark
@@ -1905,6 +2275,11 @@ async function boot() {
     }
     if (touched) renderSidebar();
   });
+  api.on('folders-progress', p => {
+    S.folderSync = p;
+    if (!p.running) { S.lastSync = p.at || Date.now(); for (const a of S.accounts) loadFolders(a.id); setTimeout(renderSidebarFoot, 61000); }
+    renderSidebarFoot();
+  });
   api.on('settings', s => { applySettings(s); renderRows(); });
   api.on('account-status', st => {
     const prev = S.status[st.accountId];
@@ -1926,6 +2301,7 @@ async function boot() {
   api.on('rules-paused', () => toast('Barid paused a rule that was sending almost every email to Trash. Check Settings › Rules.'));
   api.on('outbox', list => { S.scheduled = list; renderSidebar(); if (S.view.box === 'scheduled') renderRows(); });
   api.on('scheduled-sent', info => toast(`Scheduled email sent: ${info.subject || '(no subject)'}`));
+  api.on('auto-replied', info => toast(`Automatic reply sent to ${(info.to || []).slice(0, 2).join(', ')}${info.count > 2 ? ` and ${info.count - 2} more` : ''}`));
   api.call('listScheduled').then(list => { S.scheduled = list; renderSidebar(); }).catch(() => {});
   api.on('command', cmd => {
     const sel = selectedThreads();
@@ -1988,3 +2364,101 @@ function showRescue(err) {
 window.__baridStarted = true;
 // the help screen counts as drawn too, so the window isn't reloaded out from under it
 boot().then(() => { window.__baridDrawn = true; window.barid.ready(); }).catch(err => { window.__baridDrawn = true; showRescue(err); window.barid.ready(); });
+
+
+// ---------- contacts ----------
+
+/** Your address book, like Mailbird's Contacts: people you write to, and the ones you add yourself. */
+async function openContacts(select) {
+  let list = [];
+  let current = null; // the contact being edited; { isNew: true } for a new one
+  let q = '';
+  const search = h('input', { class: 'input', placeholder: 'Search contacts', spellcheck: false, oninput: e => { q = e.target.value; load(); } });
+  const listEl = h('div', { class: 'ct-list' });
+  const pane = h('div', { class: 'ct-pane' });
+  const countEl = h('span', { class: 'ct-count' });
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape' && !e.target.closest('input,textarea')) { e.stopPropagation(); close(); } };
+
+  async function load() {
+    try { list = await api.call('listContacts', q); } catch (e) { toast(cleanErr(e), { error: true }); list = []; }
+    countEl.textContent = `${list.length} ${list.length === 1 ? 'person' : 'people'}`;
+    drawList();
+  }
+  function drawList() {
+    fill(listEl, list.length ? list.map(c => h('button', {
+      class: 'ct-row' + (current && !current.isNew && current.address === c.address ? ' active' : ''),
+      onclick: () => { current = c; drawList(); drawPane(); }
+    }, avatar({ name: c.name, address: c.address }, 32),
+      h('span', { class: 'ct-who' },
+        h('b', { dir: 'auto' }, c.name || c.address),
+        h('span', null, c.name ? c.address : (c.company || ''))),
+      c.saved ? h('span', { class: 'ct-saved', title: 'You saved this contact' }, icon('book')) : null))
+      : h('div', { class: 'empty' }, q ? 'Nobody matches that search.' : 'No contacts yet. People you write to show up here.'));
+  }
+  function drawPane() {
+    if (!current) {
+      fill(pane, h('div', { class: 'ct-empty' }, icon('book'), h('b', null, 'Pick someone, or add a new contact'),
+        h('span', null, 'Barid adds people you email by itself. Contacts you save here keep the name you give them.')));
+      return;
+    }
+    const c = current;
+    const field = (label, key, { tag = 'input', ...attrs } = {}) => {
+      const input = h(tag, { class: 'input', dir: 'auto', name: key, ...attrs });
+      input.value = c[key] || '';
+      return h('label', { class: 'field' }, h('span', null, label), input);
+    };
+    const err = h('div', { class: 'err-text' });
+    const form = h('form', { class: 'ct-form', onsubmit: async e => {
+      e.preventDefault();
+      const data = Object.fromEntries(new FormData(form).entries());
+      try {
+        const saved = await api.call('saveContact', data, c.isNew ? null : c.address);
+        toast(`${saved.name || saved.address} saved`);
+        current = saved; await load(); if (current === saved) drawPane(); // unless they already moved on
+      } catch (e2) { err.textContent = cleanErr(e2); }
+    } },
+      h('div', { class: 'ct-head' }, avatar({ name: c.name, address: c.address }, 56),
+        h('div', null, h('h3', { dir: 'auto' }, c.isNew ? 'New contact' : (c.name || c.address)),
+          c.isNew ? null : h('span', { class: 'ct-sub' }, c.count ? `${c.count} email${c.count === 1 ? '' : 's'} together${c.last ? ' · last ' + fmtDate(c.last) : ''}` : 'Saved by you'))),
+      field('Name', 'name', { placeholder: 'Full name' }),
+      field('Email', 'address', { type: 'email', required: true, placeholder: 'name@company.com' }),
+      field('Company', 'company'),
+      field('Phone', 'phone', { type: 'tel' }),
+      field('Notes', 'note', { tag: 'textarea', rows: 3 }),
+      err,
+      h('div', { class: 'ct-actions' },
+        h('button', { type: 'submit', class: 'btn primary' }, c.isNew ? 'Add contact' : 'Save'),
+        c.isNew ? null : h('button', { type: 'button', class: 'btn', onclick: () => { close(); openCompose({ mode: 'new', to: [{ name: c.name, address: c.address }] }); } }, icon('compose'), 'Write email'),
+        c.isNew ? null : h('button', { type: 'button', class: 'btn', onclick: () => { close(); showPerson({ name: c.name, address: c.address }); } }, icon('user'), 'All email'),
+        h('span', { class: 'grow' }),
+        c.isNew ? null : h('button', { type: 'button', class: 'btn danger', onclick: async () => {
+          if (!(await api.confirm(`Remove ${c.name || c.address}?`, 'They leave your contacts and stop showing up when you type an address. Their emails stay.', 'Remove'))) return;
+          await api.call('deleteContact', c.address);
+          toast('Contact removed');
+          current = null; await load(); if (current === null) drawPane();
+        } }, 'Remove')));
+    fill(pane, form);
+    if (c.isNew) setTimeout(() => form.querySelector('[name=name]').focus(), 30);
+  }
+
+  const sheet = h('div', { class: 'sheet contacts-sheet' },
+    h('div', { class: 'sheet-head' }, icon('book'), h('h2', null, 'Contacts'), countEl,
+      h('button', { class: 'icon-btn', title: 'Close', onclick: close }, icon('x'))),
+    h('div', { class: 'ct-body' },
+      h('div', { class: 'ct-side' },
+        h('div', { class: 'ct-tools' }, search,
+          h('button', { class: 'btn small primary', onclick: () => { current = { isNew: true, name: '', address: '' }; drawList(); drawPane(); } }, icon('plus'), 'New')),
+        listEl),
+      pane));
+  const overlay = h('div', { class: 'overlay', onclick: e => { if (e.target === overlay) close(); } }, sheet);
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(overlay);
+  await load();
+  if (select) {
+    const addr = String(select.address || select).toLowerCase();
+    current = list.find(c => c.address === addr) || { isNew: true, name: select.name && select.name !== addr ? select.name : '', address: addr };
+  }
+  drawList(); drawPane();
+  search.focus();
+}

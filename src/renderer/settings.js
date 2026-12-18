@@ -91,6 +91,7 @@ const TILE_HINTS = {
 
 export function showWelcome() {
   if (welcomeEl) return;
+  const welcomeErr = h('div', { class: 'err-text' });
   welcomeEl = h('div', { class: 'welcome' },
     h('div', { class: 'drag-top' }),
     h('div', { class: 'welcome-shell' },
@@ -107,10 +108,8 @@ export function showWelcome() {
       h('div', { class: 'welcome-main' },
         h('h2', null, 'Let\u2019s add your first account'),
         h('p', { class: 'sub' }, 'Pick your provider and we\u2019ll take it from there. Gmail, Outlook and Yahoo sign you in through your browser, no passwords to type.'),
-        h('div', { class: 'providers' }, TILES.map(t => h('button', { class: 'provider', onclick: () => openAddAccount(t.key) },
-          h('span', { class: 'pmark', style: { background: t.color }, innerHTML: t.svg }),
-          h('span', { class: 'ptext' }, h('b', null, t.name), h('small', null, TILE_HINTS[t.key] || '')),
-          icon('chevron')))))));
+        h('div', { class: 'providers' }, TILES.map(t => providerTile(t, { scope: () => welcomeEl || document, err: welcomeErr }))),
+        welcomeErr)));
   document.body.appendChild(welcomeEl);
 }
 
@@ -120,7 +119,76 @@ export function hideWelcome() {
 
 // ------------------------------------------------------------ add account
 
+const SAMPLE = { gmail: 'you@gmail.com', outlook: 'you@outlook.com', office365: 'you@example.com', icloud: 'you@icloud.com', yahoo: 'you@yahoo.com', other: 'you@example.com' };
+const ONE_CLICK = { gmail: 'google', outlook: 'microsoft', yahoo: 'yahoo' };
+
+/** Sign in through the browser and add the account. Barid comes back to the front by itself. */
+async function browserSignIn(kind, provider, loginHint = '', name = '') {
+  const res = await api.call('oauthSignIn', kind, loginHint);
+  return api.call('addAccount', { email: res.email || loginHint, name, provider, oauthToken: res.token });
+}
+
+async function accountAdded(acc) {
+  hideWelcome();
+  await reloadAccounts();
+  loadView();
+  toast(`${acc.email} added. Getting your mail\u2026`);
+}
+
+/**
+ * Add account from the sidebar or the menu: pick a provider first. Gmail, Outlook and Yahoo
+ * open the browser straight away; the rest go to the form.
+ */
+// One provider tile. Gmail, Outlook and Yahoo sign in through the browser in one click and come straight back;
+// the others open the form for that provider.
+function providerTile(t, { scope, err, before = () => {}, after = () => {} }) {
+  const kind = ONE_CLICK[t.key];
+  const hint = kind ? 'Sign in with your browser' : (TILE_HINTS[t.key] || '');
+  const btn = h('button', { class: 'provider' + (kind ? ' one' : ''), 'data-provider': t.key },
+    h('span', { class: 'pmark', style: { background: t.color }, innerHTML: t.svg }),
+    h('span', { class: 'ptext' }, h('b', null, t.name), h('small', null, hint)),
+    kind ? icon('external') : icon('chevron'));
+  btn.onclick = async () => {
+    if (!kind) { before(); openAddAccount(t.key); return; }
+    err.textContent = '';
+    const g = await api.call('guessSettings', SAMPLE[t.key]).catch(() => null);
+    if (!g || !(g.oauthReady && g.oauthReady[kind])) { before(); openAddAccount(t.key); return; }
+    const small = btn.querySelector('small');
+    const all = () => scope().querySelectorAll('.provider');
+    btn.classList.add('busy');
+    all().forEach(b => { b.disabled = true; });
+    fill(small, h('span', { class: 'spinner' }), 'Waiting for your browser\u2026');
+    try {
+      const acc = await browserSignIn(kind, g.provider);
+      before();
+      accountAdded(acc);
+    } catch (e) {
+      err.textContent = cleanErr(e);
+      fill(small, hint);
+    } finally {
+      btn.classList.remove('busy');
+      all().forEach(b => { b.disabled = false; });
+      after();
+    }
+  };
+  return btn;
+}
+
+function providerPicker() {
+  const err = h('div', { class: 'err-text' });
+  let ui;
+  ui = sheet('Add an account', h('div', { class: 'pane picker' },
+    h('p', { class: 'sub' }, 'Gmail, Outlook and Yahoo sign you in through your browser, then bring you right back here. No passwords to type.'),
+    h('div', { class: 'providers one-click' }, TILES.map(t => providerTile(t, { scope: () => ui.box, err, before: () => ui.close() }))),
+    err,
+    h('div', { class: 'picker-foot' },
+      h('button', { class: 'link-btn', onclick: () => { ui.close(); openAddAccount('email'); } }, icon('key'), 'Use an email address and password instead'))
+  ), { cls: 'add-account picker-sheet' });
+}
+
 export function openAddAccount(providerKey) {
+  if (!providerKey) { providerPicker(); return; }
+  if (providerKey === 'email') providerKey = null;
   const tileKey = providerKey && providerKey !== 'other' ? providerKey : null;
   let guess = null;
   let showAdvanced = providerKey === 'other';
@@ -184,9 +252,7 @@ export function openAddAccount(providerKey) {
         err.textContent = '';
         spinBtn(btn, true, 'Waiting for your browser\u2026');
         try {
-          const res = await api.call('oauthSignIn', kind, email.value.trim());
-          const acc = await api.call('addAccount', { email: res.email || email.value.trim(), name: name.value.trim(), provider: g.provider, oauthToken: res.token });
-          done(acc);
+          done(await browserSignIn(kind, g.provider, email.value.trim(), name.value.trim()));
         } catch (e) { err.textContent = cleanErr(e); spinBtn(btn, false, label); }
       };
       return h('div', null, btn,
@@ -218,12 +284,12 @@ export function openAddAccount(providerKey) {
 
   async function done(acc) {
     ui.close();
-    hideWelcome();
-    await reloadAccounts();
-    loadView();
-    toast(`${acc.email} added. Getting your mail…`);
+    accountAdded(acc);
   }
 
+  // the browser sign-in button shows up while you type, as soon as the address is a Gmail, Outlook or Yahoo one
+  let typing = null;
+  email.addEventListener('input', () => { clearTimeout(typing); if (isEmail(email.value.trim())) typing = setTimeout(fillGuess, 350); });
   email.addEventListener('change', fillGuess);
   email.addEventListener('blur', fillGuess);
   email.addEventListener('keydown', e => { if (e.key === 'Enter') { fillGuess(); pass.focus(); } });
@@ -251,6 +317,7 @@ const TABS = [
   ['appearance', 'Appearance', 'palette'],
   ['reading', 'Reading', 'mailOpen'],
   ['writing', 'Writing', 'compose'],
+  ['autoreply', 'Automatic replies', 'reply'],
   ['rules', 'Rules', 'rules'],
   ['apps', 'Apps', 'apps'],
   ['notifications', 'Notifications', 'bell'],
@@ -265,7 +332,7 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
   const pane = h('div', { class: 'pane' });
   const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), onclick: () => { current = k; accountId = null; drawNav(); draw(); } }, icon(ic), h('span', { class: 'label' }, label))));
   const draw = () => {
-    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, rules: rulesPane, apps: appsPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
+    const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, autoreply: autoReplyPane, rules: rulesPane, apps: appsPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
     fill(pane, ...[].concat(fn()));
   };
 
@@ -486,8 +553,28 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
     const font = h('select', { class: 'input font-pick', onchange: e => save({ font: e.target.value }) },
       ...FONTS.map(f => h('option', { value: f.id, selected: (s.font || 'system') === f.id, style: { fontFamily: f.css } }, f.name)));
 
+    // the whole feel of the app in one pick: Barid's own, or close to Mailbird or Outlook
+    const LOOKS = [
+      { id: 'barid', name: 'Barid', note: 'Warm and roomy', palette: 'barid' },
+      { id: 'mailbird', name: 'Mailbird style', note: 'Colourful icons, rounded cards', palette: 'mailbird' },
+      { id: 'outlook', name: 'Outlook style', note: 'Clean, blue, square', palette: 'outlook' }
+    ];
+    const looks = h('div', { class: 'look-grid' });
+    const drawLooks = () => fill(looks, ...LOOKS.map(l => {
+      const on = (S.settings.look || 'barid') === l.id;
+      return h('button', { class: 'look-card look-' + l.id + (on ? ' on' : ''), 'data-look': l.id, onclick: async () => { await save({ look: l.id, palette: l.palette, accentColor: '' }); drawLooks(); drawThemes(); } },
+        h('div', { class: 'lk-mini' },
+          h('div', { class: 'lk-sb' }, h('i', { class: 'lk-btn' }), h('i', { class: 'lk-nav on' }), h('i', { class: 'lk-nav' }), h('i', { class: 'lk-nav' })),
+          h('div', { class: 'lk-list' }, [0, 1, 2].map(i => h('div', { class: 'lk-row' + (i === 0 ? ' unread' : '') }, h('i', { class: 'lk-av' }), h('div', { class: 'lk-lines' }, h('i'), h('i'))))),
+          h('div', { class: 'lk-read' }, h('i'), h('i'), h('i'))),
+        h('div', { class: 'name' }, l.name, on ? icon('check') : null),
+        h('div', { class: 'tnote' }, l.note));
+    }));
+    drawLooks();
+
     return [
       h('h3', null, 'Appearance'),
+      field('Style', looks, 'Changes the shape and feel of the whole app. You can still pick any theme colours below.'),
       field('Mode', seg([['system', 'Match Mac'], ['light', 'Light'], ['dark', 'Dark']], s.theme, v => save({ theme: v }).then(() => setTimeout(drawThemes, 60)))),
       field('Theme', grid, 'Every theme has a light and a dark version.'),
       field('Accent colour', accents, 'Buttons, links and the selected email use this colour.'),
@@ -660,6 +747,7 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
     return [
       h('h3', null, 'Reading'),
       toggle('Mark as read when opened', s.markReadOnOpen, v => save({ markReadOnOpen: v })),
+      toggle('Offer to send read receipts', s.readReceipts !== 'never', v => save({ readReceipts: v ? 'ask' : 'never' }), 'When a sender asks to know you read their email, Barid shows a bar so you can send it or not. Nothing is sent unless you click Send receipt.'),
       toggle('Smart Inbox', s.smartInbox !== false, v => save({ smartInbox: v }), 'People first, then notifications and newsletters grouped below, like Spark.'),
       toggle('Gatekeeper', !!(s.gatekeeper && s.gatekeeper.on), async v => { await api.call('setGatekeeper', v); const st = await api.call('settings'); S.settings = st; draw(); }, 'New senders wait in the Gatekeeper box until you approve them. Everyone already in your inbox is approved when you turn it on.'),
       field('Swipe with two fingers on an email', h('div', { class: 'rule-line' },
@@ -734,6 +822,64 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
       h('h3', { style: { marginTop: '22px' } }, 'Snippets'),
       h('p', { class: 'help', style: { marginTop: 0 } }, 'A whole email ready in one click: recipients, subject and text. Snippets appear in the sidebar; click one and just press Send.'),
       snippetList
+    ];
+  }
+
+  function autoReplyPane() {
+    const ar = { on: false, start: null, end: null, subject: '', message: '', accountIds: [], onlyContacts: false, everyDays: 4, ...(S.settings.autoReply || {}) };
+    const put = patch => { Object.assign(ar, patch); return save({ autoReply: patch }); };
+    const pad = n => String(n).padStart(2, '0');
+    const local = ms => { if (!ms) return ''; const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+    const fromLocal = v => (v ? new Date(v).getTime() : null);
+    const status = h('div', { class: 'ar-status' });
+    const drawStatus = () => {
+      const now = Date.now();
+      const msg = !ar.on ? ['off', 'Automatic replies are off.']
+        : !String(ar.message || '').trim() ? ['warn', 'Write a message below, or nothing is sent.']
+        : ar.start && now < ar.start ? ['wait', `Replies start ${new Date(ar.start).toLocaleString()}.`]
+        : ar.end && now > ar.end ? ['warn', 'The end date has passed, so nothing is being sent.']
+        : ['on', ar.end ? `On. People who write to you get your reply until ${new Date(ar.end).toLocaleString()}.` : 'On. People who write to you get your reply until you turn it off.'];
+      status.className = 'ar-status ' + msg[0];
+      fill(status, icon(msg[0] === 'on' ? 'check' : msg[0] === 'off' ? 'reply' : 'clock'), h('span', null, msg[1]));
+    };
+    const start = input({ type: 'datetime-local', value: local(ar.start), onchange: async e => { await put({ start: fromLocal(e.target.value) }); drawStatus(); } });
+    const end = input({ type: 'datetime-local', value: local(ar.end), onchange: async e => { await put({ end: fromLocal(e.target.value) }); drawStatus(); } });
+    const dates = h('div', { class: 'ar-dates' + (ar.start || ar.end ? '' : ' hidden') }, h('label', null, 'Start', start), h('label', null, 'End', end));
+    const period = seg([['always', 'Until I turn them off'], ['dates', 'Only between two dates']], ar.start || ar.end ? 'dates' : 'always', async v => {
+      dates.classList.toggle('hidden', v !== 'dates');
+      if (v === 'always') { start.value = ''; end.value = ''; await put({ start: null, end: null }); }
+      else if (!ar.end) { const d = new Date(); d.setDate(d.getDate() + 7); d.setHours(9, 0, 0, 0); end.value = local(d.getTime()); await put({ end: d.getTime() }); }
+      drawStatus();
+    });
+    let timer = null;
+    const later = patch => { clearTimeout(timer); Object.assign(ar, patch); timer = setTimeout(async () => { await save({ autoReply: patch }); drawStatus(); }, 400); };
+    const subject = input({ value: ar.subject || '', placeholder: 'Automatic reply: (their subject)', dir: 'auto', oninput: e => later({ subject: e.target.value }) });
+    const message = h('textarea', { class: 'input ar-message', dir: 'auto', placeholder: 'Hi, thanks for your email. I\u2019m out of the office until Sunday with limited access to email. I\u2019ll reply as soon as I\u2019m back.', oninput: e => later({ message: e.target.value }) }, ar.message || '');
+    const samples = [
+      ['Out of office', 'Hi, thanks for your email. I\u2019m out of the office with limited access to email and will reply as soon as I\u2019m back.'],
+      ['On holiday', 'Hi, thanks for your message. I\u2019m on holiday and back on [date]. For anything urgent, please contact [name] at [email].'],
+      ['\u0628\u0627\u0644\u0639\u0631\u0628\u064a', '\u0623\u0647\u0644\u0627\u064b\u060c \u0634\u0643\u0631\u0627\u064b \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u062a\u0643. \u0623\u0646\u0627 \u062e\u0627\u0631\u062c \u0627\u0644\u0645\u0643\u062a\u0628 \u062d\u0627\u0644\u064a\u0627\u064b\u060c \u0648\u0633\u0623\u0631\u062f \u0639\u0644\u064a\u0643 \u0641\u0648\u0631 \u0639\u0648\u062f\u062a\u064a.']
+    ];
+    const sampleRow = h('div', { class: 'ar-samples' }, h('span', { class: 'help' }, 'Start from:'), ...samples.map(([label, text]) => h('button', { class: 'chip', dir: 'auto', onclick: () => { message.value = text; later({ message: text }); message.focus(); } }, label)));
+    const allIds = S.accounts.map(a => a.id);
+    const acctBox = h('div', { class: 'ar-accounts' }, ...S.accounts.map(a => h('label', { class: 'toggle' },
+      h('input', { type: 'checkbox', checked: !ar.accountIds.length || ar.accountIds.includes(a.id), onchange: async () => {
+        const picked = [...acctBox.querySelectorAll('input')].map((el, i) => (el.checked ? allIds[i] : null)).filter(Boolean);
+        await put({ accountIds: picked.length === allIds.length ? [] : picked });
+      } }), h('span', null, a.email))));
+    drawStatus();
+    return [
+      h('h3', null, 'Automatic replies'),
+      h('p', { class: 'help', style: { marginTop: 0 } }, 'Let people know you\u2019re away, like Out of office in Outlook. Each person gets your reply once, not on every email.'),
+      toggle('Send automatic replies', ar.on, async v => { await put({ on: v }); drawStatus(); }),
+      status,
+      field('When', h('div', null, period, dates)),
+      field('Subject', subject, 'Leave it empty to use \u201cAutomatic reply:\u201d and their subject.'),
+      field('Message', h('div', null, message, sampleRow)),
+      S.accounts.length > 1 ? field('Accounts', acctBox, 'Only email that reaches these accounts gets a reply.') : null,
+      toggle('Only reply to people I\u2019ve emailed before', ar.onlyContacts, v => put({ onlyContacts: v }), 'Strangers and cold emails get no reply.'),
+      field('Reply to the same person again after', seg([['1', '1 day'], ['4', '4 days'], ['7', '7 days']], String(ar.everyDays || 4), v => put({ everyDays: Number(v) }))),
+      h('div', { class: 'help ar-note' }, icon('info'), h('span', null, 'Barid sends these while it\u2019s open on your Mac, even hidden in the menu bar. Newsletters, mailing lists, automatic emails, no-reply addresses, and mail without your address in To or Cc (like forwarded mail or Bcc), never get one.'))
     ];
   }
 

@@ -23,7 +23,8 @@ let safeLook = false;
 
 const API_METHODS = new Set([
   'listAccounts', 'guessSettings', 'addAccount', 'updateAccount', 'removeAccount', 'oauthSignIn', 'reauthAccount', 'approveSender', 'setGatekeeper',
-  'createFolder', 'renameFolder', 'deleteFolder', 'queueSend', 'deleteForever', 'emptyTrash',
+  'createFolder', 'renameFolder', 'deleteFolder', 'markFolderRead', 'queueSend', 'deleteForever', 'emptyTrash', 'emptyBox', 'emptyFolder',
+  'showOriginal', 'answerReceipt', 'labelChoices', 'setLabels', 'listContacts', 'saveContact', 'deleteContact',
   'reorderAccount', 'saveServerDraft', 'listTracked', 'testTracking', 'copyToAccount',
   'settings', 'setSettings', 'prefetch', 'suggestContacts', 'folders', 'loadView', 'search', 'openMessage', 'openThread',
   'trustSender', 'setFlags', 'archive', 'trash', 'spam', 'moveTo', 'snooze', 'unsnooze', 'send',
@@ -277,6 +278,7 @@ function wireService() {
     send('folders-changed', list);
     if (list.some(c => c.inView)) send('mail-changed', { fromServer: true });
   });
+  service.on('folders-progress', p => send('folders-progress', p));
   service.on('settings', s => { webApps.setCustomApps(s.customApps); applyTheme(); send('settings', s); syncTray(); applyLoginItem(s); });
   service.on('unread', () => countUnread());
   service.on('snooze-woke', list => {
@@ -307,6 +309,7 @@ function wireService() {
     send('mail-changed', {});
   });
   service.on('scheduled-sent', info => send('scheduled-sent', info));
+  service.on('auto-replied', info => { log.write('info', `sent ${info.count} automatic repl${info.count === 1 ? 'y' : 'ies'}`); send('auto-replied', info); });
   service.on('scheduled-failed', info => {
     send('outbox', service.listScheduled());
     if (Notification.isSupported()) new Notification({ title: 'A scheduled email was not sent', subtitle: info.subject || '(no subject)', body: info.error }).show();
