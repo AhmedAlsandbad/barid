@@ -1123,3 +1123,10 @@ body.look-outlook .person-card, body.look-outlook .person-card .pact { border-ra
 .ct-form .field textarea { height: 70px; padding: 8px 10px; resize: vertical; }
 .ct-actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
 .ct-actions .grow { flex: 1; }
+
+/* waiting for the browser sign-in: open the page again, or cancel */
+.signin-wait { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 10000; display: flex; align-items: center; gap: 10px; max-width: min(620px, calc(100vw - 40px)); padding: 10px 14px; border-radius: 12px; background: var(--raised); color: var(--text); border: 1px solid var(--border); box-shadow: 0 12px 36px rgba(0,0,0,.18); font-size: 13px; animation: signinIn .22s cubic-bezier(.2,.8,.2,1); }
+.signin-wait .grow { flex: 1; }
+@keyframes signinIn { from { opacity: 0; transform: translate(-50%, 8px); } }
+@media (prefers-reduced-motion: reduce) { .signin-wait { animation: none; } }
+.signin-wait .spinner { border-color: var(--border-strong); border-top-color: var(--accent); flex: none; }

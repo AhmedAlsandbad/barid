@@ -35,6 +35,7 @@ function append(el, children) {
 }
 
 const ICONS = {
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/><path d="M12 14.6v2.2"/>',
   sparkle: '<path d="M12 3.5l1.9 5 5 1.9-5 1.9-1.9 5-1.9-5-5-1.9 5-1.9z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
   crown: '<path d="m3.5 8 4.5 4 4-6.5 4 6.5 4.5-4-1.8 10H5.3z"/>',
   sendLater: '<path d="M21 3.5 10.5 14"/><path d="M21 3.5 15 20l-3.2-5.6"/><path d="M21 3.5 4.5 9.5l4 2.3"/><circle cx="6.5" cy="17.5" r="4"/><path d="M6.5 15.8v1.9l1.2.8"/>',

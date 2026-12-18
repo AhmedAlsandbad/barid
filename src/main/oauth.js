@@ -33,12 +33,6 @@ const ENDPOINTS = {
 // Until a built-in ID is set, Settings > Sign-in apps lets a person use their own.
 const BUILTIN_CLIENTS = {
   google: { clientId: '828870984191-0ftehc67ohoca0set9crlhm7b2o8v1oa.apps.googleusercontent.com', clientSecret: googleClientSecret || '' },
-  yahoo: {
-    authorize: 'https://api.login.yahoo.com/oauth2/request_auth',
-    token: 'https://api.login.yahoo.com/oauth2/get_token',
-    scope: 'openid email profile mail-w',
-    extra: {}
-  },
   yahoo: { clientId: 'dj0yJmk9RnhwZ2M4RGN4dVEzJmQ9WVdrOWNHbFFRelF5VkdJbWNHbzlNQT09JnM9Y29uc3VtZXJzZWNyZXQmc3Y9MCZ4PWJk', clientSecret: yahooClientSecret || '' },
   microsoft: { clientId: '5ea58d55-7065-494c-8010-4ebabd59c433' }
 };
@@ -91,7 +85,7 @@ async function postForm(url, params, headers = {}) {
  * Browser sign-in with PKCE and a loopback redirect (RFC 8252). Opens the system browser.
  * @returns {Promise<{accessToken, refreshToken, expiresAt, email}>}
  */
-async function signIn(provider, { clientId, clientSecret, loginHint }, openExternal, timeoutMs = 5 * 60 * 1000, onReturn = null) {
+async function signIn(provider, { clientId, clientSecret, loginHint }, openExternal, timeoutMs = 5 * 60 * 1000, onReturn = null, control = null) {
   const ep = ENDPOINTS[provider];
   if (!ep) throw new Error(`Unknown provider ${provider}`);
   if (!clientId) throw new Error('Sign-in is not set up in this build yet. Add an app ID in Settings → Sign-in apps, or update Barid.');
@@ -110,7 +104,9 @@ async function signIn(provider, { clientId, clientSecret, loginHint }, openExter
   if (provider === 'yahoo') state = `${server.address().port}.${stateRand}`;
 
   const codePromise = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Sign-in timed out.')), timeoutMs);
+    const timer = setTimeout(() => reject(new Error('Sign-in timed out. Try again.')), timeoutMs);
+    // the person can give up (closed the tab, picked the wrong account) without waiting for the timeout
+    if (control) control.cancel = () => { clearTimeout(timer); reject(new Error('Sign-in was cancelled.')); };
     server.on('request', (req, res) => {
       const u = new URL(req.url, 'http://127.0.0.1');
       if (u.pathname !== '/callback') { res.writeHead(404).end(); return; }
@@ -133,6 +129,8 @@ async function signIn(provider, { clientId, clientSecret, loginHint }, openExter
     client_id: clientId, response_type: 'code', redirect_uri: redirectUri, scope: ep.scope, state,
     code_challenge: challenge, code_challenge_method: 'S256', ...(loginHint ? { login_hint: loginHint } : {}), ...ep.extra
   }).toString();
+  // "Open the page again" for a browser tab that was closed or never came up
+  if (control) control.reopen = () => openExternal(auth.toString());
   await openExternal(auth.toString());
 
   try {

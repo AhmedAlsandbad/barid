@@ -404,8 +404,29 @@ class MailService extends EventEmitter {
 
   async oauthSignIn(provider, loginHint) {
     const app = oauth.resolveClient(provider, this.settings().oauth[provider]);
-    const token = await oauth.signIn(provider, { ...app, loginHint }, this.openExternal, undefined, this.focusApp);
-    return { email: token.email || loginHint || '', token: { provider, ...token } };
+    // only one browser sign-in at a time: a new one replaces one left waiting
+    if (this._signIn && this._signIn.cancel) this._signIn.cancel();
+    const control = {};
+    this._signIn = control;
+    try {
+      const token = await oauth.signIn(provider, { ...app, loginHint }, this.openExternal, undefined, this.focusApp, control);
+      return { email: token.email || loginHint || '', token: { provider, ...token } };
+    } finally {
+      if (this._signIn === control) this._signIn = null;
+    }
+  }
+
+  /** Stop waiting for the browser. */
+  cancelSignIn() {
+    if (this._signIn && this._signIn.cancel) this._signIn.cancel();
+    return true;
+  }
+
+  /** Open the provider's sign-in page again, for a tab that was closed. */
+  async reopenSignIn() {
+    if (!this._signIn || !this._signIn.reopen) return false;
+    await this._signIn.reopen();
+    return true;
   }
 
   /** Sign an existing OAuth account in again (token revoked/expired) without removing it. */
