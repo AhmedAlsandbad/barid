@@ -176,17 +176,19 @@ class DemoService extends EventEmitter {
     this.emit('changed', {});
     return { moved, rules: made };
   }
-  async search(text) {
+  async search(text, accountId, scope = null) {
     const q = String(text).toLowerCase().trim();
     const w = q.match(/^with:(\S+)/);
-    const list = w
+    const special = { '\\Inbox': 'INBOX', '\\Sent': 'Sent', '\\Archive': 'Archive', '\\Drafts': 'Drafts', '\\Trash': 'Trash', '\\Junk': 'Junk' };
+    const inScope = m => (!accountId || m.accountId === accountId) && (!scope || (scope.path ? m.path === scope.path : !scope.special || m.path === special[scope.special]));
+    const list = (w
       ? this.msgs.filter(m => [m.from, ...(m.to || [])].some(p => p && String(p.address).toLowerCase() === w[1]))
       : this.msgs.filter(m => q.split(/\s+/).every(word => {
         if (word === 'has:attachment') return (m._attach || []).length > 0;
         if (word === 'is:unread') return !m.flags.seen;
         if (word.startsWith('from:')) return (m.from.name + ' ' + m.from.address).toLowerCase().includes(word.slice(5));
         return (m.subject + m.preview + m.from.name + m.from.address).toLowerCase().includes(word);
-      }));
+      }))).filter(inScope);
     const map = {}; for (const m of list) map[m.id] = this._strip(m);
     return { threads: groupThreads(list), messages: map, errors: [] };
   }

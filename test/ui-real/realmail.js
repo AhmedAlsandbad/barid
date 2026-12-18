@@ -150,15 +150,33 @@ async function until(what, fn, ms = 15000) {
     console.log('Undo');
     const undo = win.locator('.toast', { hasText: 'Marked as junk' }).locator('button', { hasText: 'Undo' });
     if (await undo.count()) {
-      await undo.click();
-      check(await until('back in the inbox', async () => (await has('INBOX', 'Your order shipped')) && !(await has('Junk', 'Your order shipped'))).catch(() => false), 'Undo brings it back to the inbox on the server');
+      check(await until('spoken', async () => /Marked as junk.*Command Z/.test(await win.locator('#srPolite').textContent()), 3000).catch(() => false), 'VoiceOver hears the message and how to undo it');
+      await win.evaluate(() => document.activeElement && document.activeElement.blur());
+      await win.keyboard.press('Control+z');
+      check(await until('back in the inbox', async () => (await has('INBOX', 'Your order shipped')) && !(await has('Junk', 'Your order shipped'))).catch(() => false), '⌘Z (Undo) brings it back to the inbox on the server');
       check(await until('back in the list', async () => rowCount('Your order shipped')).catch(() => false), 'and it shows in the inbox list again');
     } else check(false, 'moving to Junk offers Undo');
+
+    console.log('Search while typing');
+    await win.locator('#searchInput').fill('from:sara');
+    check(await until('from:sara narrows the list', async () => (await rowCount('Quote request')) && !(await rowCount('Your order shipped')), 5000).catch(() => false), 'typing from:sara shows only Sara\'s mail, before pressing Enter');
+    check(!(await win.locator('.empty', { hasText: 'Nothing found' }).count()), 'and it never says Nothing found while typing a filter');
+    await win.locator('#searchInput').fill('pipeline');
+    check(await until('typing hint', async () => win.locator('.empty', { hasText: 'Press Enter to search all your mail' }).count(), 5000).catch(() => false), 'a word not in the loaded mail asks to press Enter instead of saying nothing was found');
 
     console.log('Search');
     await win.locator('#searchInput').fill('pipeline');
     await win.locator('#searchInput').press('Enter');
     check(await until('search finds the archived email', async () => rowCount('Team meeting moved')).catch(() => false), 'search finds an archived email by a word in its text');
+    check(await win.locator('#list .row', { hasText: 'Team meeting moved' }).locator('mark.hit').count() > 0, 'the word searched for is lit up in the results');
+    console.log('Search scope');
+    const onlyHere = win.locator('.scope-switch button', { hasText: 'Inbox' });
+    if (await onlyHere.count()) {
+      await onlyHere.click();
+      check(await until('inbox only', async () => !(await rowCount('Team meeting moved')), 15000).catch(() => false), 'Only Inbox leaves out the archived email, like Outlook\'s Current folder');
+      await win.locator('.scope-switch button', { hasText: 'All folders' }).click();
+      check(await until('all folders again', async () => rowCount('Team meeting moved'), 15000).catch(() => false), 'All folders finds it again');
+    } else check(false, 'search offers All folders / Only Inbox');
 
     console.log('Saved searches');
     await win.locator('.save-search').click();
@@ -166,6 +184,12 @@ async function until(what, fn, ms = 15000) {
     check(await win.locator('.saved-chip').count() === 1, 'and the results say it is saved');
     await win.locator('#searchInput').press('Escape');
     await until('search cleared', async () => !(await rowCount('Team meeting moved')));
+    console.log('Recent searches and ⌘F');
+    await win.evaluate(() => document.activeElement && document.activeElement.blur());
+    await win.keyboard.press('Control+f');
+    check(await win.evaluate(() => document.activeElement && document.activeElement.id === 'searchInput'), '⌘F jumps to the search box');
+    check(await until('recent', async () => win.locator('.search-suggest.recent .sg-recent', { hasText: 'pipeline' }).count(), 3000).catch(() => false), 'clicking into an empty search box shows recent searches');
+    await win.evaluate(() => document.activeElement && document.activeElement.blur());
     await win.locator('.nav-item.saved-search', { hasText: 'pipeline' }).click();
     check(await until('saved search runs', async () => rowCount('Team meeting moved'), 15000).catch(() => false), 'clicking a saved search shows its results again');
     check(await win.locator('.nav-item.saved-search.active').count() === 1 && await win.locator('.nav .nav-item.active').count() === 1, 'and only it is marked as the open one');

@@ -56,12 +56,14 @@ export function matchesQuery(m, q) {
   if (q.to.length && !q.to.some(v => to.includes(v.toLowerCase()))) return false;
   if (q.subject && !String(m.subject || '').toLowerCase().includes(q.subject.toLowerCase())) return false;
   if (q.hasAttachment && !m.hasAttachments) return false;
-  if (q.unread && (m.flags || []).includes('\\Seen')) return false;
-  if (q.starred && !(m.flags || []).includes('\\Flagged')) return false;
+  const flags = m.flags || {};
+  const has = (name, imap) => (Array.isArray(flags) ? flags.includes(imap) : !!flags[name]);
+  if (q.unread && has('seen', '\\Seen')) return false;
+  if (q.starred && !has('flagged', '\\Flagged')) return false;
   if (q.after && m.date < Date.parse(q.after)) return false;
   if (q.before && m.date >= Date.parse(q.before)) return false;
   if (q.words) {
-    const hay = `${m.subject} ${from} ${m.preview || ''}`.toLowerCase();
+    const hay = `${m.subject} ${from} ${to} ${m.preview || ''}`.toLowerCase();
     if (!q.words.toLowerCase().split(/\s+/).every(w => hay.includes(w.replace(/"/g, '')))) return false;
   }
   return true;

@@ -91,7 +91,7 @@ const TILE_HINTS = {
 
 export function showWelcome() {
   if (welcomeEl) return;
-  const welcomeErr = h('div', { class: 'err-text' });
+  const welcomeErr = h('div', { class: 'err-text', role: 'alert' });
   welcomeEl = h('div', { class: 'welcome' },
     h('div', { class: 'drag-top' }),
     h('div', { class: 'welcome-shell' },
@@ -186,7 +186,7 @@ function providerTile(t, { scope, err, before = () => {}, after = () => {} }) {
 }
 
 function providerPicker() {
-  const err = h('div', { class: 'err-text' });
+  const err = h('div', { class: 'err-text', role: 'alert' });
   let ui;
   ui = sheet('Add an account', h('div', { class: 'pane picker' },
     h('p', { class: 'sub' }, 'Gmail, Outlook and Yahoo sign you in through your browser, then bring you right back here. No passwords to type.'),
@@ -208,7 +208,7 @@ export function openAddAccount(providerKey) {
   const name = input({ placeholder: 'Your name, as people will see it' });
   const pass = input({ type: 'password', placeholder: 'Password or app password', autocomplete: 'new-password' });
   const help = h('div', { class: 'note hidden' });
-  const err = h('div', { class: 'err-text' });
+  const err = h('div', { class: 'err-text', role: 'alert' });
   const oauthBox = h('div');
   const passField = field('Password', pass);
 
@@ -390,7 +390,7 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
     const colors = h('div', { class: 'colors' });
     const drawColors = () => fill(colors, ...COLORS.map(c => h('button', { class: c === color ? 'on' : '', style: { background: c }, title: c, onclick: () => { color = c; drawColors(); } })));
     drawColors();
-    const err = h('div', { class: 'err-text' });
+    const err = h('div', { class: 'err-text', role: 'alert' });
     const saveBtn = h('button', { class: 'btn primary' }, 'Save');
     const isOauth = a.authType === 'oauth';
     const imapHost = input({ value: a.imap.host }), imapPort = input({ type: 'number', value: a.imap.port, style: { width: '90px' } });

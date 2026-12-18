@@ -14,7 +14,9 @@
     <section class="app-pane hidden" id="appPane"></section>
     <section class="side-pane hidden" id="sidePane"></section>
   </div>
-  <div id="toasts"></div>
+  <div id="toasts" role="region" aria-label="Notifications"></div>
+  <div id="srPolite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="srAlert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
   <script src="rescue.js"></script>
   <script type="module" src="app.js"></script>
 </body>
