@@ -4,13 +4,13 @@
 const base = {
   light: {
     bg: '#ffffff', panel: '#ffffff', raised: '#ffffff', hover: 'rgba(20,22,28,.045)',
-    border: '#e6e7ea', 'border-strong': '#d5d7dc', text: '#1b1c1f', muted: '#676c75', faint: '#9a9ea6',
+    border: '#e6e7ea', 'border-strong': '#d5d7dc', text: '#1b1c1f', muted: '#676c75', faint: '#858a92',
     star: '#f2a516', danger: '#d6453d', ok: '#1f9d6b', 'on-accent': '#ffffff',
     shadow: '0 10px 40px rgba(20,15,10,.16), 0 2px 8px rgba(20,15,10,.06)'
   },
   dark: {
     bg: '#17191e', panel: '#17191e', raised: '#1f2228', hover: 'rgba(255,255,255,.05)',
-    border: '#262a31', 'border-strong': '#333842', text: '#eceef1', muted: '#a0a6b0', faint: '#6f7680',
+    border: '#262a31', 'border-strong': '#333842', text: '#eceef1', muted: '#a0a6b0', faint: '#7d848e',
     star: '#f5b83d', danger: '#ef6a62', ok: '#3fbf8a', 'on-accent': '#ffffff',
     shadow: '0 16px 50px rgba(0,0,0,.5), 0 2px 10px rgba(0,0,0,.35)'
   }
@@ -85,7 +85,7 @@ export const THEMES = [
   {
     id: 'sand', name: 'Sand', note: 'Paper and ink',
     ...merge(accent('#9a6b2f', '#7f5724', '#d6a45f', '#e8bd7f'), {
-      light: { bg: '#fbf8f2', panel: '#fbf8f2', raised: '#ffffff', sidebar: '#f1ebdf', border: '#e6decf', 'border-strong': '#d8cdb8', text: '#2a241b', muted: '#776c5c' },
+      light: { bg: '#fbf8f2', panel: '#fbf8f2', raised: '#ffffff', sidebar: '#f1ebdf', border: '#e6decf', 'border-strong': '#d8cdb8', text: '#2a241b', muted: '#675d4e', faint: '#7b7264' },
       dark: { sidebar: '#16130e', bg: '#1b1813', panel: '#1b1813', raised: '#241f18', border: '#2f2920', 'border-strong': '#3e362a' }
     })
   },
@@ -194,4 +194,5 @@ export function applyTheme(id, dark, look = {}) {
   document.body && document.body.classList.toggle('has-backdrop', art !== 'none');
   root.style.colorScheme = dark ? 'dark' : 'light';
   root.dataset.theme = themeById(id).id;
+  root.dataset.mode = dark ? 'dark' : 'light';
 }

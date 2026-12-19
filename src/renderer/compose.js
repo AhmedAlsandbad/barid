@@ -210,7 +210,7 @@ export function openCompose(opts = {}) {
   const bccRow = recipientField('Bcc', draft.bcc, l => { draft.bcc = l; });
   const subject = h('input', { value: draft.subject, placeholder: 'Subject', oninput: e => { draft.subject = e.target.value; dirty = true; saveDraft(); }, dir: 'auto' });
   const attBox = h('div', { class: 'c-atts' });
-  const errBox = h('div', { class: 'err-text', style: { padding: '0 20px' } });
+  const errBox = h('div', { class: 'err-text', role: 'alert', style: { padding: '0 20px' } });
   const sendBtn = h('button', { class: 'btn primary split-main', onclick: () => doSend() }, icon('send'), 'Send');
   const laterBtn = h('button', { class: 'btn primary split-more', title: 'Send later', onclick: () => laterMenu() }, icon('down'));
 
@@ -459,11 +459,11 @@ export function openCompose(opts = {}) {
       // Undo send: hold the message for a few seconds before it leaves
       hide();
       let left = wait;
-      const t = toast(`Sending in ${left}s…`, { action: 'Undo', ms: (wait + 1) * 1000, onAction: () => { clearInterval(tick); show(); editor.focus(); } });
+      const t = toast(`Sending in ${left}s…`, { action: 'Undo', spoken: `Sending in ${left} seconds`, ms: (wait + 1) * 1000, onAction: () => { clearInterval(tick); show(); editor.focus(); } });
       const tick = setInterval(() => {
         left -= 1;
         if (left > 0) { t.setText(`Sending in ${left}s…`); return; }
-        clearInterval(tick); t.remove(); clearTimeout(t.timer);
+        clearInterval(tick); t.close();
         reallySend(true);
       }, 1000);
       return;

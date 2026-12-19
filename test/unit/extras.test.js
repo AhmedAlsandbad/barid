@@ -26,3 +26,13 @@ test('forwarded emails get a safe file name', () => {
   assert.ok(!/[\\/:*?"<>|]/.test(emlName('a/b:c*d?"e<f>g|h')));
   assert.strictEqual(emlName(''), 'message.eml');
 });
+
+test('typing a filter narrows the loaded mail the same way the server search would', async () => {
+  const { parseQuery, matchesQuery } = await import(require('url').pathToFileURL(require('path').join(__dirname, '../../src/renderer/query.js')));
+  const m = { subject: 'Quote request', from: { name: 'Sara', address: 'sara@client.test' }, to: [{ address: 'me@x.test' }], preview: 'revised quote', date: Date.now(), flags: { seen: false, flagged: true }, hasAttachments: false };
+  require('assert').ok(matchesQuery(m, parseQuery('from:sara')));
+  require('assert').ok(!matchesQuery(m, parseQuery('from:omar')));
+  require('assert').ok(matchesQuery(m, parseQuery('is:unread is:starred quote')));
+  require('assert').ok(!matchesQuery({ ...m, flags: { seen: true } }, parseQuery('is:unread')));
+  require('assert').ok(!matchesQuery(m, parseQuery('has:attachment')));
+});

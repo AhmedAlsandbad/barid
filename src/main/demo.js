@@ -121,7 +121,14 @@ class DemoService extends EventEmitter {
   suggestContacts(q) { return [{ name: 'Sara Haddad', address: 'sara@client.ae' }, { name: 'Lina Mostafa', address: 'lina@studio.co' }].filter(c => (c.name + c.address).toLowerCase().includes(String(q).toLowerCase())); }
   async folders(accountId) {
     const base = [['INBOX', 'Inbox', '\\Inbox', 3], ['Archive', 'Archive', '\\Archive', 0], ['Sent', 'Sent', '\\Sent', 0], ['Drafts', 'Drafts', '\\Drafts', 0], ['Junk', 'Junk', '\\Junk', 0], ['Trash', 'Trash', '\\Trash', 0], ['Clients', 'Clients', null, 2], ['Receipts', 'Receipts', null, 0]];
-    return base.map(([p, name, specialUse, unseen]) => ({ path: p, name, specialUse, unseen: accountId === 'w' || p !== 'Clients' ? unseen : 0, total: 10, depth: 0 }));
+    // counts come from the demo's own mail, so the sidebar and the Today panel agree with the list
+    const mine = this.msgs.filter(m => m.accountId === accountId);
+    const real = path => mine.filter(m => m.path === path);
+    return base.map(([p, name, specialUse, unseen]) => {
+      const list = real(p);
+      const fake = accountId === 'w' || p !== 'Clients' ? unseen : 0;
+      return { path: p, name, specialUse, unseen: list.length ? list.filter(m => !m.flags.seen).length : fake, total: list.length || (specialUse === '\\Drafts' ? 0 : 10), depth: 0 };
+    });
   }
   _strip(m) { const { _body, _attach, ...rest } = m; return rest; }
   setActiveView() { /* the demo has no server to watch */ }
@@ -176,17 +183,19 @@ class DemoService extends EventEmitter {
     this.emit('changed', {});
     return { moved, rules: made };
   }
-  async search(text) {
+  async search(text, accountId, scope = null) {
     const q = String(text).toLowerCase().trim();
     const w = q.match(/^with:(\S+)/);
-    const list = w
+    const special = { '\\Inbox': 'INBOX', '\\Sent': 'Sent', '\\Archive': 'Archive', '\\Drafts': 'Drafts', '\\Trash': 'Trash', '\\Junk': 'Junk' };
+    const inScope = m => (!accountId || m.accountId === accountId) && (!scope || (scope.path ? m.path === scope.path : !scope.special || m.path === special[scope.special]));
+    const list = (w
       ? this.msgs.filter(m => [m.from, ...(m.to || [])].some(p => p && String(p.address).toLowerCase() === w[1]))
       : this.msgs.filter(m => q.split(/\s+/).every(word => {
         if (word === 'has:attachment') return (m._attach || []).length > 0;
         if (word === 'is:unread') return !m.flags.seen;
         if (word.startsWith('from:')) return (m.from.name + ' ' + m.from.address).toLowerCase().includes(word.slice(5));
         return (m.subject + m.preview + m.from.name + m.from.address).toLowerCase().includes(word);
-      }));
+      }))).filter(inScope);
     const map = {}; for (const m of list) map[m.id] = this._strip(m);
     return { threads: groupThreads(list), messages: map, errors: [] };
   }

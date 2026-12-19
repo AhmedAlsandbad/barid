@@ -79,6 +79,7 @@ const DEFAULT_SETTINGS = {
   customApps: [],
   snippets: [],
   savedSearches: [],
+  recentSearches: [],
   folderMeta: {},
   smartInbox: true,
   gatekeeper: { on: false, approved: [] }
@@ -1088,14 +1089,23 @@ class MailService extends EventEmitter {
     return { threads, messages: map, errors, sync, sig };
   }
 
-  async search(text, accountId) {
+  /**
+   * Search mail. scope picks where, like Outlook's "Current folder / All folders":
+   * { path } is one folder of one account, { special: '\\Inbox' } is that folder on every account, nothing is all mail.
+   */
+  async search(text, accountId, scope = null) {
     const q = String(text || '').trim();
     if (!q) return { threads: [], messages: {}, errors: [] };
     const errors = [];
     const targets = accountId ? [accountId] : [...this.accounts.keys()];
     const lists = await Promise.all(targets.map(async id => {
       const acc = this.accounts.get(id);
+      if (!acc) return [];
       try {
+        if (scope && (scope.path || scope.special)) {
+          const folder = scope.path || await acc.folderFor(scope.special);
+          return folder ? await acc.search(folder, q, { limit: 400 }) : [];
+        }
         const all = await acc.folderFor('\\All');
         if (all) return await acc.search(all, q);
         // without an All Mail folder, look in the Inbox, Sent, Archive and your own folders
