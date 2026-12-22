@@ -2239,6 +2239,8 @@ export async function showPerson(p) {
   renderList(); renderReader();
   api.call('person', address).then(info => { if (S.person?.address === address) { S.personInfo = info; renderList(); } }).catch(() => {});
   await runSearch(S.query);
+  // open their newest email in the main pane right away, not just the side list
+  if (S.person?.address === address && S.threads.length) openThread(S.threads[0]);
 }
 
 function personCard() {
