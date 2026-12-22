@@ -2341,7 +2341,10 @@ function personPanel() {
           files ? h('span', null, `${files} with files`) : null)),
       h('div', { class: 'pp-actions' },
         h('button', { class: 'btn primary', onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), 'Email'),
-        h('button', { class: 'btn', onclick: () => openContacts({ name, address: p.address }) }, icon('book'), info.saved ? 'Contact' : 'Save'))),
+        h('button', { class: 'btn', onclick: () => openContacts({ name, address: p.address }) }, icon('book'), info.saved ? 'Contact' : 'Save'),
+        h('button', { class: 'btn', title: 'Look this person up on LinkedIn', onclick: () =>
+          api.openExternal(`https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(name !== p.address ? name : p.address)}`) },
+          icon('external'), 'LinkedIn'))),
     h('div', { class: 'pp-list' },
       S.loading ? h('div', { class: 'empty' }, 'Loading all your email with them…')
         : !all.length ? h('div', { class: 'empty' }, 'No email with this person yet.')
