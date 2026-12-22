@@ -1268,3 +1268,10 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
 .pp-row.unread .pp-subj { font-weight: 800; }
 .pp-prev { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp-when { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
+.quick-reply .qr-open { display: flex; align-items: center; gap: 8px; background: none; border: 0; cursor: pointer;
+  color: var(--muted); font: inherit; text-align: start; padding: 0; }
+.qr-box { flex: 1; display: flex; flex-direction: column; gap: 10px; }
+.qr-to { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; }
+.qr-to .grow-end { margin-inline-start: auto; }
+.qr-editor { min-height: 96px; outline: none; font-size: 14px; line-height: 1.55; }
+.qr-actions { display: flex; justify-content: flex-end; gap: 8px; }

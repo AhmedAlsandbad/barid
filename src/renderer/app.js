@@ -1,5 +1,5 @@
 import { h, fill, icon, logo, avatar, displayName, fmtDate, fmtSize, toast, undoToast, popover, closePopover, extColor } from './util.js';
-import { openCompose, handleMailto } from './compose.js';
+import { openCompose, handleMailto, buildFromMessage, sigHtml } from './compose.js';
 import { parseQuery, buildQuery, queryChips, matchesQuery } from './query.js';
 import { applyTheme, palette } from './themes.js';
 import { startTour, endTour } from './tour.js';
@@ -1584,11 +1584,41 @@ function renderReader(loading = false) {
   else {
     const n = S.thread.length;
     const newestFirst = S.settings.newestFirst !== false && n > 1;
-    const quick = h('div', { class: 'quick-reply' + (newestFirst ? ' top' : ''), role: 'button', tabindex: '0', onclick: () => reply('reply'),
-      onkeydown: e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); reply('reply'); } } }, icon('reply'),
-      h('span', { class: 'grow' }, `Reply to ${displayName(S.thread[n - 1]?.from) || 'sender'}…`),
-      h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); reply('replyAll'); } }, 'Reply all'),
-      h('button', { class: 'link-btn', onclick: e => { e.stopPropagation(); reply('forward'); } }, 'Forward'));
+    // Inline quick reply, Mailbird/Outlook style: write here, no window opens
+    const target = [...S.thread].reverse().find(m => !m.error) || S.thread[n - 1];
+    const quick = h('div', { class: 'quick-reply' + (newestFirst ? ' top' : '') });
+    const showBar = () => fill(quick,
+      h('button', { class: 'qr-open grow', onclick: () => showEditor('reply') }, icon('reply'),
+        h('span', null, `Reply to ${displayName(target?.from) || 'sender'}…`)),
+      h('button', { class: 'link-btn', onclick: () => showEditor('replyAll') }, 'Reply all'),
+      h('button', { class: 'link-btn', onclick: () => reply('forward') }, 'Forward'));
+    const showEditor = mode => {
+      const base = buildFromMessage(mode, target);
+      const acct = S.accounts.find(a => a.id === target.accountId);
+      const editor = h('div', { class: 'qr-editor', contentEditable: 'true', dir: 'auto',
+        'aria-label': mode === 'replyAll' ? 'Reply all' : 'Reply' });
+      const sendBtn = h('button', { class: 'btn primary', onclick: async () => {
+        if (!editor.innerText.trim()) { editor.focus(); return; }
+        sendBtn.disabled = true; fill(sendBtn, h('span', { class: 'spinner' }), 'Sending…');
+        const html = editor.innerHTML + sigHtml(acct) + base.quoted;
+        try {
+          await api.call('send', { accountId: target.accountId, to: base.to, cc: base.cc, bcc: [],
+            subject: base.subject, html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${html}</div>`,
+            text: editor.innerText, bodyHtml: html, inReplyTo: base.inReplyTo, references: base.references,
+            replyToId: base.replyToId, attachments: [], forwardAttachments: [], forwardMessages: [] });
+          toast('Reply sent'); showBar(); loadView({ silent: true });
+        } catch (err) { sendBtn.disabled = false; fill(sendBtn, icon('send'), 'Send'); toast(cleanErr(err), { error: true }); }
+      } }, icon('send'), 'Send');
+      fill(quick, h('div', { class: 'qr-box' },
+        h('div', { class: 'qr-to' }, icon('reply'),
+          h('span', null, `${mode === 'replyAll' ? 'Reply all to' : 'Reply to'} ${base.to.map(a => displayName(a)).join(', ')}${base.cc.length ? ` · cc ${base.cc.length}` : ''}`),
+          h('button', { class: 'link-btn grow-end', onclick: () => reply(mode) }, 'Open full editor')),
+        editor,
+        h('div', { class: 'qr-actions' },
+          h('button', { class: 'btn', onclick: showBar }, 'Discard'), sendBtn)));
+      editor.focus();
+    };
+    showBar();
     // the newest message is always open, and so are the last few you haven't read
     const cards = S.thread.map((m, i) => messageCard(m, i === n - 1 || (!m.flags?.seen && i >= n - 3)));
     if (newestFirst) { body.appendChild(quick); cards.reverse().forEach(c => body.appendChild(c)); }

@@ -7,7 +7,7 @@ function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function sigHtml(account) {
+export function sigHtml(account) {
   if (!account || (!account.signature && !account.signatureImage)) return '';
   const img = account.signatureImage ? `<br><img src="${account.signatureImage}" alt="" style="max-width:220px;max-height:80px">` : '';
   return `<div class="sig" data-sig="1"><br>-- <br>${escapeHtml(account.signature || '').replace(/\n/g, '<br>')}${img}</div>`;
@@ -31,7 +31,7 @@ function uniq(list) {
   return list.filter(a => a && a.address && !seen.has(a.address) && seen.add(a.address));
 }
 
-function buildFromMessage(mode, m) {
+export function buildFromMessage(mode, m) {
   const subj = m.subject || '';
   if (mode === 'forwardAttachment') {
     // the whole email goes along as a file, the way Outlook's "Forward as attachment" does
