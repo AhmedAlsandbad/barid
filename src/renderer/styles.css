@@ -1232,3 +1232,5 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
 .chip { border-radius: 999px; padding: 4px 12px; }
 .reader { padding: 0 28px; }
 .msg-card { border-radius: 14px; }
+.folder-filter { margin: 4px 14px 6px 32px; }
+.folder-filter .input { height: 30px; border-radius: 8px; font-size: 12.5px; }

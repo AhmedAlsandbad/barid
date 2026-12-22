@@ -487,7 +487,15 @@ function renderAccountNav(a) {
     icon('chevron', 'chev'), h('span', { class: 'dot', style: { background: a.color } }),
     h('span', { class: 'label' }, a.label || a.email),
     st.state === 'error' ? h('span', { class: 'acct-err', title: st.error }, '!') : (inbox && inbox.unseen ? countBadge('acct:' + a.id, inbox.unseen) : null)),
-    open ? folders.map(f => folderNavItem(a, f)) : null,
+    open && folders.length > 8 ? h('div', { class: 'folder-filter' },
+      h('input', { class: 'input', placeholder: 'Find a folder…', value: S.folderFilter?.[a.id] || '',
+        oninput: e => { S.folderFilter = { ...(S.folderFilter || {}), [a.id]: e.target.value }; renderSidebar();
+          const el = document.querySelector(`.folder-filter input[data-acct="${a.id}"]`); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } },
+        dataset: { acct: a.id } })) : null,
+    open ? folders.filter(f => {
+      const q = String(S.folderFilter?.[a.id] || '').trim().toLowerCase();
+      return !q || folderLabel(f).toLowerCase().includes(q) || f.path.toLowerCase().includes(q);
+    }).map(f => folderNavItem(a, f)) : null,
     open && st.state === 'error' ? h('div', { class: 'acct-err', style: { padding: '2px 12px 6px 32px' } }, st.error, ' ', fixButton(st.error, a.id)) : null
   ];
 }
@@ -512,7 +520,7 @@ function folderNavItem(a, f, inFavorites = false) {
   const item = h('button', {
     class: 'nav-item' + (inFavorites ? '' : ' sub') + (active ? ' active' : ''),
     style: !inFavorites && f.depth ? { paddingLeft: 32 + f.depth * 12 + 'px' } : null,
-    title: inFavorites ? `${folderLabel(f)} · ${a.email}` : 'Right-click for favourite and colour. Drop mail here to move it.',
+    title: `${folderLabel(f)} · ${a.email}${f.total ? ` · ${f.total.toLocaleString()} emails` : ''}${f.unseen ? ` · ${f.unseen} unread` : ''}`,
     onclick: () => setView({ kind: 'folder', accountId: a.id, path: f.path, name: f.name })
   },
   meta.color ? h('span', { class: 'dot', style: { background: meta.color } }) : icon(SPECIAL_ICON[f.specialUse] || 'folder'),
