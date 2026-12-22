@@ -1107,7 +1107,7 @@ class MailService extends EventEmitter {
           return folder ? await acc.search(folder, q, { limit: 400 }) : [];
         }
         const all = await acc.folderFor('\\All');
-        if (all) return await acc.search(all, q);
+        if (all) return await acc.search(all, q, { limit: /^with:/i.test(q) ? 1000 : 200 });
         // without an All Mail folder, look in the Inbox, Sent, Archive and your own folders
         const found = [];
         for (const folder of this._searchFolders(acc)) {

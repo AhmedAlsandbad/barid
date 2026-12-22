@@ -1535,6 +1535,7 @@ function renderReader(loading = false) {
   }
   const t = currentThread();
   if (!t) {
+    if (S.person) { fill(r, h('div', { class: 'toolbar drag' }), personPanel()); return; }
     if (S.accounts.length) { const again = !!r.querySelector('.today'); fill(r, h('div', { class: 'toolbar drag' }), todayPanel(!again)); return; }
     fill(r, h('div', { class: 'toolbar drag' }), h('div', { class: 'reader-empty' }, logo(),
       h('b', null, 'Welcome to Barid'),
@@ -2255,8 +2256,42 @@ export async function showPerson(p) {
   renderList(); renderReader();
   api.call('person', address).then(info => { if (S.person?.address === address) { S.personInfo = info; renderList(); } }).catch(() => {});
   await runSearch(S.query);
-  // open their newest email in the main pane right away, not just the side list
-  if (S.person?.address === address && S.threads.length) openThread(S.threads[0]);
+  renderReader();
+}
+
+function personPanel() {
+  const p = S.person;
+  const info = S.personInfo || {};
+  const name = p.name || info.name || p.address;
+  const all = S.threads || [];
+  const files = all.filter(t => t.hasAttachments).length;
+  const unread = all.filter(t => t.unread).length;
+  return h('section', { class: 'person-panel', 'aria-label': `Email with ${name}` },
+    h('div', { class: 'pp-head' },
+      avatar({ name, address: p.address }, 64),
+      h('div', { class: 'pp-id' },
+        h('h2', { dir: 'auto' }, name),
+        h('div', { class: 'pp-addr' }, p.address),
+        h('div', { class: 'pp-stats' },
+          h('span', null, `${all.length} conversations`),
+          unread ? h('span', null, `${unread} unread`) : null,
+          files ? h('span', null, `${files} with files`) : null)),
+      h('div', { class: 'pp-actions' },
+        h('button', { class: 'btn primary', onclick: () => openCompose({ mode: 'new', to: [{ name: p.name || info.name || '', address: p.address }] }) }, icon('compose'), 'Email'),
+        h('button', { class: 'btn', onclick: () => openContacts({ name, address: p.address }) }, icon('book'), info.saved ? 'Contact' : 'Save'))),
+    h('div', { class: 'pp-list' },
+      S.loading ? h('div', { class: 'empty' }, 'Loading all your email with them…')
+        : !all.length ? h('div', { class: 'empty' }, 'No email with this person yet.')
+        : all.map(t => {
+            const latest = S.messages[t.latestId] || {};
+            return h('button', { class: 'pp-row' + (t.unread ? ' unread' : ''), onclick: () => openThread(t) },
+              h('span', { class: 'pp-row-main' },
+                h('span', { class: 'pp-subj', dir: 'auto' }, t.subject || '(no subject)'),
+                h('span', { class: 'pp-prev', dir: 'auto' }, latest.preview || '')),
+              t.hasAttachments ? icon('clip') : null,
+              t.count > 1 ? h('span', { class: 'count-pill' }, t.count) : null,
+              h('span', { class: 'pp-when' }, fmtDate(t.date)));
+          })));
 }
 
 function personCard() {
