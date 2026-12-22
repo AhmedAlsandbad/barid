@@ -97,7 +97,11 @@ async function signIn(provider, { clientId, clientSecret, loginHint }, openExter
 
   const server = http.createServer();
   await new Promise(r => server.listen(0, '127.0.0.1', r));
-  const localRedirect = `http://${provider === 'microsoft' ? 'localhost' : '127.0.0.1'}:${server.address().port}/callback`;
+  // Microsoft's registered redirect is exactly http://localhost (any port, no path);
+  // personal accounts reject /callback, so Microsoft returns to the root.
+  const localRedirect = provider === 'microsoft'
+    ? `http://localhost:${server.address().port}`
+    : `http://127.0.0.1:${server.address().port}/callback`;
   // Yahoo only accepts https redirect URIs, so its code bounces off the
   // tracking worker back to this loopback listener (port rides in state).
   const redirectUri = provider === 'yahoo' ? 'https://barid-tracking.ahmedalsandbad905.workers.dev/oauth/yahoo' : localRedirect;
@@ -109,7 +113,7 @@ async function signIn(provider, { clientId, clientSecret, loginHint }, openExter
     if (control) control.cancel = () => { clearTimeout(timer); reject(new Error('Sign-in was cancelled.')); };
     server.on('request', (req, res) => {
       const u = new URL(req.url, 'http://127.0.0.1');
-      if (u.pathname !== '/callback') { res.writeHead(404).end(); return; }
+      if (u.pathname !== '/callback' && !(provider === 'microsoft' && u.pathname === '/')) { res.writeHead(404).end(); return; }
       const ok = u.searchParams.get('state') === state && !!u.searchParams.get('code');
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(returnPage(ok));
