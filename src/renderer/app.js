@@ -52,6 +52,8 @@ const BOXES = [
   { box: 'unread', label: 'Unread', icon: 'unread' },
   { box: 'gatekeeper', label: 'Gatekeeper', icon: 'shield' },
   { box: 'flagged', label: 'Starred', icon: 'star' },
+  { box: 'todo', label: 'To Do', icon: 'check' },
+  { box: 'toread', label: 'To Read', icon: 'book' },
   { box: 'snoozed', label: 'Snoozed', icon: 'clock' },
   { box: 'scheduled', label: 'Scheduled', icon: 'sendLater' },
   { box: 'drafts', label: 'Drafts', icon: 'draft' },
@@ -426,7 +428,7 @@ function renderSidebar() {
     h('button', { class: 'compose-btn', onclick: () => openCompose({ mode: 'new' }) }, icon('compose'), 'New message'),
     h('nav', { class: 'nav' },
       h('h6', null, 'Favourites'),
-      boxItems(['inbox', 'unread', 'flagged', 'drafts', 'sent']),
+      boxItems(['inbox', 'unread', 'flagged', 'todo', 'toread', 'drafts', 'sent']),
       favoriteFolders().length ? favoriteFolders().map(({ a, f }) => folderNavItem(a, f, true)) : null,
       h('h6', null, 'Accounts'),
       S.accounts.map(renderAccountNav),
@@ -808,7 +810,18 @@ function renderListHead() {
   if (bar) bar.classList.toggle('hidden', !S.loading);
 }
 
-export function renderList() {
+export function dayLabel(ts) {
+  const d = new Date(ts), now = new Date();
+  const same = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (same(d, now)) return 'Today';
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (same(d, y)) return 'Yesterday';
+  if (now - d < 7 * 864e5) return 'This week';
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString([], { month: 'long' });
+  return String(d.getFullYear());
+}
+
+function renderList() {
   const pane = $('listPane');
   const threads = visibleThreads();
   const searchInput = h('input', {
@@ -1226,7 +1239,12 @@ function renderRows() {
       frag.appendChild(threadRow(t, multiAccount));
     }
   } else {
-    for (const t of threads.slice(0, S.renderLimit)) frag.appendChild(threadRow(t, multiAccount));
+    let lastDay = null;
+    for (const t of threads.slice(0, S.renderLimit)) {
+      const day = dayLabel(t.date);
+      if (day !== lastDay && !S.searchMode) { lastDay = day; frag.appendChild(h('div', { class: 'smart-head' }, day)); }
+      frag.appendChild(threadRow(t, multiAccount));
+    }
   }
   if (threads.length > S.renderLimit) {
     frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Showing ${S.renderLimit.toLocaleString()} of ${threads.length.toLocaleString()} conversations. Keep scrolling for more.`));
@@ -1564,6 +1582,17 @@ function renderReader(loading = false) {
       : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
     h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
     h('button', { class: 'icon-btn', title: 'Mark unread (u)', onclick: () => act('unread', [t]) }, icon('unread')),
+    ...[['todoIds', 'check', 'To Do'], ['toreadIds', 'book', 'To Read']].map(([key, ic, label]) =>
+      h('button', { class: 'icon-btn' + ((S.settings[key] || []).some(id => t.messageIds.includes(id)) ? ' on' : ''),
+        title: `${label} list`, onclick: async () => {
+          const cur = S.settings[key] || [];
+          const on = cur.some(id => t.messageIds.includes(id));
+          const next = on ? cur.filter(id => !t.messageIds.includes(id)) : [...cur, t.latestId];
+          S.settings = { ...S.settings, [key]: next };
+          await api.call('setSettings', { [key]: next });
+          toast(on ? `Removed from ${label}` : `Added to ${label}`);
+          renderReader(); renderSidebar();
+        } }, icon(ic))),
     h('button', { class: 'icon-btn' + ((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? ' on' : ''), title: 'Pin to top of the list', onclick: async () => {
       const cur = S.settings.pinnedIds || [];
       const on = cur.some(id => t.messageIds.includes(id));

@@ -1064,6 +1064,10 @@ class MailService extends EventEmitter {
       }
       if (view.box === 'attachments') messages = messages.filter(m => m.hasAttachments);
       if (view.box === 'flagged') messages = messages.filter(m => m.flags.flagged);
+      if (view.box === 'todo' || view.box === 'toread') {
+        const ids = new Set(this.settings()[view.box === 'todo' ? 'todoIds' : 'toreadIds'] || []);
+        messages = messages.filter(m => ids.has(m.id));
+      }
     }
 
     if (view.kind === 'unified' && view.box === 'inbox' && !cachedOnly) this.emit('unread', messages.filter(m => !m.flags.seen).length);
