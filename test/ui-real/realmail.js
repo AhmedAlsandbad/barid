@@ -215,6 +215,7 @@ async function until(what, fn, ms = 15000) {
     check(await until('new mail shows without clicking', async () => rowCount('Fresh one'), 20000).catch(() => false), 'a new email shows up without pressing refresh');
 
     console.log('Other folders update by themselves');
+    await win.locator('.nav-more').click().catch(() => {});
     const archiveItem = win.locator('.nav-item', { hasText: 'Archive' }).first();
     await seeder.append('Archive', await build({ from: 'Sara <sara@client.test>', to: srv.user, subject: 'Filed elsewhere', text: 'Archived by another device.', date: new Date() }));
     await archiveItem.click();
