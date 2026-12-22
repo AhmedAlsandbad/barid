@@ -484,8 +484,9 @@ function renderAccountNav(a) {
         api.call('setSettings', { collapsedAccounts: folded }).catch(() => {});
       }
     },
-    icon('chevron', 'chev'), h('span', { class: 'dot', style: { background: a.color } }),
-    h('span', { class: 'label' }, a.label || a.email),
+    icon('chevron', 'chev'), h('span', { class: 'dot acct-dot', style: { background: a.color } }),
+    h('span', { class: 'label acct-label' }, h('span', { class: 'acct-name' }, a.label || a.email.split('@')[0]),
+      a.label && a.label !== a.email ? h('span', { class: 'acct-mail' }, a.email) : null),
     st.state === 'error' ? h('span', { class: 'acct-err', title: st.error }, '!') : (inbox && inbox.unseen ? countBadge('acct:' + a.id, inbox.unseen) : null)),
     open && folders.length > 8 ? h('div', { class: 'folder-filter' },
       h('input', { class: 'input', placeholder: 'Find a folder…', value: S.folderFilter?.[a.id] || '',
