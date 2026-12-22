@@ -399,6 +399,7 @@ async function until(what, fn, ms = 15000) {
     check(await until('only newsletters', async () => (await rowCount('Weekend sale')) && !(await rowCount('Quote request'))).catch(() => false), 'the Newsletters filter shows only newsletters');
     await win.locator('.filters.quick .chip[data-filter="newsletters"]').click();
     check(await until('filter off', async () => rowCount('Quote request')).catch(() => false), 'tapping it again shows everything');
+    await win.locator('.nav-more').click();
     await win.locator('.nav-item', { hasText: 'Subscriptions' }).click();
     const subRow = win.locator('.sub-row[data-address="deals@shop.test"]');
     check(await until('subscriptions page', async () => subRow.count()).catch(() => false), 'Subscriptions lists the newsletter');
