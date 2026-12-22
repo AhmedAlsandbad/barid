@@ -1195,3 +1195,6 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
   .today, .toast.leaving, .row:hover .hover-actions { animation: none !important; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
+.row .sender-link { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: start; }
+.row .who.sender-link:hover { color: var(--accent); text-decoration: underline; }
+.row .row-avatar { flex: none; border-radius: 50%; }
