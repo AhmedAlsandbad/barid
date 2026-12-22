@@ -1198,3 +1198,13 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
 .row .sender-link { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: start; }
 .row .who.sender-link:hover { color: var(--accent); text-decoration: underline; }
 .row .row-avatar { flex: none; border-radius: 50%; }
+
+/* Mailbird-style sender view: a slim strip, mail stays the focus */
+.person-card { margin: 0 12px 8px; border-radius: 12px; box-shadow: none; }
+.person-card .person-top { padding: 10px 12px 8px; gap: 10px; background: none; }
+.person-card .person-photo .avatar { width: 40px !important; height: 40px !important; font-size: 15px !important; box-shadow: none; }
+.person-card .pname { font-size: 14.5px; }
+.person-card .pmeta { margin-top: 2px; }
+.person-card .person-actions { display: flex; gap: 6px; padding: 0 12px 10px; flex-wrap: wrap; }
+.person-card .pact { flex: 0 0 auto; flex-direction: row; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 12.5px; }
+.person-card .person-tabs { padding: 0 12px; }
