@@ -395,6 +395,19 @@ function countBadge(key, n) {
   return h('span', { class: 'count' + (before !== undefined && n > before ? ' bump' : '') }, n);
 }
 
+function boxItems(names) {
+  return BOXES.filter(b => names.includes(b.box)).map(b => {
+    const active = S.view.kind === 'unified' && S.view.box === b.box && !(S.searchMode && !S.person && isSaved(S.query));
+    const count = b.box === 'inbox' ? S.inboxUnread : b.box === 'scheduled' ? S.scheduled.length : null;
+    if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
+    if (b.box === 'gatekeeper' && !(S.settings.gatekeeper && S.settings.gatekeeper.on) && !active) return null;
+    const item = h('button', { class: 'nav-item' + (active ? ' active' : ''), dataset: { box: b.box }, onclick: () => setView({ kind: 'unified', box: b.box }) },
+      icon(b.icon), h('span', { class: 'label' }, b.label), count ? countBadge('box:' + b.box, count) : null);
+    item.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); popover({ x: e.clientX, y: e.clientY }, [{ label: 'New folder…', icon: 'folderPlus', hint: '\u21e7N', run: () => newFolderDialog() }]); });
+    return item;
+  });
+}
+
 function renderSidebar() {
   const sb = $('sidebar');
   if (!sb._menu) {
@@ -412,17 +425,14 @@ function renderSidebar() {
     h('div', { class: 'sidebar-top drag' }),
     h('button', { class: 'compose-btn', onclick: () => openCompose({ mode: 'new' }) }, icon('compose'), 'New message'),
     h('nav', { class: 'nav' },
-      h('h6', null, 'All inboxes'),
-      BOXES.map(b => {
-        const active = S.view.kind === 'unified' && S.view.box === b.box && !(S.searchMode && !S.person && isSaved(S.query));
-        const count = b.box === 'inbox' ? S.inboxUnread : b.box === 'scheduled' ? S.scheduled.length : null;
-        if (b.box === 'scheduled' && !S.scheduled.length && !active) return null;
-        if (b.box === 'gatekeeper' && !(S.settings.gatekeeper && S.settings.gatekeeper.on) && !active) return null;
-        const item = h('button', { class: 'nav-item' + (active ? ' active' : ''), dataset: { box: b.box }, onclick: () => setView({ kind: 'unified', box: b.box }) },
-          icon(b.icon), h('span', { class: 'label' }, b.label), count ? countBadge('box:' + b.box, count) : null);
-        item.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); popover({ x: e.clientX, y: e.clientY }, [{ label: 'New folder…', icon: 'folderPlus', hint: '\u21e7N', run: () => newFolderDialog() }]); });
-        return item;
-      }),
+      h('h6', null, 'Favourites'),
+      boxItems(['inbox', 'unread', 'flagged', 'drafts', 'sent']),
+      favoriteFolders().length ? favoriteFolders().map(({ a, f }) => folderNavItem(a, f, true)) : null,
+      h('h6', null, 'Accounts'),
+      S.accounts.map(renderAccountNav),
+      h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account')),
+      h('h6', null, 'More'),
+      boxItems(['gatekeeper', 'snoozed', 'scheduled', 'archive', 'trash', 'attachments', 'subscriptions']),
       h('button', { class: 'nav-item', dataset: { box: 'contacts' }, onclick: () => openContacts() }, icon('book'), h('span', { class: 'label' }, 'Contacts')),
       (S.settings.snippets || []).length ? [
         h('h6', null, 'Snippets'),
@@ -431,17 +441,10 @@ function renderSidebar() {
           restore: { to: (sn.to || '').split(',').map(x => x.trim()).filter(Boolean).map(address => ({ address })), cc: [], bcc: [], subject: sn.subject || '', bodyHtml: '<div>' + String(sn.body || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>') + '</div>' }
         }) }, icon('draft'), h('span', { class: 'label' }, sn.name)))
       ] : null,
-      favoriteFolders().length ? [
-        h('h6', null, 'Favourites'),
-        favoriteFolders().map(({ a, f }) => folderNavItem(a, f, true))
-      ] : null,
       savedSearches().length ? [
         h('h6', null, 'Saved searches'),
         savedSearches().map(savedSearchItem)
       ] : null,
-      h('h6', null, 'Accounts'),
-      S.accounts.map(renderAccountNav),
-      h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account')),
       renderAppsNav()
     ),
     autoReplyBar(),
