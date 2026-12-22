@@ -215,7 +215,7 @@ async function until(what, fn, ms = 15000) {
     check(await until('new mail shows without clicking', async () => rowCount('Fresh one'), 20000).catch(() => false), 'a new email shows up without pressing refresh');
 
     console.log('Other folders update by themselves');
-    await win.locator('.nav-more').click().catch(() => {});
+    if (!(await win.locator('.nav-item', { hasText: 'Scheduled' }).count())) await win.locator('.nav-more').click().catch(() => {});
     const archiveItem = win.locator('.nav-item', { hasText: 'Archive' }).first();
     await seeder.append('Archive', await build({ from: 'Sara <sara@client.test>', to: srv.user, subject: 'Filed elsewhere', text: 'Archived by another device.', date: new Date() }));
     await archiveItem.click();
@@ -400,7 +400,7 @@ async function until(what, fn, ms = 15000) {
     check(await until('only newsletters', async () => (await rowCount('Weekend sale')) && !(await rowCount('Quote request'))).catch(() => false), 'the Newsletters filter shows only newsletters');
     await win.locator('.filters.quick .chip[data-filter="newsletters"]').click();
     check(await until('filter off', async () => rowCount('Quote request')).catch(() => false), 'tapping it again shows everything');
-    await win.locator('.nav-more').click();
+    if (!(await win.locator('.nav-item', { hasText: 'Subscriptions' }).count())) await win.locator('.nav-more').click();
     await win.locator('.nav-item', { hasText: 'Subscriptions' }).click();
     const subRow = win.locator('.sub-row[data-address="deals@shop.test"]');
     check(await until('subscriptions page', async () => subRow.count()).catch(() => false), 'Subscriptions lists the newsletter');

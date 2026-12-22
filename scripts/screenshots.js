@@ -249,7 +249,7 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     await win.locator('.popover button', { hasText: 'Tomorrow morning' }).click();
     await pause(500);
     if (await win.locator('.compose').count()) errors.push('Scheduling did not close the message');
-    await win.locator('.nav-more').click().catch(() => {});
+    if (!(await win.locator('.nav-item', { hasText: 'Scheduled' }).count())) await win.locator('.nav-more').click().catch(() => {});
     await win.locator('.nav-item', { hasText: 'Scheduled' }).click();
     await win.waitForSelector('.row.sched', { timeout: 5000 });
     await shot('17-scheduled.png');
