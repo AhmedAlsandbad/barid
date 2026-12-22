@@ -1693,7 +1693,14 @@ function messageCard(m, expanded) {
   if (card._receipt) card.appendChild(card._receipt);
   if (card._unsub) card.appendChild(card._unsub);
   if (!expanded) {
-    card.addEventListener('click', () => card.replaceWith(messageCard(m, true)));
+    card.addEventListener('click', async () => {
+      if (m.lazy) {
+        card.classList.add('loading-card');
+        try { const full = await api.call('openMessage', m.id); Object.assign(m, full, { lazy: false }); }
+        catch { m.lazy = false; }
+      }
+      card.replaceWith(messageCard(m, true));
+    });
     return card;
   }
   head.style.cursor = 'pointer';

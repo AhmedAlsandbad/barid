@@ -1251,7 +1251,15 @@ class MailService extends EventEmitter {
       } catch { /* show what we have */ }
     }
     const all = [...summaries, ...extra].sort((a, b) => a.date - b.date);
-    return Promise.all(all.map(async s => {
+    // Speed: only download bodies that will be expanded (newest + recent unread).
+    // Older collapsed messages ride on their summary and load on click.
+    const n = all.length;
+    return Promise.all(all.map(async (s, i) => {
+      const expanded = i === n - 1 || (!(s.flags && s.flags.seen) && i >= n - 3);
+      if (!expanded) {
+        return { id: s.id, accountId: s.accountId, subject: s.subject, from: s.from, to: s.to || [], cc: s.cc || [],
+          date: s.date, flags: s.flags, text: s.preview || '', html: '', attachments: [], lazy: true };
+      }
       try { return await this.openMessage(s.id); }
       catch (err) { return { id: s.id, error: friendlyError(err), subject: s.subject, from: s.from, date: s.date, to: s.to || [], cc: [], html: '', attachments: [] }; }
     }));
