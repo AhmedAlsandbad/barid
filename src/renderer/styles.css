@@ -1208,3 +1208,27 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
 .person-card .person-actions { display: flex; gap: 6px; padding: 0 12px 10px; flex-wrap: wrap; }
 .person-card .pact { flex: 0 0 auto; flex-direction: row; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 12.5px; }
 .person-card .person-tabs { padding: 0 12px; }
+
+/* UX/layout pass: clearer hierarchy, calmer spacing (Mailbird/Outlook mix) */
+#app { grid-template-columns: 240px var(--list-w, 400px) minmax(0, 1fr); }
+.sidebar .nav h6 { margin: 18px 18px 6px; font-size: 10.5px; letter-spacing: .09em; }
+.nav-item { min-height: 34px; margin: 1px 10px; padding: 0 10px; border-radius: 9px; gap: 10px; }
+.nav-item svg { width: 17px; height: 17px; }
+.nav-item.active { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent); }
+.compose-btn { height: 40px; border-radius: 11px; font-weight: 650; }
+.list-head { padding: 0 14px 0 20px; }
+.list-head h1 { font-size: 18px; }
+.search { margin: 2px 14px 10px; border-radius: 11px; }
+.row { margin: 2px 8px; border-radius: 12px; padding: var(--row-pad) 12px; gap: 11px; }
+.row:hover { background: var(--hover); }
+.row.sel { background: var(--selected); box-shadow: inset 0 0 0 1px var(--selected-border); }
+.row .who { font-size: 13.5px; font-weight: 600; }
+.row.unread .who, .row.unread .subj { font-weight: 750; }
+.row .subj { font-size: 13px; margin-top: 1px; }
+.row .prev { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+.row .when { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.row .avatar { width: 38px; height: 38px; font-size: 14px; }
+.filters { padding: 0 14px 8px; gap: 6px; }
+.chip { border-radius: 999px; padding: 4px 12px; }
+.reader { padding: 0 28px; }
+.msg-card { border-radius: 14px; }
