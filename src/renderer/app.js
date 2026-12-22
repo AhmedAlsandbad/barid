@@ -431,8 +431,9 @@ function renderSidebar() {
       h('h6', null, 'Accounts'),
       S.accounts.map(renderAccountNav),
       h('button', { class: 'nav-item', onclick: () => openAddAccount() }, icon('plus'), h('span', { class: 'label' }, 'Add account')),
-      h('h6', null, 'More'),
-      boxItems(['gatekeeper', 'snoozed', 'scheduled', 'archive', 'trash', 'attachments', 'subscriptions']),
+      h('button', { class: 'nav-more', onclick: () => { S.moreOpen = !S.moreOpen; renderSidebar(); } },
+        icon(S.moreOpen ? 'down' : 'chevron'), h('span', null, 'More')),
+      S.moreOpen ? boxItems(['gatekeeper', 'snoozed', 'scheduled', 'archive', 'trash', 'attachments', 'subscriptions']) : null,
       h('button', { class: 'nav-item', dataset: { box: 'contacts' }, onclick: () => openContacts() }, icon('book'), h('span', { class: 'label' }, 'Contacts')),
       (S.settings.snippets || []).length ? [
         h('h6', null, 'Snippets'),

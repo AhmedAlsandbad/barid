@@ -1275,3 +1275,20 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
 .qr-to .grow-end { margin-inline-start: auto; }
 .qr-editor { min-height: 96px; outline: none; font-size: 14px; line-height: 1.55; }
 .qr-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Motion polish + collapsible More */
+.nav-more { display: flex; align-items: center; gap: 6px; background: none; border: 0; cursor: pointer;
+  color: var(--muted); font: inherit; font-size: 11px; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; padding: 14px 14px 6px; }
+.nav-more:hover { color: var(--text); }
+@keyframes rise-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.person-panel, .today { animation: rise-in .22s ease both; }
+.msg-card { animation: rise-in .18s ease both; }
+.row { transition: background-color .12s ease, transform .12s ease; }
+.row:hover { transform: translateX(2px); }
+.quick-reply { transition: border-color .15s ease, box-shadow .15s ease; }
+.quick-reply:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+@media (prefers-reduced-motion: reduce) {
+  .person-panel, .today, .msg-card { animation: none; }
+  .row:hover { transform: none; }
+}
