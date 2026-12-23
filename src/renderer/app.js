@@ -2057,7 +2057,22 @@ img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg
     const d = frame.contentDocument;
     if (!d) return;
     // measure the body, not the page: the page is never shorter than the frame, which left a big gap under short emails
-    const fit = () => { const b = d.body; frame.style.height = Math.min(Math.max(b ? Math.max(b.scrollHeight, b.offsetHeight) : d.documentElement.scrollHeight, 24), 20000) + 'px'; };
+    // an email built wider than the pane (fixed-width newsletters, order mails) is shrunk to fit, like Apple Mail,
+    // instead of showing scrollbars inside the message
+    const fitWidth = () => {
+      const b = d.body, de = d.documentElement;
+      if (!b) return;
+      b.style.zoom = '';
+      const need = de.scrollWidth, have = de.clientWidth;
+      if (need > have + 1) b.style.zoom = Math.max(0.5, have / need).toFixed(3);
+    };
+    const fit = () => {
+      fitWidth();
+      const b = d.body;
+      // a shrunk email is measured as it shows on screen, so no gap is left under it
+      const h = !b ? d.documentElement.scrollHeight : b.style.zoom ? Math.ceil(b.getBoundingClientRect().height) : Math.max(b.scrollHeight, b.offsetHeight);
+      frame.style.height = Math.min(Math.max(h, 24), 20000) + 'px';
+    };
     collapseQuote(d, m, fit);
     fit();
     new ResizeObserver(fit).observe(d.body);

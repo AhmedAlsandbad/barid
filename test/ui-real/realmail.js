@@ -116,6 +116,12 @@ async function until(what, fn, ms = 15000) {
     await row('Quote request').click();
     await until('the reading pane shows the message', async () => (await win.frameLocator('#reader iframe.mail-frame').locator('body').innerText()).includes('revised quote'));
     check(true, 'opening an email shows its text');
+    const fits = await win.evaluate(() => {
+      const nav = document.querySelector('#sidebar .nav'), tb = document.querySelector('#reader .toolbar');
+      return { nav: !nav || nav.scrollWidth <= nav.clientWidth + 1, tb: !tb || tb.scrollWidth <= tb.clientWidth + 1 };
+    });
+    check(fits.nav, 'the sidebar has no sideways scrollbar');
+    check(fits.tb, 'every reading toolbar button fits on screen, More included');
     await until('read on the server', async () => (await has('INBOX', 'Quote request')).seen);
     check(true, 'opening an email marks it read on the server');
 

@@ -42,7 +42,7 @@ Barid's Microsoft app ID is built in, so **Sign in with Microsoft** opens your b
 
 ### Sign in with Google (optional)
 
-Barid's Google client ID is built in (project in Testing mode, so only test users can sign in until Google verification, and Google ends a Testing-mode sign-in after 7 days; set the project to **In production** in the Google Cloud console to stay signed in). Paste the client secret from the Google Cloud console into **Settings › Sign-in apps** once — it is deliberately not in this public repo — and **Sign in with Google** opens your browser like Mailbird. App passwords also still work.
+Barid's Google client ID is built in. The Google project is **In production** (not verified by Google), so sign-in stays and doesn't end after 7 days; Google shows "Google hasn't verified this app" the first time, so choose **Advanced › Go to Barid**. Unverified apps are limited to 100 Google accounts. Paste the client secret from the Google Cloud console into **Settings › Sign-in apps** once — it is deliberately not in this public repo — and **Sign in with Google** opens your browser like Mailbird. App passwords also still work.
 
 ## Using Barid
 
