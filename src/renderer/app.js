@@ -52,8 +52,8 @@ const BOXES = [
   { box: 'unread', label: 'Unread', icon: 'unread' },
   { box: 'gatekeeper', label: 'Gatekeeper', icon: 'shield' },
   { box: 'flagged', label: 'Starred', icon: 'star' },
-  { box: 'todo', label: 'To Do', icon: 'check' },
-  { box: 'toread', label: 'To Read', icon: 'book' },
+  { box: 'todo', label: 'To Do', icon: 'todo' },
+  { box: 'toread', label: 'To Read', icon: 'bookOpen' },
   { box: 'snoozed', label: 'Snoozed', icon: 'clock' },
   { box: 'scheduled', label: 'Scheduled', icon: 'sendLater' },
   { box: 'drafts', label: 'Drafts', icon: 'draft' },
@@ -1574,15 +1574,15 @@ function renderReader(loading = false) {
     h('span', { class: 'sep' }),
     h('button', { class: 'icon-btn', title: 'Archive (e)', onclick: () => act('archive', [t]) }, icon('archive')),
     h('button', { class: 'icon-btn', title: S.view.box === 'trash' ? 'Delete forever' : 'Delete (#)', onclick: () => act(S.view.box === 'trash' ? 'deleteForever' : 'trash', [t]) }, icon('trash')),
-    h('button', { class: 'icon-btn', title: 'Junk (!)', onclick: () => act('spam', [t]) }, icon('spam'), h('span', { class: 'tb-label' }, 'Junk')),
-    h('button', { class: 'icon-btn', title: 'Move to folder (v)', onclick: e => moveMenu(e.currentTarget, [t]) }, icon('move'), h('span', { class: 'tb-label' }, 'Move')),
+    h('button', { class: 'icon-btn', title: 'Junk (!)', onclick: () => act('spam', [t]) }, icon('spam'), h('span', { class: 'tb-label minor' }, 'Junk')),
+    h('button', { class: 'icon-btn', title: 'Move to folder (v)', onclick: e => moveMenu(e.currentTarget, [t]) }, icon('move'), h('span', { class: 'tb-label minor' }, 'Move')),
     h('span', { class: 'sep' }),
     isSnoozed
       ? h('button', { class: 'icon-btn', title: 'Unsnooze', onclick: () => act('unsnooze', [t]) }, icon('inbox'))
       : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
     h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
     h('button', { class: 'icon-btn', title: 'Mark unread (u)', onclick: () => act('unread', [t]) }, icon('unread')),
-    ...[['todoIds', 'check', 'To Do'], ['toreadIds', 'book', 'To Read']].map(([key, ic, label]) =>
+    ...[['todoIds', 'todo', 'To Do'], ['toreadIds', 'bookOpen', 'To Read']].map(([key, ic, label]) =>
       h('button', { class: 'icon-btn' + ((S.settings[key] || []).some(id => t.messageIds.includes(id)) ? ' on' : ''),
         title: `${label} list`, onclick: async () => {
           const cur = S.settings[key] || [];
@@ -1613,23 +1613,37 @@ function renderReader(loading = false) {
     h('h2', { class: 'read-subject', dir: 'auto' }, t.subject || '(no subject)'),
     h('div', { class: 'read-meta' }, h('span', { class: 'dot', style: { background: a.color } }), a.label || a.email || '',
       t.count > 1 ? ` · ${t.count} messages` : '', latest.snoozedUntil ? ` · snoozed until ${fmtDate(latest.snoozedUntil, true)}` : ''));
-  if (loading || !S.thread) body.appendChild(h('div', { class: 'empty' }, 'Opening…'));
+  if (loading || !S.thread) {
+    // a quiet outline of the email while it loads, so the pane never looks empty or frozen
+    const who = latest.from ? displayName(latest.from) : '';
+    body.appendChild(h('div', { class: 'msg skeleton', role: 'status', 'aria-label': 'Opening the email' },
+      h('div', { class: 'msg-head' }, avatar(latest.from, 40),
+        h('div', { class: 'who' }, h('div', { class: 'from-line' }, h('b', { dir: 'auto' }, who || '\u00a0')), h('div', { class: 'sk-line w30' }))),
+      h('div', { class: 'msg-body' }, h('div', { class: 'sk-line w90' }), h('div', { class: 'sk-line w80' }), h('div', { class: 'sk-line w60' }),
+        latest.preview ? h('p', { class: 'sk-preview', dir: 'auto' }, latest.preview) : null)));
+  }
   else {
     const n = S.thread.length;
     const newestFirst = S.settings.newestFirst !== false && n > 1;
     // Inline quick reply, Mailbird/Outlook style: write here, no window opens
     const target = [...S.thread].reverse().find(m => !m.error) || S.thread[n - 1];
     const quick = h('div', { class: 'quick-reply' + (newestFirst ? ' top' : '') });
-    const showBar = () => fill(quick,
+    const showBar = () => (quick.classList.remove('open'), fill(quick,
       h('button', { class: 'qr-open grow', onclick: () => showEditor('reply') }, icon('reply'),
         h('span', null, `Reply to ${displayName(target?.from) || 'sender'}…`)),
       h('button', { class: 'link-btn', onclick: () => showEditor('replyAll') }, 'Reply all'),
-      h('button', { class: 'link-btn', onclick: () => reply('forward') }, 'Forward'));
+      h('button', { class: 'link-btn', onclick: () => reply('forward') }, 'Forward')));
     const showEditor = mode => {
       const base = buildFromMessage(mode, target);
       const acct = S.accounts.find(a => a.id === target.accountId);
-      const editor = h('div', { class: 'qr-editor', contentEditable: 'true', dir: 'auto',
-        'aria-label': mode === 'replyAll' ? 'Reply all' : 'Reply' });
+      const editor = h('div', { class: 'qr-editor', contentEditable: 'true', dir: 'auto', role: 'textbox', 'aria-multiline': 'true',
+        'data-placeholder': 'Write your reply…', 'aria-label': mode === 'replyAll' ? 'Reply all' : 'Reply' });
+      // ⌘↩ sends, Esc puts an empty reply away; keys typed here never reach the mail shortcuts
+      editor.addEventListener('keydown', e => {
+        e.stopPropagation();
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendBtn.click(); }
+        else if (e.key === 'Escape' && !editor.innerText.trim()) { e.preventDefault(); showBar(); }
+      });
       const sendBtn = h('button', { class: 'btn primary', onclick: async () => {
         if (!editor.innerText.trim()) { editor.focus(); return; }
         sendBtn.disabled = true; fill(sendBtn, h('span', { class: 'spinner' }), 'Sending…');
@@ -1648,7 +1662,9 @@ function renderReader(loading = false) {
           h('button', { class: 'link-btn grow-end', onclick: () => reply(mode) }, 'Open full editor')),
         editor,
         h('div', { class: 'qr-actions' },
+          h('span', { class: 'qr-hint' }, h('kbd', null, '\u2318'), h('kbd', null, '\u21a9'), ' to send'),
           h('button', { class: 'btn', onclick: showBar }, 'Discard'), sendBtn)));
+      quick.classList.add('open');
       editor.focus();
     };
     showBar();
@@ -1763,7 +1779,7 @@ function messageCard(m, expanded) {
         try { const full = await api.call('openMessage', m.id); Object.assign(m, full, { lazy: false }); }
         catch { m.lazy = false; }
       }
-      card.replaceWith(messageCard(m, true));
+      const open = messageCard(m, true); open.classList.add('opening'); card.replaceWith(open);
     });
     return card;
   }
@@ -2047,8 +2063,8 @@ function mailFrame(m, allowRemote) {
   const link = paper ? palette(S.settings.palette, false)['accent-strong'] : v('--accent-strong') || '#c9531f';
   const doc = `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${remote}; style-src 'unsafe-inline'${remote}; font-src data:${remote}">
-<style>html,body{margin:0;background:transparent}body{padding:${paper ? '16px' : '2px 0'};font:14px/1.55 -apple-system,BlinkMacSystemFont,'SF Pro Text','SF Arabic','Geeza Pro','Segoe UI',sans-serif;color:${fg};word-wrap:break-word;overflow-wrap:anywhere;overflow-x:auto}
-img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg,[style*=background-image],[background]{filter:invert(1) hue-rotate(180deg)}' : ''}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d9d5cd;color:#6b6f76}</style></head>
+<style>html,body{margin:0;background:transparent}body{padding:${paper ? (invert ? '6px 12px 12px' : '2px 2px 10px') : '2px 0'};font:14px/1.55 -apple-system,BlinkMacSystemFont,'SF Pro Text','SF Arabic','Geeza Pro','Segoe UI',sans-serif;color:${fg};word-wrap:break-word;overflow-wrap:anywhere;overflow-x:auto}
+img{max-width:100%;height:auto}a{color:${link}}${invert ? 'img,video,picture,svg,[style*=background-image],[background]{filter:invert(1) hue-rotate(180deg)}' : ''}table{max-width:100%}pre{white-space:pre-wrap}body>:first-child,body>:first-child>:first-child{margin-top:0}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d9d5cd;color:#6b6f76}</style></head>
 <body dir="auto">${m.html || ''}</body></html>`;
   const frame = h('iframe', { class: 'mail-frame' + (paper ? ' paper' : '') + (invert ? ' invert' : ''), sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox', srcdoc: doc, title: 'Message' });
   // the turned-dark paper should melt into the card, not sit on it as a black block
@@ -2764,7 +2780,8 @@ async function openContacts(select) {
           current = null; await load(); if (current === null) drawPane();
         } }, 'Remove')));
     fill(pane, form);
-    if (c.isNew) setTimeout(() => form.querySelector('[name=name]').focus(), 30);
+    // put the cursor in Name, unless you already clicked into another field (the late focus used to steal your typing)
+    if (c.isNew) setTimeout(() => { if (form.isConnected && !form.contains(document.activeElement)) form.querySelector('[name=name]').focus(); }, 30);
   }
 
   const sheet = h('div', { class: 'sheet contacts-sheet' },

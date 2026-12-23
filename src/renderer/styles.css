@@ -168,7 +168,7 @@ body.no-avatars .row .avatar { display: none; }
   background: var(--raised); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.07);
 }
 .row:hover .hover-actions { display: flex; animation: actsIn .12s ease-out; }
-.row:hover .top { padding-right: 124px; }
+.row:hover .top { padding-right: 134px; }
 .row:hover .top .when, .row:hover .top .badges { display: none; }
 .row .hover-actions .icon-btn { width: 24px; height: 24px; }
 @keyframes actsIn { from { opacity: 0; transform: translateX(4px); } }
@@ -1295,4 +1295,40 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
 
 /* ---------- the reading toolbar fits a narrow pane: labels go first, so Pin and More stay on screen ---------- */
 #reader { container-type: inline-size; }
-@container (max-width: 860px) { .toolbar .tb-label { display: none; } }
+/* Junk and Move lose their words first; Reply, Reply all and Forward keep theirs while they fit */
+@container (max-width: 860px) { .toolbar .tb-label.minor { display: none; } }
+@container (max-width: 680px) { .toolbar .tb-label { display: none; } }
+
+/* ---------- opening an email: a quiet outline instead of "Opening…" ---------- */
+.msg.skeleton .msg-head { padding-bottom: 6px; }
+.msg.skeleton .from-line b { font-weight: 650; }
+.sk-line { height: 10px; border-radius: 6px; margin: 8px 0; background: linear-gradient(90deg, var(--hover) 0%, var(--border) 40%, var(--hover) 80%); background-size: 300% 100%; animation: shimmer 1.1s ease-in-out infinite; }
+.sk-line.w30 { width: 30%; } .sk-line.w60 { width: 60%; } .sk-line.w80 { width: 80%; } .sk-line.w90 { width: 90%; }
+.msg.skeleton .msg-body { padding: 4px 18px 16px; }
+.sk-preview { margin: 14px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+/* ---------- inline reply: grows open, with a hint for ⌘↩ ---------- */
+.quick-reply.open { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); cursor: default; animation: qrIn .16s cubic-bezier(.2,.8,.2,1); }
+@keyframes qrIn { from { opacity: .6; transform: translateY(-3px); } }
+.qr-editor:empty::before { content: attr(data-placeholder); color: var(--faint); pointer-events: none; }
+.qr-actions { align-items: center; }
+.qr-hint { margin-inline-end: auto; color: var(--faint); font-size: 11.5px; display: inline-flex; align-items: center; gap: 3px; }
+.msg.opening .msg-body { animation: bodyIn .14s ease-out; }
+@keyframes bodyIn { from { opacity: 0; } }
+
+/* ---------- thin scrollbars that stay out of the way until you need them ---------- */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+:hover::-webkit-scrollbar-thumb { background-color: color-mix(in srgb, var(--text) 22%, transparent); }
+::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--text) 38%, transparent); }
+::-webkit-scrollbar-corner { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sk-line, .quick-reply.open, .msg.opening .msg-body { animation: none !important; }
+}
+/* an older message that is still being fetched shows a thin moving line under it */
+.msg.loading-card { position: relative; cursor: progress; }
+.msg.loading-card::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 300% 100%; animation: shimmer 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .msg.loading-card::after { animation: none; background: var(--accent); } }
