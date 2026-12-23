@@ -122,6 +122,11 @@ async function until(what, fn, ms = 15000) {
     });
     check(fits.nav, 'the sidebar has no sideways scrollbar');
     check(fits.tb, 'every reading toolbar button fits on screen, More included');
+    const icons = await win.evaluate(() => {
+      const svg = box => document.querySelector(`#sidebar [data-box="${box}"] svg`)?.innerHTML || '';
+      return { toread: svg('toread'), contacts: svg('contacts') };
+    });
+    check(!icons.toread || icons.toread !== icons.contacts, 'To Read and Contacts have different icons');
     await until('read on the server', async () => (await has('INBOX', 'Quote request')).seen);
     check(true, 'opening an email marks it read on the server');
 
@@ -322,6 +327,16 @@ async function until(what, fn, ms = 15000) {
     check(await until('reply box opens from the keyboard', async () => win.locator('.compose').count(), 5000).catch(() => false), 'the Reply to… bar opens the reply box with Enter too');
     await win.keyboard.press('Escape');
     await until('reply box closed', async () => !(await win.locator('.compose').count()), 5000).catch(() => {});
+    if (await win.locator('#reader .qr-open').count()) {
+      await win.locator('#reader .qr-open').first().click();
+      const qr = await until('inline reply opens', async () => win.locator('#reader .qr-editor').count(), 5000).then(() => win.evaluate(() => {
+        const ed = document.querySelector('#reader .qr-editor');
+        return { focused: document.activeElement === ed, placeholder: ed.dataset.placeholder || '' };
+      })).catch(() => ({}));
+      check(qr.focused && /reply/i.test(qr.placeholder), 'the inline reply opens ready to type, with a hint in the empty box');
+      await win.keyboard.press('Escape');
+      check(await until('inline reply closes', async () => !(await win.locator('#reader .qr-editor').count()), 3000).catch(() => false), 'Esc puts an empty inline reply away');
+    }
     await row('Quote request').click();
     await win.keyboard.press('r');
     await until('reply opens', async () => win.locator('.compose').count());
@@ -547,7 +562,9 @@ async function until(what, fn, ms = 15000) {
     await win.locator('.ct-form [name=name]').fill('Lina Mostafa');
     await win.locator('.ct-form [name=address]').fill('lina@studio.test');
     await win.locator('.ct-form button[type=submit]').click();
-    check(await until('added', async () => win.locator('.contacts-sheet .ct-row', { hasText: 'Lina Mostafa' }).count(), 5000).catch(() => false), 'and add a new contact by hand');
+    const added = await until('added', async () => win.locator('.contacts-sheet .ct-row', { hasText: 'Lina Mostafa' }).count(), 5000).catch(() => false);
+    if (!added) console.log('    contacts now:', JSON.stringify(await win.evaluate(() => ({ err: document.querySelector('.ct-form .err-text')?.textContent, head: document.querySelector('.ct-form h3')?.textContent, name: document.querySelector('.ct-form [name=name]')?.value, rows: [...document.querySelectorAll('.contacts-sheet .ct-row b')].map(b => b.textContent) }))));
+    check(added, 'and add a new contact by hand');
     await win.locator('.contacts-sheet .ct-row', { hasText: 'Omar Khalil' }).click();
     await shot('contacts');
     const saved = await win.evaluate(() => window.barid.call('person', 'boss@client.test'));
