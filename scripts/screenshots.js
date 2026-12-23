@@ -83,6 +83,13 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     if (await win.locator('.compose').count()) await win.locator('.compose [title^="Close"]').click();
     await pause(300);
     // a meeting invite, and a file previewed without leaving Barid
+    // a fixed-width order email shrinks to fit the pane, with no scrollbars inside it
+    await win.locator('.row', { hasText: 'New order #48213' }).first().click();
+    await win.waitForSelector('.mail-frame', { timeout: 10000 });
+    await pause(900);
+    const wide = await win.evaluate(() => { const d = document.querySelector('#reader iframe.mail-frame').contentDocument.documentElement; return d.scrollWidth - d.clientWidth; });
+    if (wide > 1) errors.push(`A wide email still scrolls sideways by ${wide}px`);
+    await win.screenshot({ path: path.join(out, '34-wide-email-fits.png') });
     await win.locator('.row', { hasText: 'Fibre rollout kick-off' }).first().click();
     await win.waitForSelector('#reader .invite', { timeout: 8000 }).catch(() => errors.push('The demo invite card did not show'));
     await pause(700);
