@@ -849,7 +849,7 @@ function renderList() {
     S.errors.length ? h('div', { class: 'banner' }, icon('spam'),
       h('span', null, S.errors.length === 1 ? `${(acct(S.errors[0].accountId) || {}).label || 'An account'}: ${S.errors[0].error}` : `${S.errors.length} accounts could not be checked: ${S.errors.map(e => (acct(e.accountId) || {}).label || 'an account').join(', ')}.`),
       fixButton(S.errors[0].error, S.errors[0].accountId)) : null,
-    h('div', { class: 'list', id: 'list', tabIndex: 0, onwheel: onListWheel, onscroll: e => {
+    h('div', { class: 'list', id: 'list', role: 'listbox', 'aria-label': 'Conversations', onwheel: onListWheel, onscroll: e => {
       const el = e.currentTarget;
       if (el.scrollTop > 0) pull.lastScroll = Date.now();
       if (el.scrollTop + el.clientHeight > el.scrollHeight - 600 && S.renderLimit < visibleThreads().length) {
@@ -927,7 +927,7 @@ function searchPanel(anchor) {
     const inputEl = h('input', { class: 'input', placeholder: kind === 'notFrom' ? 'Leave out a sender' : 'Name or address', spellcheck: false });
     const draw = () => {
       fill(wrap, list.map((v, i) => h('span', { class: 'chip on q-chip' + (kind === 'notFrom' ? ' not' : '') }, h('span', null, v),
-        h('button', { class: 'chip-x', type: 'button', onclick: () => { list.splice(i, 1); draw(); } }, icon('x')))), inputEl);
+        h('button', { class: 'chip-x', type: 'button', title: `Remove ${v}`, onclick: () => { list.splice(i, 1); draw(); } }, icon('x')))), inputEl);
     };
     const add = v => { v = v.trim(); if (v && !list.includes(v)) list.push(v); inputEl.value = ''; draw(); inputEl.focus(); };
     const dl = h('datalist', { id: 'sp-' + kind });
@@ -1252,6 +1252,8 @@ function renderRows() {
     frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Loading all your mail\u2026 ${S.sync.loaded.toLocaleString()} of ${S.sync.total.toLocaleString()} messages so far.`));
   }
   fill(list, frag);
+  // one tab stop into the list: the selected row, or the first row
+  if (!list.querySelector('.row[tabindex="0"]')) list.querySelector('.row')?.setAttribute('tabindex', '0');
   markArrivals(list);
 }
 
@@ -1267,7 +1269,12 @@ function threadRow(t, multiAccount) {
   const terms = S.query.trim() ? searchTerms() : [];
   const row = h('div', {
     class: 'row' + (t.unread ? ' unread' : '') + (sel ? ' sel' : ''), dataset: { id: t.id },
+    tabindex: sel ? 0 : -1, role: 'option', 'aria-selected': String(!!sel),
+    'aria-label': `${t.unread ? 'Unread, ' : ''}${who || '(unknown)'}, ${t.subject || '(no subject)'}`,
     draggable: true,
+    onkeydown: e => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); openThread(t); }
+    },
     onclick: e => {
       // the second click of a double-click belongs to the email the first one picked
       if (e.detail > 1 && lastRowClick && lastRowClick.id !== t.id && Date.now() - lastRowClick.at < 800) return;
@@ -1283,12 +1290,12 @@ function threadRow(t, multiAccount) {
   },
   multiAccount ? h('span', { class: 'acct-bar', style: { background: a.color } }) : null,
   t.unread ? h('span', { class: 'unread-dot' }) : null,
-  h('button', { class: 'sender-link row-avatar', title: person?.address ? `All email with ${person.address}` : '',
+  h('button', { class: 'sender-link row-avatar', title: person?.address ? `All email with ${person.address}` : '', 'aria-label': person?.address ? `All email with ${person.address}` : 'Sender', tabindex: -1,
     onclick: e => { e.stopPropagation(); if (person?.address) showPerson(person); },
     ondblclick: e => e.stopPropagation() }, avatar(person)),
   h('div', { class: 'main' },
     h('div', { class: 'top' },
-      h('button', { class: 'who sender-link', dir: 'auto', title: person?.address ? `All email with ${person.address}` : '',
+      h('button', { class: 'who sender-link', tabindex: -1, dir: 'auto', title: person?.address ? `All email with ${person.address}` : '',
         onclick: e => { e.stopPropagation(); if (person?.address) showPerson(person); },
         ondblclick: e => e.stopPropagation() }, lit(who || '(unknown)', terms)),
       t.count > 1 ? h('span', { class: 'count-pill' }, t.count) : null,
@@ -1299,11 +1306,11 @@ function threadRow(t, multiAccount) {
       latest.snoozedUntil ? h('span', { class: 'snz' }, `Back ${fmtDate(latest.snoozedUntil, true)} · `) : null,
       lit(latest.preview || '', terms))),
   h('div', { class: 'hover-actions', onclick: e => e.stopPropagation(), ondblclick: e => e.stopPropagation() },
-    h('button', { class: 'icon-btn', title: t.unread ? 'Mark as read (u)' : 'Mark as unread (u)', dataset: { act: 'unread' }, onclick: () => act(t.unread ? 'read' : 'unread', [t]) }, icon(t.unread ? 'mailOpen' : 'unread')),
-    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: t.flagged ? 'Remove star (s)' : 'Star (s)', dataset: { act: 'star' }, onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
-    h('button', { class: 'icon-btn', title: 'Archive (e)', dataset: { act: 'archive' }, onclick: () => act('archive', [t]) }, icon('archive')),
-    h('button', { class: 'icon-btn', title: 'Delete (#)', dataset: { act: 'trash' }, onclick: () => act('trash', [t]) }, icon('trash')),
-    h('button', { class: 'icon-btn', title: 'More: move, snooze, rules… (or right-click)', dataset: { act: 'more' }, onclick: e => rowMenu(e.currentTarget, t) }, icon('more')))
+    h('button', { class: 'icon-btn', title: t.unread ? 'Mark as read (u)' : 'Mark as unread (u)', tabindex: -1, dataset: { act: 'unread' }, onclick: () => act(t.unread ? 'read' : 'unread', [t]) }, icon(t.unread ? 'mailOpen' : 'unread')),
+    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: t.flagged ? 'Remove star (s)' : 'Star (s)', tabindex: -1, dataset: { act: 'star' }, onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
+    h('button', { class: 'icon-btn', title: 'Archive (e)', tabindex: -1, dataset: { act: 'archive' }, onclick: () => act('archive', [t]) }, icon('archive')),
+    h('button', { class: 'icon-btn', title: 'Delete (#)', tabindex: -1, dataset: { act: 'trash' }, onclick: () => act('trash', [t]) }, icon('trash')),
+    h('button', { class: 'icon-btn', title: 'More: move, snooze, rules… (or right-click)', tabindex: -1, dataset: { act: 'more' }, onclick: e => rowMenu(e.currentTarget, t) }, icon('more')))
   );
   row.addEventListener('contextmenu', e => {
     e.preventDefault();
@@ -2503,7 +2510,11 @@ function move(delta) {
   if (!list.length) return;
   const i = list.findIndex(t => t.id === S.selected);
   const next = list[Math.max(0, Math.min(list.length - 1, i === -1 ? 0 : i + delta))];
-  if (next && next.id !== S.selected) { S.multi.clear(); openThread(next); }
+  if (next && next.id !== S.selected) {
+    const fromList = document.activeElement && document.activeElement.closest && document.activeElement.closest('.row');
+    S.multi.clear(); openThread(next);
+    if (fromList) requestAnimationFrame(() => document.querySelector('.row.sel')?.focus({ preventScroll: true }));
+  }
 }
 
 function typing(e) {

@@ -4,14 +4,14 @@
 const base = {
   light: {
     bg: '#ffffff', panel: '#ffffff', raised: '#ffffff', hover: 'rgba(20,22,28,.045)',
-    border: '#e6e7ea', 'border-strong': '#d5d7dc', text: '#1b1c1f', muted: '#676c75', faint: '#858a92',
-    star: '#f2a516', danger: '#d6453d', ok: '#1f9d6b', 'on-accent': '#ffffff',
+    border: '#e6e7ea', 'border-strong': '#d5d7dc', text: '#1b1c1f', muted: '#676c75', faint: '#686e77',
+    star: '#b97a08', danger: '#c93a33', ok: '#177a52', 'on-accent': '#ffffff',
     shadow: '0 10px 40px rgba(20,15,10,.16), 0 2px 8px rgba(20,15,10,.06)'
   },
   dark: {
     bg: '#17191e', panel: '#17191e', raised: '#1f2228', hover: 'rgba(255,255,255,.05)',
-    border: '#262a31', 'border-strong': '#333842', text: '#eceef1', muted: '#a0a6b0', faint: '#7d848e',
-    star: '#f5b83d', danger: '#ef6a62', ok: '#3fbf8a', 'on-accent': '#ffffff',
+    border: '#262a31', 'border-strong': '#333842', text: '#eceef1', muted: '#a0a6b0', faint: '#8a919b',
+    star: '#f5b83d', danger: '#ef6a62', ok: '#3fbf8a', 'on-accent': '#17191e',
     shadow: '0 16px 50px rgba(0,0,0,.5), 0 2px 10px rgba(0,0,0,.35)'
   }
 };
@@ -35,14 +35,14 @@ export const THEMES = [
   },
   {
     id: 'mailbird', name: 'Mailbird', note: 'Deep teal sidebar, bright accents',
-    ...merge(accent('#00a9ce', '#0086a8', '#35c4e8', '#6fd6f2'), {
-      light: { sidebar: '#123a4a', 'sb-text': '#e6f4f8', 'sb-muted': '#9fc6d4', 'sb-faint': '#6f9aab', 'sb-hover': 'rgba(255,255,255,.08)', 'sb-active': 'rgba(0,169,206,.28)', 'sb-active-text': '#ffffff', 'sb-border': '#1d4c60', border: '#e2e8ec', 'border-strong': '#ccd8de' },
+    ...merge(accent('#007a99', '#006e8c', '#35c4e8', '#6fd6f2'), {
+      light: { sidebar: '#123a4a', 'sb-text': '#e6f4f8', 'sb-muted': '#9fc6d4', 'sb-faint': '#8ab4c4', 'sb-hover': 'rgba(255,255,255,.08)', 'sb-active': 'rgba(0,169,206,.28)', 'sb-active-text': '#ffffff', 'sb-border': '#1d4c60', border: '#e2e8ec', 'border-strong': '#ccd8de' },
       dark: { sidebar: '#0b2733', bg: '#10202a', panel: '#10202a', raised: '#17303d', border: '#1e3a47', 'border-strong': '#2b4c5c' }
     })
   },
   {
     id: 'barid', name: 'Barid', note: 'Warm and calm',
-    ...merge(accent('#e2662f', '#c9531f', '#f0844f', '#ff9a68'), {
+    ...merge(accent('#c7501c', '#a84315', '#f0844f', '#ff9a68'), {
       light: { sidebar: '#f5f3ef', border: '#e8e5df', 'border-strong': '#d9d5cd', selected: '#fbeee6' },
       dark: { sidebar: '#121418' }
     })
@@ -57,13 +57,13 @@ export const THEMES = [
   {
     id: 'navy', name: 'Navy', note: 'Bold dark sidebar',
     ...merge(accent('#2f6fed', '#2258c9', '#5b8dff', '#83a9ff'), {
-      light: { sidebar: '#16223a', 'sb-text': '#e8edf7', 'sb-muted': '#9aa8c2', 'sb-faint': '#6f7f9c', 'sb-hover': 'rgba(255,255,255,.07)', 'sb-active': 'rgba(91,141,255,.22)', 'sb-active-text': '#ffffff', 'sb-border': '#22304d' },
+      light: { sidebar: '#16223a', 'sb-text': '#e8edf7', 'sb-muted': '#9aa8c2', 'sb-faint': '#8fa0bd', 'sb-hover': 'rgba(255,255,255,.07)', 'sb-active': 'rgba(91,141,255,.22)', 'sb-active-text': '#ffffff', 'sb-border': '#22304d' },
       dark: { sidebar: '#0d1424', bg: '#121a2b', panel: '#121a2b', raised: '#18223a', border: '#1f2a42', 'border-strong': '#2b3856' }
     })
   },
   {
     id: 'emerald', name: 'Emerald', note: 'Fresh green',
-    ...merge(accent('#0f9d6e', '#0b8059', '#2fc48f', '#5ad8a9'), {
+    ...merge(accent('#0b7a55', '#096647', '#2fc48f', '#5ad8a9'), {
       light: { sidebar: '#f1f7f4', border: '#e1ebe6', 'border-strong': '#cddcd4' },
       dark: { sidebar: '#0f1714', bg: '#141c19', panel: '#141c19', raised: '#1a2420', border: '#22302b', 'border-strong': '#2e3f38' }
     })
@@ -85,7 +85,7 @@ export const THEMES = [
   {
     id: 'sand', name: 'Sand', note: 'Paper and ink',
     ...merge(accent('#9a6b2f', '#7f5724', '#d6a45f', '#e8bd7f'), {
-      light: { bg: '#fbf8f2', panel: '#fbf8f2', raised: '#ffffff', sidebar: '#f1ebdf', border: '#e6decf', 'border-strong': '#d8cdb8', text: '#2a241b', muted: '#675d4e', faint: '#7b7264' },
+      light: { bg: '#fbf8f2', panel: '#fbf8f2', raised: '#ffffff', sidebar: '#f1ebdf', border: '#e6decf', 'border-strong': '#d8cdb8', text: '#2a241b', muted: '#675d4e', faint: '#6f6658' },
       dark: { sidebar: '#16130e', bg: '#1b1813', panel: '#1b1813', raised: '#241f18', border: '#2f2920', 'border-strong': '#3e362a' }
     })
   },
@@ -164,7 +164,8 @@ export function customAccent(hex, dark) {
   const a = accent(hex, shade(hex, -0.15), shade(hex, 0.18), shade(hex, 0.32));
   const out = a[dark ? 'dark' : 'light'];
   // text on the accent: white unless the colour is light (yellow, mint...)
-  out['on-accent'] = luminance(out.accent) > 0.55 ? '#141416' : '#ffffff';
+  const ratio = (a, b) => { const x = luminance(a), y = luminance(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  out['on-accent'] = ratio('#141416', out.accent) >= ratio('#ffffff', out.accent) ? '#141416' : '#ffffff';
   return out;
 }
 

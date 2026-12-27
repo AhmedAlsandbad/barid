@@ -15,6 +15,12 @@ export function h(tag, attrs, ...children) {
     }
   }
   append(el, children);
+  // Icon-only buttons carry their name in title (the tooltip); mirror it into
+  // aria-label so VoiceOver announces the same words. Buttons with visible
+  // text already have an accessible name and are left alone.
+  if (tag === 'button' && attrs && attrs.title && !attrs['aria-label'] && !el.textContent.trim()) {
+    el.setAttribute('aria-label', String(attrs.title).replace(/\s*\([^)]*\)\s*$/, ''));
+  }
   return el;
 }
 
@@ -126,6 +132,8 @@ export function icon(name, cls) {
   s.setAttribute('stroke-width', '1.7');
   s.setAttribute('stroke-linecap', 'round');
   s.setAttribute('stroke-linejoin', 'round');
+  s.setAttribute('aria-hidden', 'true');
+  s.setAttribute('focusable', 'false');
   s.style.flex = "none";
   if (cls) s.setAttribute('class', cls);
   s.innerHTML = ICONS[name] || ''; // static, trusted markup
