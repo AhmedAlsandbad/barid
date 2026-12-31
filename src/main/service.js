@@ -517,24 +517,50 @@ class MailService extends EventEmitter {
       this._cacheWriting.delete(accountId);
       if (this._cacheDirty.delete(accountId)) this._writeCache(accountId);
     };
-    try {
+    // a big mailbox is turned into text a few hundred messages at a time, handing the app back in
+    // between, so a save never freezes clicks and new mail while it runs
+    (async () => {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const data = JSON.stringify(this.cache.get(accountId) || {});
-      fs.writeFile(tmp, data, { mode: 0o600 }, err => {
-        if (err) return done();
-        fs.rename(tmp, file, () => done());
-      });
-    } catch { done(); }
+      const out = fs.createWriteStream(tmp, { mode: 0o600 });
+      const failed = new Promise((_, reject) => out.on('error', reject));
+      const put = async text => { if (!out.write(text)) await Promise.race([new Promise(r => out.once('drain', r)), failed]); };
+      const breathe = () => new Promise(r => setImmediate(r));
+      const c = this.cache.get(accountId) || {};
+      await put('{');
+      let firstFolder = true;
+      for (const folder of Object.keys(c)) {
+        const f = c[folder];
+        if (!f) continue;
+        const { messages = {}, ...meta } = f;
+        await put(`${firstFolder ? '' : ','}${JSON.stringify(folder)}:${JSON.stringify(meta).slice(0, -1)}${Object.keys(meta).length ? ',' : ''}"messages":{`);
+        firstFolder = false;
+        let first = true, n = 0, chunk = '';
+        for (const uid of Object.keys(messages)) {
+          const m = messages[uid];
+          if (!m) continue;
+          chunk += `${first ? '' : ','}${JSON.stringify(uid)}:${JSON.stringify(m)}`;
+          first = false;
+          if (++n % 400 === 0) { await put(chunk); chunk = ''; await breathe(); }
+        }
+        await put(chunk + '}}');
+      }
+      await put('}');
+      await new Promise((resolve, reject) => { out.end(resolve); failed.catch(reject); });
+      await fs.promises.rename(tmp, file);
+    })().catch(() => { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } }).finally(done);
   }
   /** Write any cache still waiting, right now (on quit). */
   _flushCaches() {
+    // a save still running, or waiting behind one, is written now too
+    for (const id of [...this._cacheWriting, ...this._cacheDirty]) if (!this._cacheTimers.has(id)) this._cacheTimers.set(id, null);
     for (const [accountId, t] of this._cacheTimers) {
       clearTimeout(t);
       try {
         const file = this._cacheFile(accountId);
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(`${file}.tmp`, JSON.stringify(this.cache.get(accountId) || {}), { mode: 0o600 });
-        fs.renameSync(`${file}.tmp`, file);
+        // its own side file, so a save still running in the background can't write into this one
+        fs.writeFileSync(`${file}.quit.tmp`, JSON.stringify(this.cache.get(accountId) || {}), { mode: 0o600 });
+        fs.renameSync(`${file}.quit.tmp`, file);
       } catch { /* the next start fetches again */ }
     }
     this._cacheTimers.clear();

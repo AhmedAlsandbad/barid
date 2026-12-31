@@ -842,9 +842,8 @@ function renderList() {
       clearBtn.hidden = !S.query; // the clear button shows with the first letter, not after a redraw
       clearTimeout(typingTimer);
       if (!S.query) { S.searchMode = false; showRecent(e.target); loadView({ silent: true }); return; }
-      suggestSenders(e.target);
-      // the list filters once typing pauses, and only redraws the first screenful
-      typingTimer = setTimeout(() => { S.renderLimit = 200; renderRows(); }, 120);
+      // the list filters and people are looked up once typing pauses; only the first screenful is redrawn
+      typingTimer = setTimeout(() => { S.renderLimit = 200; renderRows(); $('list') && ($('list').scrollTop = 0); suggestSenders(e.target); }, 120);
     },
     onfocus: e => showRecent(e.target),
     onblur: () => setTimeout(closeSuggest, 150),
@@ -1274,7 +1273,12 @@ function renderRows() {
   } else if (S.sync && !S.sync.complete && S.sync.total) {
     frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Loading all your mail\u2026 ${S.sync.loaded.toLocaleString()} of ${S.sync.total.toLocaleString()} messages so far.`));
   }
+  // a redraw (new mail, a refresh) keeps your place: the same scroll position, and keyboard focus on the same row
+  const focusedId = list.contains(document.activeElement) ? document.activeElement.closest('.row')?.dataset.id : null;
+  const top = list.scrollTop;
   fill(list, frag);
+  list.scrollTop = top;
+  if (focusedId) list.querySelector(`.row[data-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
   // one tab stop into the list: the selected row, or the first row
   if (!list.querySelector('.row[tabindex="0"]')) list.querySelector('.row')?.setAttribute('tabindex', '0');
   markArrivals(list);
@@ -1620,7 +1624,7 @@ function renderReader(loading = false) {
     h('button', { class: 'icon-btn', title: 'Mark unread (u)', onclick: () => act('unread', [t]) }, icon('unread')),
     ...[['todoIds', 'todo', 'To Do'], ['toreadIds', 'bookOpen', 'To Read']].map(([key, ic, label]) =>
       h('button', { class: 'icon-btn' + ((S.settings[key] || []).some(id => t.messageIds.includes(id)) ? ' on' : ''),
-        title: `${label} list`, 'aria-label': `${label} list`, 'aria-pressed': String((S.settings[key] || []).some(id => t.messageIds.includes(id))), onclick: async () => {
+        title: (S.settings[key] || []).some(id => t.messageIds.includes(id)) ? `Remove from ${label}` : `Add to ${label}`, 'aria-label': `${label} list`, 'aria-pressed': String((S.settings[key] || []).some(id => t.messageIds.includes(id))), onclick: async () => {
           const cur = S.settings[key] || [];
           const on = cur.some(id => t.messageIds.includes(id));
           const next = on ? cur.filter(id => !t.messageIds.includes(id)) : [...cur, t.latestId];
@@ -1629,7 +1633,7 @@ function renderReader(loading = false) {
           toast(on ? `Removed from ${label}` : `Added to ${label}`);
           renderReader(); renderSidebar();
         } }, icon(ic))),
-    h('button', { class: 'icon-btn' + ((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? ' on' : ''), title: 'Pin to top of the list', 'aria-label': 'Pin to top of the list', 'aria-pressed': String((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id))), onclick: async () => {
+    h('button', { class: 'icon-btn' + ((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? ' on' : ''), title: (S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? 'Unpin from the top' : 'Pin to top of the list', 'aria-label': 'Pinned to the top', 'aria-pressed': String((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id))), onclick: async () => {
       const cur = S.settings.pinnedIds || [];
       const on = cur.some(id => t.messageIds.includes(id));
       const next = on ? cur.filter(id => !t.messageIds.includes(id)) : [...cur, t.latestId];
@@ -1637,7 +1641,7 @@ function renderReader(loading = false) {
       await api.call('setSettings', { pinnedIds: next });
       renderRows(); renderReader();
       toast(on ? 'Unpinned' : 'Pinned to the top');
-    } }, icon('pin')),
+    } }, icon((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? 'pinFill' : 'pin')),
     h('span', { class: 'spacer' }),
     S.view.box === 'drafts' ? h('button', { class: 'btn small', onclick: () => editDraft(t) }, icon('draft'), 'Edit draft') : null,
     h('button', { class: 'icon-btn', title: 'More', onclick: e => moreMenu(e.currentTarget, t) }, icon('down'))

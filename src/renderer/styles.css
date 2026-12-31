@@ -1358,3 +1358,29 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
   .toolbar .spacer { flex-basis: 0; }
   .toolbar .icon-btn { padding: 0 6px; }
 }
+
+/* ---------- Mac feel, from Apple's guidelines, Emil Kowalski's motion notes and Vercel's interface rules ---------- */
+/* on the Mac the hand cursor means a link; buttons, rows and tiles keep the arrow */
+.btn, .icon-btn, .nav-item, .row, .chip, .seg button, .today-tile, .ta-count, .acct-card, .sg-row, .sg-btn, .ptab, .popover button, .toggle { cursor: default; }
+.link-btn, a[href] { cursor: pointer; }
+button:disabled, .btn:disabled, .icon-btn:disabled { cursor: default; opacity: .45; }
+/* a press answers at once: a slight squeeze on the way down, quick and ease-out */
+.btn, .icon-btn, .chip, .today-tile { transition: transform .1s cubic-bezier(.2,.8,.2,1), background-color .12s ease, color .12s ease, border-color .12s ease, box-shadow .12s ease; }
+.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .chip:active, .today-tile:active { transform: scale(.97); }
+@media (prefers-reduced-motion: reduce) {
+  .btn:active, .icon-btn:active, .chip:active, .today-tile:active { transform: none; }
+}
+/* a toggle that is on looks on: accent and a soft fill; a star stays gold */
+.icon-btn.on[aria-pressed="true"] { color: var(--accent-strong); background: var(--accent-soft); }
+.icon-btn.on[aria-pressed="true"]:is([aria-label="Star"], [title^="Remove star"]) { color: var(--star); background: transparent; }
+/* numbers line up, headings break evenly, help text avoids lonely last words */
+.row .when, .count-pill, .result-count, .today-tile .tt-num, .ta-count { font-variant-numeric: tabular-nums; }
+h1, h2, h3, .today h2, .empty b { text-wrap: balance; }
+.help, .empty, .today-sum, .note, .banner span { text-wrap: pretty; }
+/* keyboard focus never lands under the sticky list header */
+.row, .smart-head { scroll-margin-block: 48px 8px; }
+/* Increase contrast (System Settings › Accessibility): firmer lines and text */
+@media (prefers-contrast: more) {
+  :root { --border: var(--border-strong); --muted: var(--text); --faint: var(--muted); --focus-ring: 3px solid var(--accent-strong); }
+  .icon-btn.on[aria-pressed="true"], .row.sel { outline: 1px solid var(--accent-strong); outline-offset: -1px; }
+}
