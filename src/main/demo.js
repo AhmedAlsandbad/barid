@@ -238,7 +238,7 @@ class DemoService extends EventEmitter {
   listScheduled() { return Object.values(this.outbox).sort((a, b) => a.at - b.at).map(o => ({ id: o.id, at: o.at, accountId: o.draft.accountId, to: o.draft.to || [], cc: [], subject: o.draft.subject || '', error: null })); }
   scheduleSend(draft, at) { const id = 'o' + Date.now(); this.outbox[id] = { id, at, draft }; this.emit('outbox', this.listScheduled()); return { id, at }; }
   cancelScheduled(id) { const o = this.outbox[id]; delete this.outbox[id]; this.emit('outbox', this.listScheduled()); return o ? o.draft : null; }
-  async sendScheduledNow(id) { delete this.outbox[id]; this.emit('outbox', this.listScheduled()); return true; }
+  async sendScheduledNow(id) { delete this.outbox[id]; this.emit('outbox', this.listScheduled()); return { state: 'sent' }; }
   async unsubscribe(id) {
     await new Promise(r => setTimeout(r, 300));
     const m = this.msgs.find(x => x.id === id);
