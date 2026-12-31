@@ -842,6 +842,8 @@ function renderList() {
       clearBtn.hidden = !S.query; // the clear button shows with the first letter, not after a redraw
       clearTimeout(typingTimer);
       if (!S.query) { S.searchMode = false; showRecent(e.target); loadView({ silent: true }); return; }
+      // changing the words after Enter leaves the old results: the list narrows the mail again until the next Enter
+      if (S.searchMode) { S.searchMode = false; loadView({ silent: true }); }
       // the list filters and people are looked up once typing pauses; only the first screenful is redrawn
       // a short wait on a big mailbox, almost none on a small one
       typingTimer = setTimeout(() => { S.renderLimit = 200; renderRows(); $('list') && ($('list').scrollTop = 0); suggestSenders(e.target); }, S.threads.length > 1500 ? 120 : 25);
@@ -1183,7 +1185,7 @@ function renderScheduled(list) {
           h('button', { class: 'btn', disabled: o.accountGone || o.sending, title: o.accountGone ? 'Pick another account with Edit first' : null, onclick: e => sendNow(o, e.currentTarget) },
             icon('send'), o.sending ? 'Sending…' : 'Send now'),
           h('button', { class: 'btn', onclick: async () => { const d = await api.call('cancelScheduled', o.id); if (d) openCompose(draftToCompose(d)); } }, icon('compose'), 'Edit'),
-          h('button', { class: 'btn danger', onclick: async () => { if (await api.confirm('Cancel this scheduled email?', 'It will not be sent.', 'Cancel email')) api.call('cancelScheduled', o.id); } }, icon('trash'), 'Cancel'))));
+          h('button', { class: 'btn danger', onclick: async () => { if (await api.confirm('Cancel this scheduled email?', 'It will not be sent.', 'Cancel email')) api.call('cancelScheduled', o.id, { keepFiles: false }); } }, icon('trash'), 'Cancel'))));
   }));
 }
 
@@ -1303,8 +1305,15 @@ function renderRows() {
   // a redraw (new mail, a refresh) keeps your place: the same scroll position, and keyboard focus on the same row
   const focusedId = list.contains(document.activeElement) ? document.activeElement.closest('.row')?.dataset.id : null;
   const top = list.scrollTop;
+  // the email at the top of the view stays at the top, even when row heights changed (density, window size).
+  // Positions come from layout, not the screen, so a row sliding in or a swipe in progress can't skew them,
+  // and the jump is instant (the list otherwise scrolls smoothly)
+  const yIn = el => { let y = 0, n = el; while (n && n !== list) { y += n.offsetTop; n = n.offsetParent; } return y; };
+  const anchor = top > 0 ? [...list.querySelectorAll('.row[data-id]')].find(r => yIn(r) + r.offsetHeight > top) : null;
+  const anchorId = anchor?.dataset.id, anchorOff = anchor ? yIn(anchor) - top : 0;
   fill(list, frag);
-  list.scrollTop = top;
+  const again = anchorId && (list.querySelector(`.row[data-id="${CSS.escape(anchorId)}"]`) || list._drawChunkFor?.(anchorId));
+  list.scrollTo({ top: again ? yIn(again) - anchorOff : top, behavior: 'instant' });
   if (focusedId) list.querySelector(`.row[data-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
   // one tab stop into the list: the selected row, or the first row
   if (!list.querySelector('.row[tabindex="0"]')) list.querySelector('.row')?.setAttribute('tabindex', '0');
@@ -1318,7 +1327,7 @@ const chunkHeights = new Map(); // remembered height of each block, so the scrol
 /** Split the list into blocks of 50; a block far from view is emptied and keeps its height. */
 function windowRows(list, frag, items, multiAccount) {
   if (chunkObserver) chunkObserver.disconnect();
-  const key = JSON.stringify(S.view) + '|' + S.query + '|' + S.listFilter;
+  const key = JSON.stringify(S.view) + '|' + S.query + '|' + S.listFilter + '|' + S.settings.density + '|' + S.settings.previewLines + '|' + Math.round(list.clientWidth / 40);
   if (key !== windowRows.key) { chunkHeights.clear(); windowRows.key = key; }
   const est = S.settings.density === 'compact' ? 56 : S.settings.density === 'spacious' ? 92 : 74;
   const draw = el => {
@@ -1327,6 +1336,8 @@ function windowRows(list, frag, items, multiAccount) {
     const part = items.slice(Number(el.dataset.from), Number(el.dataset.from) + CHUNK);
     fill(el, ...part.map(it => (typeof it === 'function' ? it() : threadRow(it, multiAccount))));
     el.style.height = '';
+    // the list always keeps one Tab stop, even after the block that held it was emptied and drawn again
+    if (!list.querySelector('.row[tabindex="0"]')) list.querySelector('.row')?.setAttribute('tabindex', '0');
   };
   const empty = el => {
     if (!el.dataset.drawn || el.contains(document.activeElement)) return;
@@ -1339,7 +1350,7 @@ function windowRows(list, frag, items, multiAccount) {
   };
   chunkObserver = new IntersectionObserver(entries => {
     for (const e of entries) (e.isIntersecting ? draw : empty)(e.target);
-  }, { root: list, rootMargin: '1500px 0px' });
+  }, { root: list, rootMargin: '2500px 0px' });
   for (let i = 0; i < items.length; i += CHUNK) {
     const el = h('div', { class: 'chunk', dataset: { from: String(i) } });
     const n = Math.min(CHUNK, items.length - i);
@@ -1611,7 +1622,9 @@ function redrawRow(t) {
   const old = document.querySelector(`#list .row[data-id="${CSS.escape(t.id)}"]`);
   if (!old) return false;
   const row = threadRow(t, S.accounts.length > 1 && S.view.kind === 'unified');
+  const hadFocus = old.contains(document.activeElement);
   old.replaceWith(row);
+  if (hadFocus) row.focus({ preventScroll: true });
   return true;
 }
 
@@ -1772,12 +1785,15 @@ function renderReader(loading = false) {
       });
       const reallySend = async html => {
         try {
-          await api.call('send', { accountId: target.accountId, to: base.to, cc: base.cc, bcc: [],
+          const res = await api.call('send', { accountId: target.accountId, to: base.to, cc: base.cc, bcc: [],
             subject: base.subject, html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${html}</div>`,
             text: editor.innerText, bodyHtml: html, inReplyTo: base.inReplyTo, references: base.references,
             replyToId: base.replyToId, attachments: [], forwardAttachments: [], forwardMessages: [] });
           quickDrafts.delete(key);
-          toast('Reply sent'); loadView({ silent: true });
+          const refused = (res && res.rejected) || [];
+          if (refused.length) toast(`Reply sent, but ${refused.join(', ')} ${refused.length === 1 ? 'was' : 'were'} refused by the mail server.`, { error: true, ms: 15000 });
+          else toast('Reply sent');
+          loadView({ silent: true });
         } catch (err) {
           // not sent: the words come back so nothing is lost
           quickDrafts.set(key, { mode, html: html.slice(0, html.length - (sigHtml(acct) + base.quoted).length) });
@@ -2787,7 +2803,15 @@ async function boot() {
     if (!p.running) { S.lastSync = p.at || Date.now(); for (const a of S.accounts) loadFolders(a.id); setTimeout(renderSidebarFoot, 61000); }
     renderSidebarFoot();
   });
-  api.on('settings', s => { applySettings(s); renderRows(); });
+  // drafts, templates, auto replies and the like don't change the list, so saving them doesn't redraw it
+  const quietKeys = new Set(['composeDraft', 'composeDrafts', 'templates', 'autoReply', 'undoSeconds', 'oauth', 'trackingUrl', 'trackingKey', 'recentSearches', 'savedSearches', 'tourDone', 'rules', 'notify', 'sounds']);
+  let lastSettings = S.settings;
+  api.on('settings', s => {
+    const changed = Object.keys({ ...lastSettings, ...s }).filter(k => JSON.stringify(lastSettings[k]) !== JSON.stringify(s[k]));
+    lastSettings = s;
+    applySettings(s);
+    if (changed.some(k => !quietKeys.has(k))) renderRows();
+  });
   api.on('account-status', st => {
     const prev = S.status[st.accountId];
     S.status[st.accountId] = st;
@@ -2807,7 +2831,9 @@ async function boot() {
   api.on('mailto', url => handleMailto(url));
   api.on('rules-paused', () => toast('Barid paused a rule that was sending almost every email to Trash. Check Settings › Rules.'));
   api.on('outbox', list => { S.scheduled = list; renderSidebar(); if (S.view.box === 'scheduled') renderRows(); });
-  api.on('scheduled-sent', info => toast(`Scheduled email sent: ${info.subject || '(no subject)'}`));
+  api.on('scheduled-sent', info => (info.rejected && info.rejected.length
+    ? toast(`Scheduled email sent: ${info.subject || '(no subject)'}, but ${info.rejected.join(', ')} ${info.rejected.length === 1 ? 'was' : 'were'} refused by the mail server.`, { error: true, ms: 15000 })
+    : toast(`Scheduled email sent: ${info.subject || '(no subject)'}`)));
   api.on('auto-replied', info => toast(`Automatic reply sent to ${(info.to || []).slice(0, 2).join(', ')}${info.count > 2 ? ` and ${info.count - 2} more` : ''}`));
   api.call('listScheduled').then(list => { S.scheduled = list; renderSidebar(); }).catch(() => {});
   api.on('command', cmd => {
@@ -2969,4 +2995,18 @@ async function openContacts(select) {
   }
   drawList(); drawPane();
   search.focus();
+}
+
+// a new window width changes row heights: redraw the list once resizing settles, keeping the email at the top in place
+{
+  let t = 0, lastW = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      const list = document.getElementById('list');
+      if (!list) return;
+      const w = Math.round(list.clientWidth / 40);
+      if (w !== lastW) { lastW = w; renderRows(); }
+    }, 200);
+  });
 }

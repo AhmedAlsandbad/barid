@@ -143,14 +143,17 @@ function recipientField(label, initial, onChange) {
 }
 
 // how many times a draft was saved on this Mac, and the compose windows open now, by draft
-let localSaveGen = 0;
+const localSaveGen = new Map(); // draft id -> how many times it was saved on this Mac
 const liveDrafts = new Map();
 
 export function openCompose(opts = {}) {
   if (!S.accounts.length) { toast('Add an account first.'); return; }
   // reopen the autosaved draft when starting a fresh message
-  if (!opts.restore && !opts.message && !opts.to && !opts.subject && !opts.body && S.settings.composeDraft) {
-    opts = { ...opts, restore: S.settings.composeDraft };
+  // reopen the newest draft kept on this Mac that no other window has open
+  const kept = Object.values(S.settings.composeDrafts || {}).filter(d => !liveDrafts.has(d.draftId)).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0))[0]
+    || (S.settings.composeDraft && !liveDrafts.has(S.settings.composeDraft.draftId) ? S.settings.composeDraft : null);
+  if (!opts.restore && !opts.message && !opts.to && !opts.subject && !opts.body && kept) {
+    opts = { ...opts, restore: kept };
   }
   closePopover();
   const opener = document.activeElement;
@@ -194,7 +197,9 @@ export function openCompose(opts = {}) {
   let draftTimer = null;
   // every save of the draft on this Mac gets a number; an answer that comes back late for an older
   // save never replaces what you wrote since
-  const saveLocal = p => { const gen = ++localSaveGen; return api.call('setSettings', { composeDraft: p }).then(() => gen); };
+  const bump = () => { const g = (localSaveGen.get(draft.draftId) || 0) + 1; localSaveGen.set(draft.draftId, g); return g; };
+  // each draft is saved and removed under its own id, so one email's send never wipes another email's draft
+  const saveLocal = p => { const gen = bump(); return api.call('saveComposeDraft', p).then(() => gen); };
   const saveDraft = () => {
     clearTimeout(draftTimer);
     draftTimer = setTimeout(() => {
@@ -202,7 +207,7 @@ export function openCompose(opts = {}) {
       try { saveLocal(payload()).catch(() => {}); } catch { /* payload not ready yet */ }
     }, 1200);
   };
-  const clearDraft = () => { clearTimeout(draftTimer); ++localSaveGen; liveDrafts.delete(draft.draftId); api.call('setSettings', { composeDraft: null }).catch(() => {}); };
+  const clearDraft = () => { clearTimeout(draftTimer); bump(); if (liveDrafts.get(draft.draftId) === draft) liveDrafts.delete(draft.draftId); api.call('clearComposeDraft', draft.draftId).catch(() => {}); };
   // one door for every change: words, recipients, sender, files, priority, receipt, follow-up, tracking
   function changed() { dirty = true; saveDraft(); }
   liveDrafts.set(draft.draftId, draft);
@@ -353,13 +358,12 @@ export function openCompose(opts = {}) {
       toggleBtn('readReceipt', 'Receipt', 'Ask for a read receipt: the other person\u2019s mail app asks them to tell you they read it', 'receipt'),
       S.settings.trackingUrl
         ? h('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12px', color: 'var(--muted)' }, title: 'Get notified when this email is opened' },
-            h('input', { type: 'checkbox', onchange: e => { draft.trackOpens = e.target.checked; changed(); } }), 'Track opens')
+            h('input', { type: 'checkbox', checked: !!draft.trackOpens, onchange: e => { draft.trackOpens = e.target.checked; changed(); } }), 'Track opens')
         : null,
       h('select', { class: 'input', style: { width: 'auto', fontSize: '12px' }, title: 'Remind me if nobody replies', onchange: e => { draft.followUpDays = Number(e.target.value); changed(); } },
-        h('option', { value: 0 }, 'No follow-up reminder'),
-        h('option', { value: 2 }, 'Remind me in 2 days if no reply'),
-        h('option', { value: 3 }, 'Remind me in 3 days if no reply'),
-        h('option', { value: 7 }, 'Remind me in a week if no reply')),
+        // a restored draft shows the reminder it really has
+        ...[...new Set([0, 2, 3, 7, Number(draft.followUpDays) || 0])].sort((a, b) => a - b).map(d => h('option', { value: d, selected: d === (Number(draft.followUpDays) || 0) },
+          d === 0 ? 'No follow-up reminder' : d === 7 ? 'Remind me in a week if no reply' : `Remind me in ${d} day${d === 1 ? '' : 's'} if no reply`))),
       h('span', { class: 'kbd-hint', style: { color: 'var(--muted)' } }, h('kbd', null, '⌘'), ' ', h('kbd', null, '↩'), ' to send'),
       h('span', { class: 'grow' }),
       h('button', { class: 'icon-btn', title: 'Attach files', onclick: addFiles }, icon('clip')),
@@ -415,7 +419,8 @@ export function openCompose(opts = {}) {
     if (!draft.to.length) toRow.focusInput();
     else {
       editor.focus();
-      const r = document.createRange(); r.setStart(editor.firstChild, 0); r.collapse(true);
+      // a draft with an empty body has no first line: put the caret in the editor itself
+      const r = document.createRange(); r.setStart(editor.firstChild || editor, 0); r.collapse(true);
       const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
     }
   }, 30);
@@ -433,7 +438,7 @@ export function openCompose(opts = {}) {
     draft.to = toRow.flush(); draft.cc = ccRow.flush(); draft.bcc = bccRow.flush();
     const keep = dirty && hasContent();
     if (discard && keep && !(await api.confirm('Discard this message?', 'What you wrote will be lost.', 'Discard'))) return;
-    const shut = () => { closePopover(); document.removeEventListener('keydown', onKey, true); overlay.remove(); restoreFocus(); liveDrafts.delete(draft.draftId); };
+    const shut = () => { closePopover(); document.removeEventListener('keydown', onKey, true); overlay.remove(); restoreFocus(); if (liveDrafts.get(draft.draftId) === draft) liveDrafts.delete(draft.draftId); };
     if (discard) { shut(); clearDraft(); return; }
     if (!keep) { shut(); return; }
     clearTimeout(draftTimer);
@@ -474,7 +479,7 @@ export function openCompose(opts = {}) {
       // a window opened again on this draft takes the new Drafts copy; this older save never overwrites newer words
       const live = liveDrafts.get(draft.draftId);
       if (live) live.serverDraftId = id;
-      else if (gen === localSaveGen) await saveLocal(carried ? null : { ...p, serverDraftId: id }).catch(() => {});
+      else if (gen === localSaveGen.get(draft.draftId)) await (carried ? api.call('clearComposeDraft', draft.draftId) : saveLocal({ ...p, serverDraftId: id })).catch(() => {});
       toast('Draft saved to Drafts.');
     } catch (err) {
       toast(`Draft kept on this Mac. It couldn't be saved to Drafts: ${cleanErr(err)}`, { error: true });
@@ -522,7 +527,10 @@ export function openCompose(opts = {}) {
     if (!(await ready())) { sending = false; return; }
     const wait = Number(S.settings.undoSeconds ?? 10);
     if (wait > 0) {
-      // Undo send: hold the message for a few seconds before it leaves
+      // Undo send: hold the message for a few seconds before it leaves. It is saved first, so quitting
+      // Barid during the wait keeps it as a draft
+      clearTimeout(draftTimer);
+      saveLocal(payload()).catch(() => {});
       hide();
       let left = wait;
       const t = toast(`Sending in ${left}s…`, { action: 'Undo', spoken: `Sending in ${left} seconds`, ms: (wait + 1) * 1000, onAction: () => { clearInterval(tick); show(); editor.focus(); } });
@@ -550,18 +558,19 @@ export function openCompose(opts = {}) {
       const refused = res.rejected || [];
       if (refused.length) {
         // some servers take the email for most people and refuse a few: say who, and offer to try just them again
-        const all = [...p.to, ...p.cc, ...p.bcc];
-        const again = all.filter(a => refused.includes(String(a.address).toLowerCase()));
+        // each refused person is tried again in the field they were in, so a Bcc stays hidden
+        const pick = list => list.filter(a => refused.includes(String(a.address).toLowerCase()));
         toast(`Sent, but ${refused.join(', ')} ${refused.length === 1 ? 'was' : 'were'} refused by the mail server.`, {
           error: true, action: 'Try them again', ms: 15000,
-          onAction: () => api.call('send', { ...p, to: again, cc: [], bcc: [], noLearn: true })
+          onAction: () => api.call('send', { ...p, to: pick(p.to), cc: pick(p.cc), bcc: pick(p.bcc), noLearn: true })
             .then(r => toast(r && r.rejected && r.rejected.length ? `Still refused: ${r.rejected.join(', ')}` : 'Sent to them too.', { error: !!(r && r.rejected && r.rejected.length) }))
             .catch(e => toast(cleanErr(e), { error: true }))
         });
       } else toast(`Sent to ${recipientText()}`);
     } catch (err) {
       const msg = cleanErr(err);
-      if (!navigator.onLine || /offline|internet|connection|did not answer|find that mail server|refused|network/i.test(msg)) {
+      // only a missing connection waits for later; a server that refused the email says so now
+      if (!navigator.onLine || (!(Number(err && err.responseCode) >= 400) && /offline|internet|did not answer|find that mail server|network/i.test(msg))) {
         try {
           await api.call('queueSend', payload());
           clearDraft();

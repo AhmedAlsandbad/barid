@@ -68,6 +68,7 @@ const DEFAULT_SETTINGS = {
   newestFirst: true,
   oauth: { google: { clientId: '', clientSecret: '' }, microsoft: { clientId: '' }, yahoo: { clientId: '', clientSecret: '' } },
   composeDraft: null,
+  composeDrafts: {},
   blockedSenders: [],
   unsubscribed: {},
   mutedThreads: [],
@@ -181,9 +182,11 @@ class MailService extends EventEmitter {
     this.accounts = new Map();
     this.cache = new Map(); // accountId -> { [path]: { uidValidity, messages: {uid: summary} } }
     this.parsedCache = new Map(); // message id -> { parsed, at }
+    this._outboxDone = new Map(); // outbox id -> 'sent', so Send now can tell sent from cancelled
     this.found = new Map(); // message id -> summary, for mail a search found outside the loaded folders
     this._cacheTimers = new Map();
     for (const cfg of this.config.get('accounts')) this._mount(cfg);
+    { const t = setTimeout(() => { try { this._tidyOutboxFiles(); } catch { /* ignore */ } }, 5000); if (t.unref) t.unref(); }
     this._snoozeTimer = setInterval(() => { this._wakeSnoozed().catch(() => {}); this._runOutbox().catch(() => {}); this._checkFollowUps().catch(() => {}); this._pollTracked().catch(() => {}); }, 30 * 1000);
     this._outboxBusy = new Set();
     this._fullSyncing = new Set();
@@ -475,6 +478,27 @@ class MailService extends EventEmitter {
   // ---------- settings ----------
 
   settings() { return this.config.get('settings'); }
+  /**
+   * Drafts kept on this Mac, one per draft: two compose windows, or a send finishing while you write
+   * the next email, never overwrite or wipe each other's copy.
+   */
+  saveComposeDraft(p) {
+    if (!p || !p.draftId) throw new Error('A draft needs an id.');
+    const all = { ...(this.settings().composeDrafts || {}), [p.draftId]: { ...p, savedAt: Date.now() } };
+    // keep the 20 newest; an old abandoned draft makes way
+    const keep = Object.values(all).sort((a, b) => b.savedAt - a.savedAt).slice(0, 20);
+    this.setSettings({ composeDrafts: Object.fromEntries(keep.map(d => [d.draftId, d])), composeDraft: null });
+    return true;
+  }
+  clearComposeDraft(draftId) {
+    const all = { ...(this.settings().composeDrafts || {}) };
+    if (!(draftId in all) && !this.settings().composeDraft) return false;
+    delete all[draftId];
+    const legacy = this.settings().composeDraft;
+    this.setSettings({ composeDrafts: all, ...(legacy && (!legacy.draftId || legacy.draftId === draftId) ? { composeDraft: null } : {}) });
+    return true;
+  }
+
   setSettings(patch) {
     const next = { ...this.settings(), ...patch };
     if (patch.autoReply) {
@@ -1584,6 +1608,9 @@ class MailService extends EventEmitter {
     const to = clean(draft.to), cc = clean(draft.cc), bcc = clean(draft.bcc);
     if (!to.length && !cc.length && !bcc.length) throw new Error('Add at least one recipient.');
     const attachments = (draft.attachments || []).filter(a => a.path).map(a => ({ filename: a.filename, path: a.path }));
+    // a file moved or deleted since it was attached is named, instead of a cryptic error from deep inside
+    const missing = attachments.filter(a => !fs.existsSync(a.path)).map(a => a.filename || path.basename(a.path));
+    if (missing.length) throw new Error(`${missing.join(', ')} ${missing.length === 1 ? 'was' : 'were'} moved or deleted since you attached ${missing.length === 1 ? 'it' : 'them'}. Attach ${missing.length === 1 ? 'it' : 'them'} again.`);
     for (const f of draft.forwardAttachments || []) {
       const a = await this.attachment(f.fromMessage, f.index);
       attachments.push({ filename: a.filename, content: a.content, contentType: a.contentType });
@@ -1611,7 +1638,9 @@ class MailService extends EventEmitter {
         headers: sendHeaders(draft, fromAddress)
       });
     } catch (err) {
-      throw new Error(friendlyError(err));
+      const e = new Error(friendlyError(err));
+      e.code = err && err.code; e.responseCode = err && err.responseCode;
+      throw e;
     }
     // the server has the email now: whatever follows is bookkeeping, and a hiccup there must never
     // make the email look unsent (that is how a message gets sent twice)
@@ -1950,11 +1979,27 @@ class MailService extends EventEmitter {
   }
 
   /** Take a scheduled message back; returns it so it can be edited. */
-  cancelScheduled(id) {
+  /** Copied attachment folders that no scheduled email or saved draft points to any more. */
+  _tidyOutboxFiles() {
+    const root = path.join(this.dataDir, 'outbox-files');
+    let dirs = [];
+    try { dirs = fs.readdirSync(root); } catch { return; }
+    const used = new Set(Object.keys(this._outbox()));
+    const drafts = [...Object.values(this.settings().composeDrafts || {}), this.settings().composeDraft].filter(Boolean);
+    for (const d of drafts) for (const a of d.attachments || []) {
+      const rel = path.relative(root, String(a.path || ''));
+      if (rel && !rel.startsWith('..')) used.add(rel.split(path.sep)[0]);
+    }
+    for (const d of dirs) if (!used.has(d)) { try { fs.rmSync(path.join(root, d), { recursive: true, force: true }); } catch { /* ignore */ } }
+  }
+
+  cancelScheduled(id, { keepFiles = true } = {}) {
     const outbox = { ...this._outbox() };
     const item = outbox[id];
     if (!item || this._outboxBusy.has(id)) return null;
     delete outbox[id];
+    // Edit keeps the copied files for the draft; Cancel for good removes them
+    if (!keepFiles) { try { fs.rmSync(path.join(this.dataDir, 'outbox-files', id), { recursive: true, force: true }); } catch { /* ignore */ } }
     this.config.set('outbox', outbox);
     this.config.flush();
     this.emit('outbox', this.listScheduled());
@@ -1979,7 +2024,8 @@ class MailService extends EventEmitter {
     this.config.flush();
     await this._runOutbox();
     const after = this._outbox()[id];
-    if (!after) return { state: 'sent' };
+    // gone from the list: sent by this run, or cancelled while it waited its turn
+    if (!after) return { state: this._outboxDone.get(id) === 'sent' ? 'sent' : 'gone' };
     if (after.offline) return { state: 'waiting', error: after.error };
     if (after.stopped) return { state: 'failed', error: after.error };
     if (after.error) return { state: 'retry', error: after.error, retryAt: after.retryAt };
@@ -2027,6 +2073,7 @@ class MailService extends EventEmitter {
         delete outbox[o.id];
         try { this.config.set('outbox', outbox); } catch { /* sent; the list is fixed on the next save */ }
         try { fs.rmSync(path.join(this.dataDir, 'outbox-files', o.id), { recursive: true, force: true }); } catch { /* ignore */ }
+        this._outboxDone.set(o.id, 'sent');
         this.emit('scheduled-sent', { id: o.id, to: o.draft.to || [], subject: o.draft.subject || '', rejected: sent.rejected || [] });
       } catch (err) {
         if (sent) continue; // the server took it; never send it again
@@ -2047,28 +2094,38 @@ class MailService extends EventEmitter {
     }
   }
 
+  /** Remind about sent mail nobody answered. One check at a time; new reminders added meanwhile are kept. */
   async _checkFollowUps() {
-    const followUps = { ...(this.config.get('followUps') || {}) };
-    const due = Object.entries(followUps).filter(([, f]) => f.at <= Date.now());
-    if (!due.length) return;
-    for (const [fid, f] of due) {
-      delete followUps[fid];
-      let replied = false;
-      try {
-        const found = await this.search(f.subject.replace(/^(re|fwd?)\s*:\s*/i, ''), f.accountId);
-        replied = Object.values(found.messages).some(m =>
-          m.date > f.sentAt && f.to.includes(((m.from || {}).address || '').toLowerCase()));
-      } catch { /* offline: still remind, better than forgetting */ }
-      if (!replied) this.emit('follow-up', f);
-    }
-    this.config.set('followUps', followUps);
-    this.config.flush();
+    if (this._followUpRun) return this._followUpRun;
+    this._followUpRun = (async () => {
+      const due = Object.entries(this.config.get('followUps') || {}).filter(([, f]) => f.at <= Date.now());
+      for (const [fid, f] of due) {
+        let replied = null; // true, false, or null when Barid couldn't look
+        try {
+          const found = await this.search(f.subject.replace(/^(re|fwd?)\s*:\s*/i, ''), f.accountId);
+          replied = Object.values(found.messages).some(m => isReplyTo(m, f));
+        } catch { replied = null; }
+        // read the list again before changing it, so a reminder set while this ran is never lost
+        const now = { ...(this.config.get('followUps') || {}) };
+        if (!now[fid]) continue;
+        if (replied === null) {
+          // offline or the server didn't answer: keep it and look again in a while, never claim "no reply"
+          now[fid] = { ...now[fid], at: Date.now() + 15 * 60e3, tries: (now[fid].tries || 0) + 1 };
+        } else {
+          delete now[fid];
+          if (!replied) this.emit('follow-up', f);
+        }
+        this.config.set('followUps', now);
+        this.config.flush();
+      }
+    })().finally(() => { this._followUpRun = null; });
+    return this._followUpRun;
   }
 
   exportBackup() {
     return {
       app: 'Barid', version: 1, exportedAt: new Date().toISOString(),
-      settings: { ...this.settings(), composeDraft: null, trackingKey: '' },
+      settings: { ...this.settings(), composeDraft: null, composeDrafts: {}, trackingKey: '' },
       accounts: this.config.get('accounts').map(({ id, ...rest }) => rest)
     };
   }
@@ -2076,7 +2133,7 @@ class MailService extends EventEmitter {
   importBackup(data) {
     if (!data || data.app !== 'Barid' || !data.settings) throw new Error('That is not a Barid backup file.');
     // the draft being written and the tracking key belong to this Mac; a backup never replaces them
-    const { oauth, composeDraft, trackingKey, ...rest } = data.settings;
+    const { oauth, composeDraft, composeDrafts, trackingKey, ...rest } = data.settings;
     this.setSettings(rest);
     return { settings: true, accounts: (data.accounts || []).length };
   }
@@ -2133,10 +2190,25 @@ class MailService extends EventEmitter {
   }
 }
 
+/**
+ * Whether a message answers one you sent: its In-Reply-To or References name your email, or failing
+ * those headers, it came later from someone you wrote to.
+ */
+function isReplyTo(m, f) {
+  if (!m || !(m.date > f.sentAt)) return false;
+  const id = String(f.messageId || '').replace(/[<>]/g, '').toLowerCase();
+  const refs = [m.inReplyTo, ...(m.references || [])].filter(Boolean).map(x => String(x).replace(/[<>]/g, '').toLowerCase());
+  if (id && refs.includes(id)) return true;
+  if (id && refs.length) return false; // it answers some other email in the thread
+  return (f.to || []).includes(((m.from || {}).address || '').toLowerCase());
+}
+
 /** A send that failed only because there is no connection right now. */
 function isOfflineError(err) {
+  // a mail server that answered with a refusal (4xx/5xx) is not a missing connection
+  if (err && Number(err.responseCode) >= 400) return false;
   const m = String((err && (err.code || '')) + ' ' + ((err && err.message) || err || ''));
   return /ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNREFUSED|ETIMEDOUT|ECONNRESET|EHOSTUNREACH|offline|internet|did not answer|find that mail server|network/i.test(m);
 }
 
-module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS, muteKey, addTrackingPixel, viewSignature, sendHeaders, authChecks, emlName };
+module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS, muteKey, addTrackingPixel, viewSignature, sendHeaders, authChecks, emlName, isReplyTo };
