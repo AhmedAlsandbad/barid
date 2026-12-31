@@ -843,7 +843,8 @@ function renderList() {
       clearTimeout(typingTimer);
       if (!S.query) { S.searchMode = false; showRecent(e.target); loadView({ silent: true }); return; }
       // the list filters and people are looked up once typing pauses; only the first screenful is redrawn
-      typingTimer = setTimeout(() => { S.renderLimit = 200; renderRows(); $('list') && ($('list').scrollTop = 0); suggestSenders(e.target); }, 120);
+      // a short wait on a big mailbox, almost none on a small one
+      typingTimer = setTimeout(() => { S.renderLimit = 200; renderRows(); $('list') && ($('list').scrollTop = 0); suggestSenders(e.target); }, S.threads.length > 1500 ? 120 : 25);
     },
     onfocus: e => showRecent(e.target),
     onblur: () => setTimeout(closeSuggest, 150),
@@ -871,12 +872,6 @@ function renderList() {
     h('div', { class: 'list', id: 'list', role: 'listbox', 'aria-label': 'Conversations', onwheel: onListWheel, onscroll: e => {
       const el = e.currentTarget;
       if (el.scrollTop > 0) pull.lastScroll = Date.now();
-      if (el.scrollTop + el.clientHeight > el.scrollHeight - 600 && S.renderLimit < visibleThreads().length) {
-        S.renderLimit += 300;
-        const top = el.scrollTop;
-        renderRows();
-        el.scrollTop = top;
-      }
     } })
   );
   renderListHead();
@@ -1180,14 +1175,43 @@ function renderScheduled(list) {
       avatar(first),
       h('div', { class: 'main' },
         h('div', { class: 'top' }, h('span', { class: 'who', dir: 'auto' }, o.to.map(displayName).join(', ') || '(no recipient)'),
-          h('span', { class: 'when' + (o.error ? ' bad' : '') }, o.error ? 'Not sent' : fmtDate(o.at, true))),
+          h('span', { class: 'when' + (o.error && !o.offline ? ' bad' : '') }, schedState(o))),
         h('div', { class: 'subj', dir: 'auto' }, o.subject || '(no subject)'),
-        h('div', { class: 'prev' }, o.error ? h('span', { class: 'err-inline' }, o.error) : `From ${a.label || a.email || ''}`),
+        h('div', { class: 'prev' }, o.accountGone ? h('span', { class: 'err-inline' }, 'The account this was sending from was removed. Choose Edit to send it from another account.')
+          : o.error ? h('span', { class: 'err-inline' }, o.error) : `From ${a.label || a.email || ''}`),
         h('div', { class: 'sched-actions' },
-          h('button', { class: 'btn', onclick: () => api.call('sendScheduledNow', o.id).then(() => toast('Sending now')).catch(err => toast(cleanErr(err), { error: true })) }, icon('send'), 'Send now'),
+          h('button', { class: 'btn', disabled: o.accountGone || o.sending, title: o.accountGone ? 'Pick another account with Edit first' : null, onclick: e => sendNow(o, e.currentTarget) },
+            icon('send'), o.sending ? 'Sending…' : 'Send now'),
           h('button', { class: 'btn', onclick: async () => { const d = await api.call('cancelScheduled', o.id); if (d) openCompose(draftToCompose(d)); } }, icon('compose'), 'Edit'),
           h('button', { class: 'btn danger', onclick: async () => { if (await api.confirm('Cancel this scheduled email?', 'It will not be sent.', 'Cancel email')) api.call('cancelScheduled', o.id); } }, icon('trash'), 'Cancel'))));
   }));
+}
+
+/** What a scheduled email is doing right now, in a few words. */
+function schedState(o) {
+  if (o.sending) return 'Sending…';
+  if (o.accountGone || o.stopped) return 'Not sent';
+  if (o.offline) return 'Waiting for connection';
+  if (o.error && o.retryAt) return `Trying again ${fmtDate(o.retryAt, true)}`;
+  if (o.error) return 'Not sent';
+  return fmtDate(o.at, true);
+}
+/** Send now, then say what really happened instead of a hopeful "Sending". */
+async function sendNow(o, btn) {
+  btn.disabled = true; fill(btn, h('span', { class: 'spinner' }), 'Sending…');
+  try {
+    const r = await api.call('sendScheduledNow', o.id) || {};
+    const msg = {
+      sent: [`Sent to ${o.to.map(displayName).join(', ') || 'your recipient'}`, false],
+      sending: ['It is already on its way.', false],
+      gone: ['That email was already sent or cancelled.', false],
+      waiting: ['Not sent yet: no connection. Barid sends it as soon as you are back online.', true],
+      retry: [`Not sent: ${r.error || 'the mail server refused it'}. Barid tries again ${r.retryAt ? fmtDate(r.retryAt, true) : 'soon'}.`, true],
+      failed: [`Not sent: ${r.error || 'something went wrong'}`, true]
+    }[r.state] || ['Not sent.', true];
+    toast(msg[0], { error: msg[1] });
+  } catch (err) { toast(`Not sent: ${cleanErr(err)}`, { error: true }); }
+  finally { if (btn.isConnected) { btn.disabled = false; fill(btn, icon('send'), 'Send now'); } }
 }
 
 /** A message taken back from the outbox, ready to edit again. */
@@ -1234,6 +1258,7 @@ function renderRows() {
   }
   const multiAccount = S.accounts.length > 1 && S.view.kind === 'unified';
   const frag = document.createDocumentFragment();
+  const items = []; // a conversation, or a function that draws a group heading
   if (S.view.kind === 'unified' && S.view.box === 'gatekeeper' && !S.searchMode) {
     const senders = [...new Map(threads.map(t => [((t.from || {}).address || '').toLowerCase(), t.from || {}])).values()].filter(x => x.address);
     frag.appendChild(h('div', { class: 'banner', style: { flexDirection: 'column', alignItems: 'stretch' } },
@@ -1255,22 +1280,24 @@ function renderRows() {
       return order.indexOf(a.category || 'people') - order.indexOf(b.category || 'people');
     });
     let last = null;
-    for (const t of sorted.slice(0, S.renderLimit)) {
+    const counts = {};
+    for (const t of threads) { const c = t.category || 'people'; counts[c] = (counts[c] || 0) + 1; }
+    for (const t of sorted) {
       const cat = t.category || 'people';
-      if (cat !== last) { last = cat; frag.appendChild(h('div', { class: 'smart-head' }, labels[cat], h('span', null, String(threads.filter(x => (x.category || 'people') === cat).length)))); }
-      frag.appendChild(threadRow(t, multiAccount));
+      if (cat !== last) { last = cat; items.push(() => h('div', { class: 'smart-head' }, labels[cat], h('span', null, String(counts[cat])))); }
+      items.push(t);
     }
   } else {
     let lastDay = null;
-    for (const t of threads.slice(0, S.renderLimit)) {
+    for (const t of threads) {
       const day = dayLabel(t.date);
-      if (day !== lastDay && !S.searchMode) { lastDay = day; frag.appendChild(h('div', { class: 'smart-head' }, day)); }
-      frag.appendChild(threadRow(t, multiAccount));
+      if (day !== lastDay && !S.searchMode) { const d = day; lastDay = day; items.push(() => h('div', { class: 'smart-head' }, d)); }
+      items.push(t);
     }
   }
-  if (threads.length > S.renderLimit) {
-    frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Showing ${S.renderLimit.toLocaleString()} of ${threads.length.toLocaleString()} conversations. Keep scrolling for more.`));
-  } else if (S.sync && !S.sync.complete && S.sync.total) {
+  // only the part of the list near the screen exists as rows; the rest are empty blocks of the right height
+  windowRows(list, frag, items, multiAccount);
+  if (S.sync && !S.sync.complete && S.sync.total) {
     frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Loading all your mail\u2026 ${S.sync.loaded.toLocaleString()} of ${S.sync.total.toLocaleString()} messages so far.`));
   }
   // a redraw (new mail, a refresh) keeps your place: the same scroll position, and keyboard focus on the same row
@@ -1282,6 +1309,57 @@ function renderRows() {
   // one tab stop into the list: the selected row, or the first row
   if (!list.querySelector('.row[tabindex="0"]')) list.querySelector('.row')?.setAttribute('tabindex', '0');
   markArrivals(list);
+}
+
+// ---------------------------------------------------------------- the list draws only what's near the screen
+const CHUNK = 50;
+let chunkObserver = null;
+const chunkHeights = new Map(); // remembered height of each block, so the scrollbar stays honest
+/** Split the list into blocks of 50; a block far from view is emptied and keeps its height. */
+function windowRows(list, frag, items, multiAccount) {
+  if (chunkObserver) chunkObserver.disconnect();
+  const key = JSON.stringify(S.view) + '|' + S.query + '|' + S.listFilter;
+  if (key !== windowRows.key) { chunkHeights.clear(); windowRows.key = key; }
+  const est = S.settings.density === 'compact' ? 56 : S.settings.density === 'spacious' ? 92 : 74;
+  const draw = el => {
+    if (el.dataset.drawn) return;
+    el.dataset.drawn = '1';
+    const part = items.slice(Number(el.dataset.from), Number(el.dataset.from) + CHUNK);
+    fill(el, ...part.map(it => (typeof it === 'function' ? it() : threadRow(it, multiAccount))));
+    el.style.height = '';
+  };
+  const empty = el => {
+    if (!el.dataset.drawn || el.contains(document.activeElement)) return;
+    const hgt = el.offsetHeight;
+    if (!hgt) return;
+    chunkHeights.set(el.dataset.from, hgt);
+    el.style.height = hgt + 'px';
+    el.replaceChildren();
+    delete el.dataset.drawn;
+  };
+  chunkObserver = new IntersectionObserver(entries => {
+    for (const e of entries) (e.isIntersecting ? draw : empty)(e.target);
+  }, { root: list, rootMargin: '1500px 0px' });
+  for (let i = 0; i < items.length; i += CHUNK) {
+    const el = h('div', { class: 'chunk', dataset: { from: String(i) } });
+    const n = Math.min(CHUNK, items.length - i);
+    if (i < CHUNK * 2) draw(el); // the top is there straight away, with no flash
+    else el.style.height = (chunkHeights.get(String(i)) || n * est) + 'px';
+    frag.appendChild(el);
+    chunkObserver.observe(el);
+  }
+  list._drawChunkFor = id => {
+    const k = items.findIndex(it => typeof it !== 'function' && it.id === id);
+    if (k < 0) return null;
+    const el = list.querySelector(`.chunk[data-from="${Math.floor(k / CHUNK) * CHUNK}"]`);
+    if (el) draw(el);
+    return list.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
+  };
+}
+/** The row for a conversation, drawing its block first if it was far from view. */
+function rowFor(id) {
+  const list = $('list');
+  return list?.querySelector(`.row[data-id="${CSS.escape(id)}"]`) || list?._drawChunkFor?.(id) || null;
 }
 
 let lastRowClick = null;
@@ -1544,7 +1622,7 @@ export async function openThread(t) {
   S.thread = null;
   if (hadMulti || !syncSelection()) renderRows();
   renderReader(true);
-  document.querySelector(`.row[data-id="${CSS.escape(t.id)}"]`)?.scrollIntoView({ block: 'nearest' });
+  rowFor(t.id)?.scrollIntoView({ block: 'nearest' });
   try {
     const msgs = await api.call('openThread', t.messageIds);
     if (S.selected !== t.id) return;
@@ -2590,7 +2668,7 @@ function move(delta) {
   if (next && next.id !== S.selected) {
     const fromList = document.activeElement && document.activeElement.closest && document.activeElement.closest('.row');
     S.multi.clear(); openThread(next);
-    if (fromList) requestAnimationFrame(() => document.querySelector('.row.sel')?.focus({ preventScroll: true }));
+    if (fromList) requestAnimationFrame(() => rowFor(next.id)?.focus({ preventScroll: true }));
   }
 }
 

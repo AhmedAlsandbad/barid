@@ -1912,7 +1912,9 @@ class MailService extends EventEmitter {
 
   listScheduled() {
     return Object.values(this._outbox()).sort((a, b) => a.at - b.at).map(o => ({
-      id: o.id, at: o.at, accountId: o.draft.accountId, to: o.draft.to || [], cc: o.draft.cc || [], subject: o.draft.subject || '', error: o.error || null
+      id: o.id, at: o.at, accountId: o.draft.accountId, to: o.draft.to || [], cc: o.draft.cc || [], subject: o.draft.subject || '', error: o.error || null,
+      stopped: !!o.stopped, retryAt: o.retryAt || 0, sending: this._outboxBusy.has(o.id), offline: !!o.offline,
+      accountGone: !this.config.get('accounts').some(a => a.id === o.draft.accountId)
     }));
   }
 
@@ -1959,14 +1961,29 @@ class MailService extends EventEmitter {
     return item.draft;
   }
 
+  /**
+   * Send one scheduled email right away and say what really happened:
+   * sent, sending already, failed (with why), waiting for a connection, or set to retry.
+   */
   async sendScheduledNow(id) {
     const outbox = { ...this._outbox() };
-    if (!outbox[id] || this._outboxBusy.has(id)) return false;
-    outbox[id] = { ...outbox[id], at: Date.now(), error: null, retryAt: 0, attempts: 0 };
+    const o = outbox[id];
+    if (!o) return { state: 'gone' };
+    if (this._outboxBusy.has(id)) return { state: 'sending' };
+    if (!this.config.get('accounts').some(a => a.id === o.draft.accountId)) {
+      // nothing can go out until it has an account again: say so and keep the reason on the email
+      throw new Error('The account this was sending from was removed. Choose Edit to send it from another account.');
+    }
+    outbox[id] = { ...o, at: Date.now(), error: null, retryAt: 0, attempts: 0, stopped: false, offline: false };
     this.config.set('outbox', outbox);
     this.config.flush();
     await this._runOutbox();
-    return true;
+    const after = this._outbox()[id];
+    if (!after) return { state: 'sent' };
+    if (after.offline) return { state: 'waiting', error: after.error };
+    if (after.stopped) return { state: 'failed', error: after.error };
+    if (after.error) return { state: 'retry', error: after.error, retryAt: after.retryAt };
+    return { state: 'sending' };
   }
 
   _armOutbox() {
@@ -2016,8 +2033,10 @@ class MailService extends EventEmitter {
 
         const outbox = { ...this._outbox() };
         const attempts = (o.attempts || 0) + 1;
-        const backoff = [1, 5, 15, 30, 60][Math.min(attempts - 1, 4)] * 60 * 1000;
-        if (outbox[o.id]) outbox[o.id] = { ...outbox[o.id], error: err.message || String(err), attempts, retryAt: Date.now() + backoff };
+        const offline = isOfflineError(err);
+        // no connection: try again soon and say it's waiting; a real refusal backs off and says it failed
+        const backoff = offline ? 60 * 1000 : [1, 5, 15, 30, 60][Math.min(attempts - 1, 4)] * 60 * 1000;
+        if (outbox[o.id]) outbox[o.id] = { ...outbox[o.id], error: err.message || String(err), attempts, offline, retryAt: Date.now() + backoff };
         this.config.set('outbox', outbox);
         this.emit('scheduled-failed', { id: o.id, subject: o.draft.subject || '', error: err.message || String(err) });
       } finally {
@@ -2112,6 +2131,12 @@ class MailService extends EventEmitter {
     this.config.flush();
     await Promise.all([...this.accounts.values()].map(a => a.close()));
   }
+}
+
+/** A send that failed only because there is no connection right now. */
+function isOfflineError(err) {
+  const m = String((err && (err.code || '')) + ' ' + ((err && err.message) || err || ''));
+  return /ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNREFUSED|ETIMEDOUT|ECONNRESET|EHOSTUNREACH|offline|internet|did not answer|find that mail server|network/i.test(m);
 }
 
 module.exports = { MailService, friendlyError, splitId, DEFAULT_SETTINGS, muteKey, addTrackingPixel, viewSignature, sendHeaders, authChecks, emlName };

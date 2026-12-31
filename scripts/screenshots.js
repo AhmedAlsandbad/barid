@@ -193,8 +193,11 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
 
     // two-finger swipe left on a row archives it
     {
-      const before = await win.locator('.row').count();
+      // the list draws only the rows near the screen, so compare which emails are there, not how many rows
+      const ids = () => win.locator('.row[data-id]').evaluateAll(rs => rs.map(r => r.dataset.id));
+      const before = await ids();
       const row = win.locator('.row', { hasText: 'Zoho' }).first();
+      const zoho = await row.getAttribute('data-id');
       const box = await row.boundingBox();
       await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       for (let i = 0; i < 6; i++) { await win.mouse.wheel(30, 0); await pause(16); }
@@ -202,7 +205,8 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       await win.screenshot({ path: path.join(out, '22-swipe.png') });
       await pause(900);
       if (await win.locator('.row', { hasText: 'Zoho' }).count()) errors.push('Swiping left did not archive the email');
-      if ((await win.locator('.row').count()) !== before - 1) errors.push('Swiping changed more than one email');
+      const after = new Set(await ids());
+      if (before.filter(id => id !== zoho).some(id => !after.has(id))) errors.push('Swiping changed more than one email');
     }
 
     // apps beside your mail, and the calendar on the right

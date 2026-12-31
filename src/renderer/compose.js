@@ -142,6 +142,10 @@ function recipientField(label, initial, onChange) {
   return row;
 }
 
+// how many times a draft was saved on this Mac, and the compose windows open now, by draft
+let localSaveGen = 0;
+const liveDrafts = new Map();
+
 export function openCompose(opts = {}) {
   if (!S.accounts.length) { toast('Add an account first.'); return; }
   // reopen the autosaved draft when starting a fresh message
@@ -162,7 +166,8 @@ export function openCompose(opts = {}) {
     inReplyTo: base.inReplyTo, references: base.references, replyToId: base.replyToId, attachments: [],
     forward: base.forward ? base.forward.attachments.map(a => ({ ...a, from: base.forward.id })) : [],
     forwardEml: base.forwardEml || [],
-    followUpDays: 0, serverDraftId: null, trackOpens: false, important: false, readReceipt: false
+    followUpDays: 0, serverDraftId: null, trackOpens: false, important: false, readReceipt: false,
+    draftId: Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
   };
   const back = opts.restore;
   if (back) {
@@ -176,26 +181,32 @@ export function openCompose(opts = {}) {
       forwardEml: (back.forwardMessages || []).map(a => ({ id: a.id, filename: a.filename })),
       important: !!back.important, readReceipt: !!back.readReceipt,
       followUpDays: Number(back.followUpDays) || 0, trackOpens: !!back.trackOpens,
-      serverDraftId: back.serverDraftId || null
+      serverDraftId: back.serverDraftId || null, draftId: back.draftId || draft.draftId
     });
   }
   let showCc = draft.cc.length > 0 || draft.bcc.length > 0;
-  let sending = false;
+  let sending = false, closing = false;
   let dirty = false;
 
   const editor = h('div', { class: 'editor', contentEditable: 'true', 'data-placeholder': 'Write your message…', spellcheck: true, dir: 'auto' });
   const bodyText = opts.body ? escapeHtml(opts.body).replace(/\n/g, '<br>') : '';
   editor.innerHTML = back ? (back.bodyHtml || escapeHtml(back.text || '').replace(/\n/g, '<br>')) : `<div>${bodyText || '<br>'}</div>${sigHtml(startAccount)}${base.quoted || ''}`;
   let draftTimer = null;
+  // every save of the draft on this Mac gets a number; an answer that comes back late for an older
+  // save never replaces what you wrote since
+  const saveLocal = p => { const gen = ++localSaveGen; return api.call('setSettings', { composeDraft: p }).then(() => gen); };
   const saveDraft = () => {
     clearTimeout(draftTimer);
     draftTimer = setTimeout(() => {
       if (!dirty) return;
-      try { api.call('setSettings', { composeDraft: payload() }).catch(() => {}); } catch { /* payload not ready yet */ }
+      try { saveLocal(payload()).catch(() => {}); } catch { /* payload not ready yet */ }
     }, 1200);
   };
-  const clearDraft = () => { clearTimeout(draftTimer); api.call('setSettings', { composeDraft: null }).catch(() => {}); };
-  editor.addEventListener('input', () => { dirty = true; saveDraft(); });
+  const clearDraft = () => { clearTimeout(draftTimer); ++localSaveGen; liveDrafts.delete(draft.draftId); api.call('setSettings', { composeDraft: null }).catch(() => {}); };
+  // one door for every change: words, recipients, sender, files, priority, receipt, follow-up, tracking
+  function changed() { dirty = true; saveDraft(); }
+  liveDrafts.set(draft.draftId, draft);
+  editor.addEventListener('input', () => { changed(); });
 
   const fromId = 'cf-' + Math.random().toString(36).slice(2, 8), subjectId = fromId + 's';
   const fromSel = h('select', { id: fromId, 'aria-label': 'From',
@@ -209,14 +220,15 @@ export function openCompose(opts = {}) {
       const html = sigHtml(acc);
       if (sig) { if (html) sig.outerHTML = html; else sig.remove(); }
       else if (html && old) editor.firstChild.insertAdjacentHTML('afterend', html);
+      changed(); // the saved draft follows the sender you picked at once
     }
   }, S.accounts.flatMap(a => [a.email, ...(a.aliases || [])].map(addr => h('option', { value: `${a.id}|${addr}`, selected: a.id === draft.accountId && addr === draft.fromAddress }, `${a.name} <${addr}>`))));
   if (back) dirty = true;
 
-  const toRow = recipientField('To', draft.to, l => { draft.to = l; dirty = true; saveDraft(); });
-  const ccRow = recipientField('Cc', draft.cc, l => { draft.cc = l; dirty = true; saveDraft(); });
-  const bccRow = recipientField('Bcc', draft.bcc, l => { draft.bcc = l; dirty = true; saveDraft(); });
-  const subject = h('input', { id: subjectId, value: draft.subject, placeholder: 'Subject', oninput: e => { draft.subject = e.target.value; dirty = true; saveDraft(); }, dir: 'auto' });
+  const toRow = recipientField('To', draft.to, l => { draft.to = l; changed(); });
+  const ccRow = recipientField('Cc', draft.cc, l => { draft.cc = l; changed(); });
+  const bccRow = recipientField('Bcc', draft.bcc, l => { draft.bcc = l; changed(); });
+  const subject = h('input', { id: subjectId, value: draft.subject, placeholder: 'Subject', oninput: e => { draft.subject = e.target.value; changed(); }, dir: 'auto' });
   const attBox = h('div', { class: 'c-atts' });
   const errBox = h('div', { class: 'err-text', role: 'alert', style: { padding: '0 20px' } });
   const sendBtn = h('button', { class: 'btn primary split-main', onclick: () => doSend() }, icon('send'), 'Send');
@@ -224,7 +236,7 @@ export function openCompose(opts = {}) {
 
   function toggleBtn(key, label, title, ic) {
     const b = h('button', { class: 'btn small toggle' + (draft[key] ? ' on' : ''), title, 'aria-pressed': String(!!draft[key]), 'data-opt': key, onclick: () => {
-      draft[key] = !draft[key]; dirty = true;
+      draft[key] = !draft[key]; changed();
       b.classList.toggle('on', draft[key]); b.setAttribute('aria-pressed', String(draft[key]));
     } }, icon(ic), label);
     return b;
@@ -234,14 +246,14 @@ export function openCompose(opts = {}) {
     const all = [...draft.forwardEml.map((a, i) => ({ ...a, kind: 'eml', i })), ...draft.forward.map((a, i) => ({ ...a, kind: 'fwd', i })), ...draft.attachments.map((a, i) => ({ ...a, kind: 'new', i }))];
     const listOf = { eml: draft.forwardEml, fwd: draft.forward, new: draft.attachments };
     fill(attBox, ...all.map(a => h('span', { class: 'rchip' + (a.kind === 'eml' ? ' eml' : ''), title: a.kind === 'eml' ? 'The whole email goes along as a file' : '' }, icon(a.kind === 'eml' ? 'attachMail' : 'clip'), h('span', null, `${a.filename}${a.size ? ' · ' + fmtSize(a.size) : ''}`),
-      h('button', { title: 'Remove', onclick: () => { listOf[a.kind].splice(a.i, 1); drawAtts(); } }, icon('x')))));
+      h('button', { title: 'Remove', onclick: () => { listOf[a.kind].splice(a.i, 1); drawAtts(); changed(); } }, icon('x')))));
   }
   drawAtts();
 
   async function addFiles() {
     const files = await api.pickFiles();
     draft.attachments.push(...files);
-    drawAtts();
+    drawAtts(); if (files.length) changed();
   }
 
   const fmt = (cmd, arg) => () => { editor.focus(); document.execCommand(cmd, false, arg); };
@@ -251,18 +263,18 @@ export function openCompose(opts = {}) {
   const restoreCaret = () => { editor.focus(); if (savedRange) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(savedRange); } };
   const sizeMenu = anchor => {
     keepCaret();
-    popover(anchor, [['Small', '2'], ['Normal', '3'], ['Large', '5'], ['Huge', '6']].map(([label, v]) => ({ label, run: () => { restoreCaret(); document.execCommand('fontSize', false, v); dirty = true; } })), { width: 150 });
+    popover(anchor, [['Small', '2'], ['Normal', '3'], ['Large', '5'], ['Huge', '6']].map(([label, v]) => ({ label, run: () => { restoreCaret(); document.execCommand('fontSize', false, v); changed(); } })), { width: 150 });
   };
   const colorMenu = anchor => {
     keepCaret();
     const colors = ['#1f2328', '#6b7280', '#d93025', '#e8710a', '#f9ab00', '#188038', '#1a73e8', '#7c3aed', '#c2185b'];
-    popover(anchor, [{ title: 'Text colour' }, { el: h('div', { class: 'swatches' }, colors.map(c => h('button', { class: 'swatch', title: c, style: { background: c }, onclick: () => { closePopover(); restoreCaret(); document.execCommand('foreColor', false, c); dirty = true; } }))) },
-      { title: 'Highlight' }, { el: h('div', { class: 'swatches' }, ['#fff3a3', '#c7f0d1', '#cfe3ff', '#ffd6e0', 'transparent'].map(c => h('button', { class: 'swatch', title: c === 'transparent' ? 'No highlight' : c, style: { background: c, border: '1px solid var(--border)' }, onclick: () => { closePopover(); restoreCaret(); document.execCommand('hiliteColor', false, c); dirty = true; } }))) }], { width: 230 });
+    popover(anchor, [{ title: 'Text colour' }, { el: h('div', { class: 'swatches' }, colors.map(c => h('button', { class: 'swatch', title: c, style: { background: c }, onclick: () => { closePopover(); restoreCaret(); document.execCommand('foreColor', false, c); changed(); } }))) },
+      { title: 'Highlight' }, { el: h('div', { class: 'swatches' }, ['#fff3a3', '#c7f0d1', '#cfe3ff', '#ffd6e0', 'transparent'].map(c => h('button', { class: 'swatch', title: c === 'transparent' ? 'No highlight' : c, style: { background: c, border: '1px solid var(--border)' }, onclick: () => { closePopover(); restoreCaret(); document.execCommand('hiliteColor', false, c); changed(); } }))) }], { width: 230 });
   };
   const EMOJI = '\u{1F600} \u{1F642} \u{1F60A} \u{1F602} \u{1F609} \u{1F60D} \u{1F914} \u{1F64F} \u{1F44D} \u{1F44F} \u{1F44B} \u{1F91D} \u{1F4AA} \u{1F525} \u{2728} \u{1F389} \u{2705} \u{274C} \u{26A0}\u{FE0F} \u{1F4CC} \u{1F4CE} \u{1F4C5} \u{23F0} \u{1F4DE} \u{1F4E7} \u{1F4B0} \u{1F4C8} \u{1F680} \u{2764}\u{FE0F} \u{1F339} \u{2615} \u{1F31F}'.split(' ');
   const emojiMenu = anchor => {
     keepCaret();
-    popover(anchor, [{ el: h('div', { class: 'emoji-grid' }, EMOJI.map(e => h('button', { onclick: () => { closePopover(); restoreCaret(); document.execCommand('insertText', false, e); dirty = true; } }, e))) }], { width: 260 });
+    popover(anchor, [{ el: h('div', { class: 'emoji-grid' }, EMOJI.map(e => h('button', { onclick: () => { closePopover(); restoreCaret(); document.execCommand('insertText', false, e); changed(); } }, e))) }], { width: 260 });
   };
   // pictures go into the message itself, and are sent inside it so every mail app shows them
   const insertPicture = file => new Promise(resolve => {
@@ -282,7 +294,7 @@ export function openCompose(opts = {}) {
         }
         restoreCaret();
         document.execCommand('insertHTML', false, `<img src="${url}" alt="" style="max-width:100%;height:auto">`);
-        dirty = true; saveDraft();
+        changed();
         resolve(true);
       };
       img.onerror = () => resolve(false);
@@ -341,9 +353,9 @@ export function openCompose(opts = {}) {
       toggleBtn('readReceipt', 'Receipt', 'Ask for a read receipt: the other person\u2019s mail app asks them to tell you they read it', 'receipt'),
       S.settings.trackingUrl
         ? h('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12px', color: 'var(--muted)' }, title: 'Get notified when this email is opened' },
-            h('input', { type: 'checkbox', onchange: e => { draft.trackOpens = e.target.checked; } }), 'Track opens')
+            h('input', { type: 'checkbox', onchange: e => { draft.trackOpens = e.target.checked; changed(); } }), 'Track opens')
         : null,
-      h('select', { class: 'input', style: { width: 'auto', fontSize: '12px' }, title: 'Remind me if nobody replies', onchange: e => { draft.followUpDays = Number(e.target.value); } },
+      h('select', { class: 'input', style: { width: 'auto', fontSize: '12px' }, title: 'Remind me if nobody replies', onchange: e => { draft.followUpDays = Number(e.target.value); changed(); } },
         h('option', { value: 0 }, 'No follow-up reminder'),
         h('option', { value: 2 }, 'Remind me in 2 days if no reply'),
         h('option', { value: 3 }, 'Remind me in 3 days if no reply'),
@@ -394,7 +406,7 @@ export function openCompose(opts = {}) {
       const got = await api.dropFile(f);
       if (got) draft.attachments.push(got);
     }
-    drawAtts();
+    drawAtts(); changed();
   });
 
   document.body.appendChild(overlay);
@@ -417,30 +429,53 @@ export function openCompose(opts = {}) {
   };
 
   async function close(discard = false) {
-    if (sending) return;
+    if (sending || closing) return;
     draft.to = toRow.flush(); draft.cc = ccRow.flush(); draft.bcc = bccRow.flush();
     const keep = dirty && hasContent();
     if (discard && keep && !(await api.confirm('Discard this message?', 'What you wrote will be lost.', 'Discard'))) return;
-    closePopover();
-    document.removeEventListener('keydown', onKey, true);
-    overlay.remove();
-    restoreFocus();
-    if (discard) { clearDraft(); return; }
-    if (!keep) return;
+    const shut = () => { closePopover(); document.removeEventListener('keydown', onKey, true); overlay.remove(); restoreFocus(); liveDrafts.delete(draft.draftId); };
+    if (discard) { shut(); clearDraft(); return; }
+    if (!keep) { shut(); return; }
     clearTimeout(draftTimer);
+    closing = true;
     const p = payload();
-    try { await api.call('setSettings', { composeDraft: p }); } catch { /* still try the server copy */ }
-    // say what really happened: on this Mac only, or in the account's Drafts too
+    // save on this Mac and to the account's Drafts before the window goes, so a failure can't lose anything
+    let gen = 0, localErr = null;
+    try { gen = await saveLocal(p); } catch (e) { localErr = e; }
+    const before = draft.serverDraftId;
+    const toServer = () => api.call('saveServerDraft', p, before);
+    if (localErr) {
+      // nothing on this Mac: the window waits for the Drafts copy, and stays open if that fails too
+      let id = null, serverErr = null;
+      try { id = await toServer(); } catch (e) { serverErr = e; }
+      closing = false;
+      if (!id) {
+        errBox.textContent = '';
+        errBox.append(
+          h('span', null, `This draft couldn't be saved${serverErr ? `: ${cleanErr(serverErr)}` : ''}. It's still here.`), ' ',
+          h('button', { class: 'link-btn', onclick: () => close() }, 'Try again'), ' ',
+          h('button', { class: 'link-btn', onclick: () => { navigator.clipboard.writeText([draft.subject, editor.innerText].filter(Boolean).join('\n\n')).then(() => toast('Copied the message')); } }, 'Copy text'));
+        toast('This draft couldn\'t be saved, so the message is still open.', { error: true });
+        return;
+      }
+      shut();
+      draft.serverDraftId = id;
+      toast('Draft saved to Drafts.');
+      return;
+    }
+    // safe on this Mac: the window goes now, and the Drafts copy follows
+    closing = false;
+    shut();
     try {
-      const before = draft.serverDraftId;
-      const id = await api.call('saveServerDraft', p, before);
-      if (id) {
-        draft.serverDraftId = id;
-        // files that came from the old server copy now live in the new one, so Drafts is where to pick it up
-        const carried = before && p.forwardAttachments.some(f => f.fromMessage === before);
-        await api.call('setSettings', { composeDraft: carried ? null : { ...p, serverDraftId: id } }).catch(() => {});
-        toast('Draft saved to Drafts.');
-      } else toast('Draft kept on this Mac. This account has no Drafts folder to save it to.');
+      const id = await toServer();
+      if (!id) { toast('Draft kept on this Mac. This account has no Drafts folder to save it to.'); return; }
+      draft.serverDraftId = id;
+      const carried = before && p.forwardAttachments.some(f => f.fromMessage === before);
+      // a window opened again on this draft takes the new Drafts copy; this older save never overwrites newer words
+      const live = liveDrafts.get(draft.draftId);
+      if (live) live.serverDraftId = id;
+      else if (gen === localSaveGen) await saveLocal(carried ? null : { ...p, serverDraftId: id }).catch(() => {});
+      toast('Draft saved to Drafts.');
     } catch (err) {
       toast(`Draft kept on this Mac. It couldn't be saved to Drafts: ${cleanErr(err)}`, { error: true });
     }
@@ -448,7 +483,7 @@ export function openCompose(opts = {}) {
 
   function payload() {
     return {
-      accountId: draft.accountId, fromAddress: draft.fromAddress, followUpDays: draft.followUpDays || 0, serverDraftId: draft.serverDraftId, trackOpens: !!draft.trackOpens,
+      draftId: draft.draftId, accountId: draft.accountId, fromAddress: draft.fromAddress, followUpDays: draft.followUpDays || 0, serverDraftId: draft.serverDraftId, trackOpens: !!draft.trackOpens,
       to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
       html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${editor.innerHTML}</div>`,
       text: editor.innerText, bodyHtml: editor.innerHTML,
@@ -481,8 +516,10 @@ export function openCompose(opts = {}) {
   const show = () => { overlay.style.display = ''; trap(true); document.addEventListener('keydown', onKey, true); sending = false; sendBtn.disabled = false; fill(sendBtn, icon('send'), 'Send'); };
 
   async function doSend() {
-    if (sending || !(await ready())) return;
+    // locked before the checks and their questions, so a second click or ⌘↩ can't start a second send
+    if (sending || closing) return;
     sending = true;
+    if (!(await ready())) { sending = false; return; }
     const wait = Number(S.settings.undoSeconds ?? 10);
     if (wait > 0) {
       // Undo send: hold the message for a few seconds before it leaves
@@ -555,9 +592,10 @@ export function openCompose(opts = {}) {
   }
 
   async function schedule(when) {
-    if (sending || !(await ready())) return;
+    if (sending || closing) return;
     if (when < Date.now() + 30e3) { errBox.textContent = 'Pick a time in the future.'; return; }
     sending = true;
+    if (!(await ready())) { sending = false; return; }
     try {
       const res = await api.call('scheduleSend', payload(), when);
       clearDraft();
@@ -577,7 +615,7 @@ export function openCompose(opts = {}) {
       const sel = window.getSelection();
       if (!sel.rangeCount || !editor.contains(sel.anchorNode)) { const r = document.createRange(); r.setStart(editor.firstChild || editor, 0); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); }
       document.execCommand('insertHTML', false, html);
-      dirty = true;
+      changed();
     };
     const saveCurrent = async () => {
       const body = editor.cloneNode(true);
