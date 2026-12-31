@@ -69,8 +69,15 @@ class Updater extends EventEmitter {
   }
 
   /** Look for a newer build; download and prepare it. Returns the state. */
-  async check({ quiet = true } = {}) {
-    if (!this.enabled) return this._set({ state: 'unsupported' }), this.state;
+  check({ quiet = true } = {}) {
+    if (!this.enabled) return this._set({ state: 'unsupported' }), Promise.resolve(this.state);
+    // a check already on its way (a quiet one, or you pressing Check) is shared, so one build is never fetched twice
+    if (this._checking) { if (!quiet && this.state.state !== 'downloading') this._set({ state: 'checking' }); return this._checking; }
+    this._checking = this._check({ quiet }).finally(() => { this._checking = null; });
+    return this._checking;
+  }
+
+  async _check({ quiet }) {
     if (this.ready || this.state.state === 'downloading') return this.state;
     if (!quiet) this._set({ state: 'checking' });
     try {

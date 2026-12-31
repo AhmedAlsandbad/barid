@@ -209,6 +209,9 @@ export function openAddAccount(providerKey) {
   const pass = input({ type: 'password', placeholder: 'Password or app password', autocomplete: 'new-password' });
   const help = h('div', { class: 'note hidden' });
   const err = h('div', { class: 'err-text', role: 'alert' });
+  // whenever a problem is shown, bring it into view: with the server settings open it sits below the fold
+  new MutationObserver(() => { if (err.textContent) err.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); })
+    .observe(err, { childList: true, characterData: true, subtree: true });
   const oauthBox = h('div');
   const passField = field('Password', pass);
 
@@ -341,16 +344,26 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
   let ruleDraft = opts.rule || null; // filled in from an email's "Make a rule"
   const nav = h('nav');
   const pane = h('div', { class: 'pane' });
-  const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), onclick: () => { current = k; accountId = null; drawNav(); draw(); } }, icon(ic), h('span', { class: 'label' }, label))));
+  // a tab that saves while you type finishes saving before another tab replaces it
+  let leaveHooks = [];
+  const leave = () => { const hooks = leaveHooks; leaveHooks = []; hooks.forEach(f => { try { f(); } catch { /* ignore */ } }); };
+  const drawNav = () => fill(nav, ...TABS.map(([k, label, ic]) => h('button', { class: 'nav-item' + (k === current ? ' active' : ''), 'aria-current': k === current ? 'page' : null, dataset: { tab: k }, onclick: () => {
+    current = k; accountId = null; drawNav(); draw();
+    nav.querySelector(`[data-tab="${k}"]`)?.focus(); // focus stays on the tab you picked, not on the page
+  } }, icon(ic), h('span', { class: 'label' }, label))));
   const draw = () => {
+    leave();
     const fn = { accounts: accountId ? () => accountPane(accountId) : accountsPane, appearance: appearancePane, reading: readingPane, writing: writingPane, autoreply: autoReplyPane, rules: rulesPane, apps: appsPane, notifications: notificationsPane, signin: signinPane, about: aboutPane }[current];
     fill(pane, ...[].concat(fn()));
+    pane.scrollTop = 0; // every section opens at its top
   };
 
   function accountsPane() {
     return [
       h('h3', null, 'Accounts'),
-      ...S.accounts.map((a, i) => h('div', { class: 'acct-card', onclick: () => { accountId = a.id; draw(); } },
+      ...S.accounts.map((a, i) => h('div', { class: 'acct-card', role: 'button', tabindex: 0, 'aria-label': `Edit ${a.label}, ${a.email}`,
+        onclick: () => { accountId = a.id; draw(); pane.querySelector('h3, input, button')?.focus(); },
+        onkeydown: e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click(); } } },
         h('span', { class: 'dot', style: { background: a.color, width: '10px', height: '10px', borderRadius: '50%' } }),
         h('div', { class: 'grow' }, h('div', null, h('b', null, a.label), S.settings.defaultAccountId === a.id ? h('span', { class: 'help' }, ' · default for new mail') : null), h('div', { class: 'em' }, `${a.email}${(S.status[a.id] || a.status || {}).state === 'error' ? ' · needs attention' : ''}`)),
         h('button', { class: 'icon-btn', title: 'Move up', disabled: i === 0, onclick: async e => { e.stopPropagation(); await api.call('reorderAccount', a.id, -1); await reloadAccounts(); draw(); } }, '↑'),
@@ -423,7 +436,9 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
       } catch (e) { err.textContent = cleanErr(e); spinBtn(saveBtn, false, 'Save'); }
     };
     const removeBtn = h('button', { class: 'btn danger', onclick: async () => {
-      if (!(await api.confirm(`Remove ${a.email} from Barid?`, 'Your mail stays on the server. Only this Mac forgets the account.', 'Remove'))) return;
+      const pending = await api.call('pendingForAccount', a.id).catch(() => 0);
+      const waiting = pending ? ` ${pending} scheduled email${pending === 1 ? '' : 's'} from it will stop and stay in Scheduled, so you can open and send ${pending === 1 ? 'it' : 'them'} from another account.` : '';
+      if (!(await api.confirm(`Remove ${a.email} from Barid?`, `Your mail stays on the server. Only this Mac forgets the account and the mail it saved here.${waiting}`, 'Remove'))) return;
       await api.call('removeAccount', a.id);
       await reloadAccounts();
       if (S.accounts.length) loadView();
@@ -863,7 +878,11 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
       drawStatus();
     });
     let timer = null;
-    const later = patch => { clearTimeout(timer); Object.assign(ar, patch); timer = setTimeout(async () => { await save({ autoReply: patch }); drawStatus(); }, 400); };
+    // fields typed one after another are saved together, so a quick switch from Subject to Message keeps both
+    let pending = {};
+    const flush = async () => { clearTimeout(timer); const patch = pending; pending = {}; if (Object.keys(patch).length) { await save({ autoReply: patch }); drawStatus(); } };
+    const later = patch => { clearTimeout(timer); Object.assign(ar, patch); Object.assign(pending, patch); timer = setTimeout(flush, 400); };
+    leaveHooks.push(flush);
     const subject = input({ value: ar.subject || '', placeholder: 'Automatic reply: (their subject)', dir: 'auto', oninput: e => later({ subject: e.target.value }) });
     const message = h('textarea', { class: 'input ar-message', dir: 'auto', placeholder: 'Hi, thanks for your email. I\u2019m out of the office until Sunday with limited access to email. I\u2019ll reply as soon as I\u2019m back.', oninput: e => later({ message: e.target.value }) }, ar.message || '');
     const samples = [
@@ -983,7 +1002,7 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
 
   drawNav();
   draw();
-  const ui = sheet('Settings', h('div', { class: 'cols' }, nav, pane), { cls: 'settings' });
+  const ui = sheet('Settings', h('div', { class: 'cols' }, nav, pane), { cls: 'settings', onClose: leave });
 }
 
 // ------------------------------------------------------------ shortcuts

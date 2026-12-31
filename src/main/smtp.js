@@ -38,8 +38,10 @@ function inlineDataUrls(mail) {
 /** Build the RFC 822 message once, so the same bytes are sent and saved to Sent. */
 async function buildRaw(input) {
   const mail = inlineDataUrls(input);
-  const composer = new MailComposer(mail);
-  return new Promise((resolve, reject) => composer.compile().build((err, msg) => err ? reject(err) : resolve(msg)));
+  const { keepBcc, ...rest } = mail;
+  const node = new MailComposer(rest).compile();
+  if (keepBcc) node.keepBcc = true;
+  return new Promise((resolve, reject) => node.build((err, msg) => err ? reject(err) : resolve(msg)));
 }
 
 /**

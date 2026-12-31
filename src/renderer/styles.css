@@ -135,6 +135,7 @@ input, textarea, select { font: inherit; color: var(--text); }
 .search input:focus { border-color: var(--selected-border); background: var(--raised); box-shadow: 0 0 0 3px var(--accent-soft); }
 .search svg { position: absolute; left: 10px; top: 8px; width: 16px; height: 16px; color: var(--faint); }
 .search .clear { position: absolute; right: 4px; top: 3px; width: 26px; height: 26px; }
+.search .clear[hidden] { display: none; }
 .filters { display: flex; gap: 6px; padding: 0 12px 8px; flex: none; overflow-x: auto; }
 .chip {
   border: 1px solid var(--border); background: none; border-radius: 999px; padding: 3px 10px; cursor: pointer; font-size: 12px;
@@ -1342,3 +1343,18 @@ html[data-mode="dark"] mark.hit { background: rgba(255, 196, 60, .30); }
 .msg.loading-card { position: relative; cursor: progress; }
 .msg.loading-card::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 300% 100%; animation: shimmer 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .msg.loading-card::after { animation: none; background: var(--accent); } }
+
+/* Today in a narrow reading pane: less padding, and button labels wrap instead of being cut */
+.today-actions .btn { white-space: normal; height: auto; min-height: 30px; text-align: start; line-height: 1.25; }
+@container (max-width: 520px) {
+  .today { padding: 24px 18px 20px; gap: 16px; }
+  .today h2 { font-size: 20px; }
+  .today-tiles { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+  .today-actions .btn { flex: 1 1 140px; justify-content: center; }
+}
+/* a very narrow pane: the toolbar wraps to a second row, so every action stays reachable without sideways scrolling */
+@container (max-width: 520px) {
+  .toolbar { height: auto; min-height: 52px; flex-wrap: wrap; row-gap: 2px; padding-top: 6px; padding-bottom: 6px; }
+  .toolbar .spacer { flex-basis: 0; }
+  .toolbar .icon-btn { padding: 0 6px; }
+}
