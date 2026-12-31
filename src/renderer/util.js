@@ -346,10 +346,12 @@ export function popover(anchor, items, { width } = {}) {
   }
   document.body.appendChild(pop);
   const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
+  // a menu taller than the window scrolls inside itself instead of running off the edge
+  if (pop.offsetHeight > window.innerHeight - 16) { pop.style.maxHeight = (window.innerHeight - 16) + 'px'; pop.style.overflowY = 'auto'; }
   const pw = pop.offsetWidth, ph = pop.offsetHeight;
   let left = Math.min(r.left, window.innerWidth - pw - 8);
   let top = r.bottom + 4;
-  if (top + ph > window.innerHeight - 8) top = Math.max(8, r.top - ph - 4);
+  if (top + ph > window.innerHeight - 8) top = Math.max(8, Math.min(r.top - ph - 4, window.innerHeight - ph - 8));
   pop.style.left = Math.max(8, left) + 'px';
   pop.style.top = top + 'px';
   openPop = pop;

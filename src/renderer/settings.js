@@ -38,6 +38,15 @@ function sheet(title, body, { cls = '', onClose } = {}) {
   return { box, overlay, close };
 }
 
+/** One account's connection, in a few words: connected, connecting, offline or a problem, and when it last worked. */
+function acctState(st) {
+  const when = st.okAt ? new Date(st.okAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+  if (st.state === 'online') return when ? `Connected, checked ${when}` : 'Connected';
+  if (st.state === 'connecting') return 'Connecting…';
+  if (st.state === 'error') return `Needs attention${when ? `, last worked ${when}` : ''}`;
+  return navigator.onLine ? 'Waiting to connect' : 'Offline';
+}
+
 function field(label, control, help) {
   return h('div', { class: 'field' }, h('label', null, label), control, help ? h('div', { class: 'help' }, help) : null);
 }
@@ -365,7 +374,7 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
         onclick: () => { accountId = a.id; draw(); pane.querySelector('h3, input, button')?.focus(); },
         onkeydown: e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click(); } } },
         h('span', { class: 'dot', style: { background: a.color, width: '10px', height: '10px', borderRadius: '50%' } }),
-        h('div', { class: 'grow' }, h('div', null, h('b', null, a.label), S.settings.defaultAccountId === a.id ? h('span', { class: 'help' }, ' · default for new mail') : null), h('div', { class: 'em' }, `${a.email}${(S.status[a.id] || a.status || {}).state === 'error' ? ' · needs attention' : ''}`)),
+        h('div', { class: 'grow' }, h('div', null, h('b', null, a.label), S.settings.defaultAccountId === a.id ? h('span', { class: 'help' }, ' · default for new mail') : null), h('div', { class: 'em' }, `${a.email} · ${acctState(S.status[a.id] || a.status || {})}`)),
         h('button', { class: 'icon-btn', title: 'Move up', disabled: i === 0, onclick: async e => { e.stopPropagation(); await api.call('reorderAccount', a.id, -1); await reloadAccounts(); draw(); } }, '↑'),
         h('button', { class: 'icon-btn', title: 'Move down', disabled: i === S.accounts.length - 1, onclick: async e => { e.stopPropagation(); await api.call('reorderAccount', a.id, 1); await reloadAccounts(); draw(); } }, '↓'),
         icon('chevron'))),

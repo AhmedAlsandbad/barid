@@ -100,6 +100,8 @@ class DemoService extends EventEmitter {
   async updateAccount(id, patch) { const a = this.accountsList.find(x => x.id === id); Object.assign(a, patch); return a; }
   async removeAccount() { return true; }
   pendingForAccount() { return 0; }
+  saveComposeDraft() { return true; }
+  clearComposeDraft() { return true; }
   async oauthSignIn() { throw new Error('Demo mode.'); }
   async startWatching() {}
   async reconnect() { return true; }

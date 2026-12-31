@@ -104,7 +104,9 @@ class MailAccount extends EventEmitter {
   get id() { return this.cfg.id; }
 
   _setStatus(state, error = null) {
-    this.status = { state, error: error ? String(error.responseText || error.message || error) : null, authFailed: !!(error && error.authenticationFailed) };
+    // remember when this account last connected, so each account can show its own last good check
+    if (state === 'online') this._okAt = Date.now();
+    this.status = { state, error: error ? String(error.responseText || error.message || error) : null, authFailed: !!(error && error.authenticationFailed), okAt: this._okAt || 0 };
     this.emit('status', this.status);
   }
 
