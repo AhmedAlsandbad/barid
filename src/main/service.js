@@ -388,18 +388,33 @@ class MailService extends EventEmitter {
     return this.publicAccount(next);
   }
 
+  /** How many scheduled or waiting emails would be left behind if this account were removed. */
+  pendingForAccount(id) {
+    return Object.values(this._outbox()).filter(o => o.draft && o.draft.accountId === id).length;
+  }
+
   async removeAccount(id) {
     const acc = this.accounts.get(id);
     if (acc) await acc.close();
     this.accounts.delete(id);
     this.cache.delete(id);
+    clearTimeout(this._cacheTimers.get(id)); this._cacheTimers.delete(id);
     this.secrets.set(id, null);
     this.config.set('accounts', this.config.get('accounts').filter(a => a.id !== id));
     const snoozed = this.config.get('snoozed');
     for (const k of Object.keys(snoozed)) if (k.startsWith(`${id}|`)) delete snoozed[k];
     this.config.set('snoozed', snoozed);
+    // its scheduled emails stop for good; they stay in Scheduled so they can be opened and sent from another account
+    const outbox = { ...this._outbox() };
+    for (const [k, o] of Object.entries(outbox)) if (o.draft && o.draft.accountId === id) outbox[k] = { ...o, stopped: true, retryAt: 0, error: 'The account this was sending from was removed.' };
+    this.config.set('outbox', outbox);
     this.config.flush();
+    this.emit('outbox', this.listScheduled());
+    for (const k of [...this.parsedCache.keys()]) if (k.startsWith(`${id}|`)) this.parsedCache.delete(k);
     try { fs.rmSync(this._cacheFile(id), { force: true }); } catch { /* ignore */ }
+    // the saved message bodies of this account go too; other accounts' files are named differently and stay
+    const dir = path.join(this.dataDir, 'bodies'), prefix = this._bodyPrefix(id);
+    try { for (const n of fs.readdirSync(dir)) if (n.startsWith(prefix)) fs.rmSync(path.join(dir, n), { force: true }); } catch { /* none */ }
     return true;
   }
 
@@ -502,24 +517,50 @@ class MailService extends EventEmitter {
       this._cacheWriting.delete(accountId);
       if (this._cacheDirty.delete(accountId)) this._writeCache(accountId);
     };
-    try {
+    // a big mailbox is turned into text a few hundred messages at a time, handing the app back in
+    // between, so a save never freezes clicks and new mail while it runs
+    (async () => {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const data = JSON.stringify(this.cache.get(accountId) || {});
-      fs.writeFile(tmp, data, { mode: 0o600 }, err => {
-        if (err) return done();
-        fs.rename(tmp, file, () => done());
-      });
-    } catch { done(); }
+      const out = fs.createWriteStream(tmp, { mode: 0o600 });
+      const failed = new Promise((_, reject) => out.on('error', reject));
+      const put = async text => { if (!out.write(text)) await Promise.race([new Promise(r => out.once('drain', r)), failed]); };
+      const breathe = () => new Promise(r => setImmediate(r));
+      const c = this.cache.get(accountId) || {};
+      await put('{');
+      let firstFolder = true;
+      for (const folder of Object.keys(c)) {
+        const f = c[folder];
+        if (!f) continue;
+        const { messages = {}, ...meta } = f;
+        await put(`${firstFolder ? '' : ','}${JSON.stringify(folder)}:${JSON.stringify(meta).slice(0, -1)}${Object.keys(meta).length ? ',' : ''}"messages":{`);
+        firstFolder = false;
+        let first = true, n = 0, chunk = '';
+        for (const uid of Object.keys(messages)) {
+          const m = messages[uid];
+          if (!m) continue;
+          chunk += `${first ? '' : ','}${JSON.stringify(uid)}:${JSON.stringify(m)}`;
+          first = false;
+          if (++n % 400 === 0) { await put(chunk); chunk = ''; await breathe(); }
+        }
+        await put(chunk + '}}');
+      }
+      await put('}');
+      await new Promise((resolve, reject) => { out.end(resolve); failed.catch(reject); });
+      await fs.promises.rename(tmp, file);
+    })().catch(() => { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } }).finally(done);
   }
   /** Write any cache still waiting, right now (on quit). */
   _flushCaches() {
+    // a save still running, or waiting behind one, is written now too
+    for (const id of [...this._cacheWriting, ...this._cacheDirty]) if (!this._cacheTimers.has(id)) this._cacheTimers.set(id, null);
     for (const [accountId, t] of this._cacheTimers) {
       clearTimeout(t);
       try {
         const file = this._cacheFile(accountId);
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(`${file}.tmp`, JSON.stringify(this.cache.get(accountId) || {}), { mode: 0o600 });
-        fs.renameSync(`${file}.tmp`, file);
+        // its own side file, so a save still running in the background can't write into this one
+        fs.writeFileSync(`${file}.quit.tmp`, JSON.stringify(this.cache.get(accountId) || {}), { mode: 0o600 });
+        fs.renameSync(`${file}.quit.tmp`, file);
       } catch { /* the next start fetches again */ }
     }
     this._cacheTimers.clear();
@@ -573,11 +614,22 @@ class MailService extends EventEmitter {
       const prev = messages[m.uid];
       messages[m.uid] = prev && prev.preview && !m.preview ? { ...m, preview: prev.preview } : m;
     }
-    const fetchedBefore = sameBox ? (known.fetched || 0) : 0;
-    const fetched = Math.max(fetchedBefore, Math.min(res.total, offset + res.messages.length));
+    // older mail deleted on another device sits outside the span just read; when this Mac holds more
+    // than the server says there are, or every half hour, compare the full UID list and drop what's gone
+    let reconciledAt = sameBox ? known.reconciledAt || 0 : 0;
+    if (sameBox && !offset && (Object.keys(messages).length > res.total || Date.now() - reconciledAt > 30 * 60e3)) {
+      try {
+        const live = new Set((await acc.allUids(folder)).map(Number));
+        for (const uid of Object.keys(messages)) if (!live.has(Number(uid))) delete messages[uid];
+        reconciledAt = Date.now();
+      } catch { /* try again next time */ }
+    }
+    const held = Object.keys(messages).length;
+    const fetchedBefore = sameBox ? Math.min(known.fetched || 0, held) : 0;
+    const fetched = Math.min(res.total, Math.max(fetchedBefore, offset + res.messages.length));
     c[folder] = {
-      uidValidity: res.uidValidity, messages, syncedAt: Date.now(),
-      total: res.total, fetched, complete: fetched >= res.total
+      uidValidity: res.uidValidity, messages, syncedAt: Date.now(), reconciledAt,
+      total: res.total, fetched, complete: fetched >= res.total && held >= Math.min(res.total, fetched)
     };
     this.cache.set(accountId, c);
     this._saveCache(accountId);
@@ -1164,8 +1216,12 @@ class MailService extends EventEmitter {
     return parsed;
   }
 
-  _bodyFile(id) {
-    return path.join(this.dataDir, 'bodies', crypto.createHash('sha256').update(id).digest('hex') + '.json');
+  _bodyPrefix(accountId) { return crypto.createHash('sha256').update(String(accountId)).digest('hex').slice(0, 12) + '_'; }
+  /** Saved bodies are named by account first, so removing an account can find and delete exactly its files. */
+  _bodyFile(id, legacy = false) {
+    const hash = crypto.createHash('sha256').update(id).digest('hex');
+    if (legacy) return path.join(this.dataDir, 'bodies', hash + '.json');
+    return path.join(this.dataDir, 'bodies', this._bodyPrefix(splitId(id).accountId) + hash + '.json');
   }
 
   async openMessage(id) {
@@ -1174,7 +1230,9 @@ class MailService extends EventEmitter {
       parsed = await this._parsed(id);
     } catch (err) {
       try {
-        const cached = JSON.parse(fs.readFileSync(this._bodyFile(id), 'utf8'));
+        let raw;
+        try { raw = fs.readFileSync(this._bodyFile(id), 'utf8'); } catch { raw = fs.readFileSync(this._bodyFile(id, true), 'utf8'); }
+        const cached = JSON.parse(raw);
         return { ...cached, offline: true };
       } catch { throw err; }
     }
@@ -1199,7 +1257,7 @@ class MailService extends EventEmitter {
       accountId: summary.accountId || splitId(id).accountId,
       subject: parsed.subject || summary.subject || '',
       from: { name: from.name || '', address: (from.address || '').toLowerCase() },
-      to: list(parsed.to), cc: list(parsed.cc), replyTo: list(parsed.replyTo),
+      to: list(parsed.to), cc: list(parsed.cc), bcc: list(parsed.bcc), replyTo: list(parsed.replyTo),
       date: parsed.date ? parsed.date.getTime() : summary.date,
       html: body.html,
       remoteCount: body.remoteCount,
@@ -1555,6 +1613,18 @@ class MailService extends EventEmitter {
     } catch (err) {
       throw new Error(friendlyError(err));
     }
+    // the server has the email now: whatever follows is bookkeeping, and a hiccup there must never
+    // make the email look unsent (that is how a message gets sent twice)
+    const info = result.info || {};
+    const addr = a => String((a && a.address) || a || '').toLowerCase();
+    const rejected = (info.rejected || []).map(addr).filter(Boolean);
+    const accepted = (info.accepted || []).map(addr).filter(Boolean);
+    try { await this._afterSend(cfg, draft, result, to, trackId); } catch { /* sent; the extras can be redone */ }
+    return { ok: true, messageId: info.messageId, accepted, rejected };
+  }
+
+  async _afterSend(cfg, draft, result, to, trackId) {
+    const { cc } = draft;
     const preset = PROVIDERS[cfg.provider];
     const acc = this.accounts.get(cfg.id);
     if (!(preset && preset.sentIsAutomatic)) {
@@ -1580,8 +1650,7 @@ class MailService extends EventEmitter {
       this.config.set('followUps', followUps);
       this.config.flush();
     }
-    if (!draft.noLearn) this._learnContacts([{ to, cc, from: null, date: Date.now() }]);
-    return { ok: true, messageId: result.info && result.info.messageId };
+    if (!draft.noLearn) this._learnContacts([{ to, cc: (cc || []).filter(a => a && a.address), from: null, date: Date.now() }]);
   }
 
   // ---------- drafts on the server ----------
@@ -1593,14 +1662,21 @@ class MailService extends EventEmitter {
     const acc = this.accounts.get(cfg.id);
     const draftsFolder = await acc.folderFor('\\Drafts');
     if (!draftsFolder) return null;
+    // files carried over from an earlier copy of this draft are read before that copy is replaced
+    const carried = [];
+    for (const f of draft.forwardAttachments || []) {
+      try { const a = await this.attachment(f.fromMessage, f.index); carried.push({ filename: a.filename, content: a.content, contentType: a.contentType }); }
+      catch { /* that copy is gone; the file can be attached again */ }
+    }
     const raw = await smtp.buildRaw({
       from: { name: cfg.name, address: [cfg.email, ...(cfg.aliases || [])].includes(draft.fromAddress) ? draft.fromAddress : cfg.email },
       to: draft.to, cc: draft.cc, bcc: draft.bcc,
       subject: draft.subject || '', text: draft.text, html: draft.html,
       inReplyTo: draft.inReplyTo || undefined,
       references: draft.references && draft.references.length ? draft.references : undefined,
-      attachments: (draft.attachments || []).filter(a => a.path).map(a => ({ filename: a.filename, path: a.path })),
-      headers: { 'X-Mailer': 'Barid', 'X-Barid-Draft': '1' }
+      attachments: [...(draft.attachments || []).filter(a => a.path).map(a => ({ filename: a.filename, path: a.path })), ...carried],
+      headers: { 'X-Mailer': 'Barid', 'X-Barid-Draft': '1' },
+      keepBcc: true // a draft keeps its hidden copies; only a sent email drops the Bcc line
     });
     const res = await acc.append(draftsFolder, raw, ['\\Draft', '\\Seen']);
     if (previousId) this.deleteForever([previousId]).catch(() => {});
@@ -1845,6 +1921,19 @@ class MailService extends EventEmitter {
     if (!Number.isFinite(when) || when < Date.now() - 60e3 || when > Date.now() + 366 * 864e5) throw new Error('Pick a time in the future.');
     if (!this.config.get('accounts').some(a => a.id === draft.accountId)) throw new Error('Choose an account to send from.');
     const id = crypto.randomBytes(6).toString('hex');
+    // attached files are copied now, so moving or editing the original before the send time changes nothing
+    const dir = path.join(this.dataDir, 'outbox-files', id);
+    const files = [];
+    for (const a of draft.attachments || []) {
+      if (!a || !a.path) { files.push(a); continue; }
+      try {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const copy = path.join(dir, `${files.length}-${path.basename(a.path)}`);
+        fs.copyFileSync(a.path, copy);
+        files.push({ ...a, path: copy });
+      } catch { throw new Error(`Barid couldn't read ${a.filename || path.basename(a.path)} to keep it for later. Attach it again.`); }
+    }
+    draft = { ...draft, attachments: files };
     const outbox = { ...this._outbox(), [id]: { id, at: when, draft, created: Date.now() } };
     this.config.set('outbox', outbox);
     this.config.flush();
@@ -1871,35 +1960,60 @@ class MailService extends EventEmitter {
   }
 
   async sendScheduledNow(id) {
-    const item = this._outbox()[id];
-    if (!item) return false;
-    item.at = Date.now();
-    item.error = null;
-    item.retryAt = 0;
-    item.attempts = 0;
+    const outbox = { ...this._outbox() };
+    if (!outbox[id] || this._outboxBusy.has(id)) return false;
+    outbox[id] = { ...outbox[id], at: Date.now(), error: null, retryAt: 0, attempts: 0 };
+    this.config.set('outbox', outbox);
+    this.config.flush();
     await this._runOutbox();
     return true;
   }
 
   _armOutbox() {
     clearTimeout(this._outboxTimer);
-    const next = Math.min(...Object.values(this._outbox()).map(o => Math.max(o.at, o.retryAt || 0)));
+    const next = Math.min(...Object.values(this._outbox()).filter(o => !o.stopped).map(o => Math.max(o.at, o.retryAt || 0)));
     if (!Number.isFinite(next)) return;
     this._outboxTimer = setTimeout(() => this._runOutbox().catch(() => {}), Math.max(0, Math.min(next - Date.now(), 30 * 1000)));
     if (this._outboxTimer.unref) this._outboxTimer.unref();
   }
 
-  async _runOutbox() {
-    const due = Object.values(this._outbox()).filter(o => o.at <= Date.now() && (!o.retryAt || o.retryAt <= Date.now()) && !this._outboxBusy.has(o.id));
-    for (const o of due) {
-      this._outboxBusy.add(o.id);
+  /** Only one runner at a time; a call while it runs makes it look again when done, instead of starting a second. */
+  _runOutbox() {
+    if (this._outboxRun) { this._outboxAgain = true; return this._outboxRun; }
+    this._outboxRun = (async () => {
       try {
-        await this.send(o.draft);
+        do { this._outboxAgain = false; await this._runOutboxOnce(); } while (this._outboxAgain);
+      } finally { this._outboxRun = null; this._armOutbox(); }
+    })();
+    return this._outboxRun;
+  }
+
+  async _runOutboxOnce() {
+    const isDue = o => o.at <= Date.now() && (!o.retryAt || o.retryAt <= Date.now()) && !this._outboxBusy.has(o.id) && !o.stopped;
+    const ids = Object.values(this._outbox()).filter(isDue).map(o => o.id);
+    for (const id of ids) {
+      // read it again right before it goes: it may have been cancelled or edited while an earlier one was sending
+      const o = this._outbox()[id];
+      if (!o || !isDue(o)) continue;
+      this._outboxBusy.add(o.id);
+      let sent = null;
+      try {
+        if (!this.config.get('accounts').some(a => a.id === o.draft.accountId)) {
+          // the account is gone: stop for good instead of retrying every hour
+          const outbox = { ...this._outbox() };
+          if (outbox[o.id]) outbox[o.id] = { ...outbox[o.id], error: 'The account this was sending from was removed.', stopped: true, retryAt: 0 };
+          this.config.set('outbox', outbox);
+          continue;
+        }
+        sent = await this.send(o.draft);
         const outbox = { ...this._outbox() };
         delete outbox[o.id];
-        this.config.set('outbox', outbox);
-        this.emit('scheduled-sent', { id: o.id, to: o.draft.to || [], subject: o.draft.subject || '' });
+        try { this.config.set('outbox', outbox); } catch { /* sent; the list is fixed on the next save */ }
+        try { fs.rmSync(path.join(this.dataDir, 'outbox-files', o.id), { recursive: true, force: true }); } catch { /* ignore */ }
+        this.emit('scheduled-sent', { id: o.id, to: o.draft.to || [], subject: o.draft.subject || '', rejected: sent.rejected || [] });
       } catch (err) {
+        if (sent) continue; // the server took it; never send it again
+
         const outbox = { ...this._outbox() };
         const attempts = (o.attempts || 0) + 1;
         const backoff = [1, 5, 15, 30, 60][Math.min(attempts - 1, 4)] * 60 * 1000;
@@ -1908,11 +2022,10 @@ class MailService extends EventEmitter {
         this.emit('scheduled-failed', { id: o.id, subject: o.draft.subject || '', error: err.message || String(err) });
       } finally {
         this._outboxBusy.delete(o.id);
-        this.config.flush();
+        try { this.config.flush(); } catch { /* ignore */ }
         this.emit('outbox', this.listScheduled());
       }
     }
-    this._armOutbox();
   }
 
   async _checkFollowUps() {
@@ -1943,7 +2056,8 @@ class MailService extends EventEmitter {
 
   importBackup(data) {
     if (!data || data.app !== 'Barid' || !data.settings) throw new Error('That is not a Barid backup file.');
-    const { oauth, ...rest } = data.settings;
+    // the draft being written and the tracking key belong to this Mac; a backup never replaces them
+    const { oauth, composeDraft, trackingKey, ...rest } = data.settings;
     this.setSettings(rest);
     return { settings: true, accounts: (data.accounts || []).length };
   }

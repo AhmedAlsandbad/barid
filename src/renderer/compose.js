@@ -22,13 +22,15 @@ function quoteableHtml(html) {
   return doc.body.innerHTML;
 }
 
+/** One of your own addresses: any account's main address or one of its aliases, whatever the case. */
 function mine(address) {
-  return S.accounts.some(a => a.email === String(address || '').toLowerCase());
+  const x = String(address || '').trim().toLowerCase();
+  return !!x && S.accounts.some(a => [a.email, ...(a.aliases || [])].some(e => String(e || '').trim().toLowerCase() === x));
 }
 
 function uniq(list) {
   const seen = new Set();
-  return list.filter(a => a && a.address && !seen.has(a.address) && seen.add(a.address));
+  return list.filter(a => a && a.address && !seen.has(a.address.toLowerCase()) && seen.add(a.address.toLowerCase()));
 }
 
 export function buildFromMessage(mode, m) {
@@ -46,7 +48,7 @@ export function buildFromMessage(mode, m) {
     if (mode === 'replyAll') {
       cc = [...(m.to || []), ...(m.cc || [])].filter(a => !mine(a.address));
       to = to.filter(a => !mine(a.address));
-      cc = cc.filter(a => !to.some(t => t.address === a.address));
+      cc = cc.filter(a => !to.some(t => t.address.toLowerCase() === a.address.toLowerCase()));
     }
   }
   const prefix = mode === 'forward' ? 'Fwd: ' : 'Re: ';
@@ -81,7 +83,7 @@ export function handleMailto(url) {
 function recipientField(label, initial, onChange) {
   let list = [...initial];
   const wrap = h('div', { class: 'recips' });
-  const input = h('input', { placeholder: '', spellcheck: false, autocomplete: 'off' });
+  const input = h('input', { placeholder: '', spellcheck: false, autocomplete: 'off', 'aria-label': `${label} recipients` });
   let sugg = [], hl = 0;
   const commit = text => {
     const added = parseAddressList(text);
@@ -147,6 +149,10 @@ export function openCompose(opts = {}) {
     opts = { ...opts, restore: S.settings.composeDraft };
   }
   closePopover();
+  const opener = document.activeElement;
+  const appEl = document.getElementById('app');
+  const trap = on => { if (appEl) appEl.inert = on; };
+  const restoreFocus = () => { trap(false); if (opener && opener.isConnected && opener.focus) opener.focus(); };
   const startAccount = S.accounts.find(a => a.id === opts.accountId) ||
     S.accounts.find(a => a.id === (S.view.kind === 'folder' ? S.view.accountId : S.accountFilter)) ||
     S.accounts.find(a => a.id === S.settings.defaultAccountId) || S.accounts[0];
@@ -169,6 +175,7 @@ export function openCompose(opts = {}) {
       forward: (back.forwardAttachments || []).map(a => ({ from: a.fromMessage, index: a.index, filename: a.filename })),
       forwardEml: (back.forwardMessages || []).map(a => ({ id: a.id, filename: a.filename })),
       important: !!back.important, readReceipt: !!back.readReceipt,
+      followUpDays: Number(back.followUpDays) || 0, trackOpens: !!back.trackOpens,
       serverDraftId: back.serverDraftId || null
     });
   }
@@ -190,7 +197,8 @@ export function openCompose(opts = {}) {
   const clearDraft = () => { clearTimeout(draftTimer); api.call('setSettings', { composeDraft: null }).catch(() => {}); };
   editor.addEventListener('input', () => { dirty = true; saveDraft(); });
 
-  const fromSel = h('select', {
+  const fromId = 'cf-' + Math.random().toString(36).slice(2, 8), subjectId = fromId + 's';
+  const fromSel = h('select', { id: fromId, 'aria-label': 'From',
     onchange: e => {
       const old = S.accounts.find(a => a.id === draft.accountId);
       const [acctId, addr] = e.target.value.split('|');
@@ -205,10 +213,10 @@ export function openCompose(opts = {}) {
   }, S.accounts.flatMap(a => [a.email, ...(a.aliases || [])].map(addr => h('option', { value: `${a.id}|${addr}`, selected: a.id === draft.accountId && addr === draft.fromAddress }, `${a.name} <${addr}>`))));
   if (back) dirty = true;
 
-  const toRow = recipientField('To', draft.to, l => { draft.to = l; dirty = true; });
-  const ccRow = recipientField('Cc', draft.cc, l => { draft.cc = l; });
-  const bccRow = recipientField('Bcc', draft.bcc, l => { draft.bcc = l; });
-  const subject = h('input', { value: draft.subject, placeholder: 'Subject', oninput: e => { draft.subject = e.target.value; dirty = true; saveDraft(); }, dir: 'auto' });
+  const toRow = recipientField('To', draft.to, l => { draft.to = l; dirty = true; saveDraft(); });
+  const ccRow = recipientField('Cc', draft.cc, l => { draft.cc = l; dirty = true; saveDraft(); });
+  const bccRow = recipientField('Bcc', draft.bcc, l => { draft.bcc = l; dirty = true; saveDraft(); });
+  const subject = h('input', { id: subjectId, value: draft.subject, placeholder: 'Subject', oninput: e => { draft.subject = e.target.value; dirty = true; saveDraft(); }, dir: 'auto' });
   const attBox = h('div', { class: 'c-atts' });
   const errBox = h('div', { class: 'err-text', role: 'alert', style: { padding: '0 20px' } });
   const sendBtn = h('button', { class: 'btn primary split-main', onclick: () => doSend() }, icon('send'), 'Send');
@@ -302,10 +310,10 @@ export function openCompose(opts = {}) {
       h('h2', null, opts.mode === 'reply' ? 'Reply' : opts.mode === 'replyAll' ? 'Reply all' : opts.mode === 'forward' || opts.mode === 'forwardAttachment' ? 'Forward' : 'New message'),
       h('button', { class: 'icon-btn', title: 'Bigger', onclick: () => sheet.classList.toggle('full') }, icon('expand')),
       h('button', { class: 'icon-btn', title: 'Close (Esc)', onclick: () => close() }, icon('x'))),
-    h('div', { class: 'c-field' }, h('label', null, 'From'), fromSel),
+    h('div', { class: 'c-field' }, h('label', { for: fromId }, 'From'), fromSel),
     (() => { const r = toRow; r.appendChild(h('button', { class: 'c-toggle', onclick: () => { showCc = !showCc; ccRows.classList.toggle('hidden', !showCc); } }, 'Cc Bcc')); return r; })(),
     ccRows,
-    h('div', { class: 'c-field' }, h('label', null, 'Subject'), subject),
+    h('div', { class: 'c-field' }, h('label', { for: subjectId }, 'Subject'), subject),
     h('div', { class: 'fmt' },
       h('button', { class: 'icon-btn', title: 'Bold (⌘B)', onclick: fmt('bold') }, icon('bold')),
       h('button', { class: 'icon-btn', title: 'Italic (⌘I)', onclick: fmt('italic') }, icon('italic')),
@@ -390,6 +398,7 @@ export function openCompose(opts = {}) {
   });
 
   document.body.appendChild(overlay);
+  trap(true);
   setTimeout(() => {
     if (!draft.to.length) toRow.focusInput();
     else {
@@ -399,22 +408,42 @@ export function openCompose(opts = {}) {
     }
   }, 30);
 
+  // a draft is worth keeping when anything in it is yours: words, a recipient, a subject or a file
+  const hasContent = () => {
+    const body = editor.cloneNode(true);
+    body.querySelectorAll('[data-sig], blockquote').forEach(n => n.remove());
+    return !!(body.innerText.trim() || draft.to.length || draft.cc.length || draft.bcc.length || draft.subject.trim() ||
+      draft.attachments.length || draft.forward.length || draft.forwardEml.length);
+  };
+
   async function close(discard = false) {
     if (sending) return;
-    const hasText = editor.innerText.trim().length > 0 && dirty;
-    if (discard && hasText && !(await api.confirm('Discard this message?', 'What you wrote will be lost.', 'Discard'))) return;
-    if (discard) clearDraft();
-    else if (hasText) {
-      try {
-        const p = payload();
-        await api.call('setSettings', { composeDraft: p });
-        api.call('saveServerDraft', p, draft.serverDraftId).catch(() => {});
-        toast('Draft saved to Drafts. It will be here when you write again.');
-      } catch { /* keep closing */ }
-    }
+    draft.to = toRow.flush(); draft.cc = ccRow.flush(); draft.bcc = bccRow.flush();
+    const keep = dirty && hasContent();
+    if (discard && keep && !(await api.confirm('Discard this message?', 'What you wrote will be lost.', 'Discard'))) return;
     closePopover();
     document.removeEventListener('keydown', onKey, true);
     overlay.remove();
+    restoreFocus();
+    if (discard) { clearDraft(); return; }
+    if (!keep) return;
+    clearTimeout(draftTimer);
+    const p = payload();
+    try { await api.call('setSettings', { composeDraft: p }); } catch { /* still try the server copy */ }
+    // say what really happened: on this Mac only, or in the account's Drafts too
+    try {
+      const before = draft.serverDraftId;
+      const id = await api.call('saveServerDraft', p, before);
+      if (id) {
+        draft.serverDraftId = id;
+        // files that came from the old server copy now live in the new one, so Drafts is where to pick it up
+        const carried = before && p.forwardAttachments.some(f => f.fromMessage === before);
+        await api.call('setSettings', { composeDraft: carried ? null : { ...p, serverDraftId: id } }).catch(() => {});
+        toast('Draft saved to Drafts.');
+      } else toast('Draft kept on this Mac. This account has no Drafts folder to save it to.');
+    } catch (err) {
+      toast(`Draft kept on this Mac. It couldn't be saved to Drafts: ${cleanErr(err)}`, { error: true });
+    }
   }
 
   function payload() {
@@ -448,8 +477,8 @@ export function openCompose(opts = {}) {
     const first = draft.to[0] || draft.cc[0] || draft.bcc[0];
     return `${displayName(first)}${draft.to.length + draft.cc.length + draft.bcc.length > 1 ? ' and others' : ''}`;
   };
-  const hide = () => { closePopover(); document.removeEventListener('keydown', onKey, true); overlay.style.display = 'none'; };
-  const show = () => { overlay.style.display = ''; document.addEventListener('keydown', onKey, true); sending = false; sendBtn.disabled = false; fill(sendBtn, icon('send'), 'Send'); };
+  const hide = () => { closePopover(); document.removeEventListener('keydown', onKey, true); overlay.style.display = 'none'; trap(false); };
+  const show = () => { overlay.style.display = ''; trap(true); document.addEventListener('keydown', onKey, true); sending = false; sendBtn.disabled = false; fill(sendBtn, icon('send'), 'Send'); };
 
   async function doSend() {
     if (sending || !(await ready())) return;
@@ -474,12 +503,25 @@ export function openCompose(opts = {}) {
   async function reallySend(hidden) {
     if (!hidden) { sendBtn.disabled = true; fill(sendBtn, h('span', { class: 'spinner' }), 'Sending…'); }
     try {
-      await api.call('send', payload());
+      const p = payload();
+      const res = await api.call('send', p) || {};
       if (draft.serverDraftId) api.call('deleteForever', [draft.serverDraftId]).catch(() => {});
       clearDraft();
       document.removeEventListener('keydown', onKey, true);
       overlay.remove();
-      toast(`Sent to ${recipientText()}`);
+      restoreFocus();
+      const refused = res.rejected || [];
+      if (refused.length) {
+        // some servers take the email for most people and refuse a few: say who, and offer to try just them again
+        const all = [...p.to, ...p.cc, ...p.bcc];
+        const again = all.filter(a => refused.includes(String(a.address).toLowerCase()));
+        toast(`Sent, but ${refused.join(', ')} ${refused.length === 1 ? 'was' : 'were'} refused by the mail server.`, {
+          error: true, action: 'Try them again', ms: 15000,
+          onAction: () => api.call('send', { ...p, to: again, cc: [], bcc: [], noLearn: true })
+            .then(r => toast(r && r.rejected && r.rejected.length ? `Still refused: ${r.rejected.join(', ')}` : 'Sent to them too.', { error: !!(r && r.rejected && r.rejected.length) }))
+            .catch(e => toast(cleanErr(e), { error: true }))
+        });
+      } else toast(`Sent to ${recipientText()}`);
     } catch (err) {
       const msg = cleanErr(err);
       if (!navigator.onLine || /offline|internet|connection|did not answer|find that mail server|refused|network/i.test(msg)) {
@@ -487,7 +529,7 @@ export function openCompose(opts = {}) {
           await api.call('queueSend', payload());
           clearDraft();
           document.removeEventListener('keydown', onKey, true);
-          overlay.remove();
+          overlay.remove(); restoreFocus();
           toast('You are offline. Barid will send this as soon as you are back.');
           return;
         } catch { /* fall through to the error below */ }
@@ -520,7 +562,7 @@ export function openCompose(opts = {}) {
       const res = await api.call('scheduleSend', payload(), when);
       clearDraft();
       document.removeEventListener('keydown', onKey, true);
-      overlay.remove();
+      overlay.remove(); restoreFocus();
       toast(`Scheduled for ${fmtDate(res.at, true)}`, { action: 'Undo', ms: 8000, onAction: async () => { const d = await api.call('cancelScheduled', res.id); if (d) openCompose({ mode: 'new', restore: d, accountId: d.accountId }); } });
     } catch (err) {
       sending = false;

@@ -4,7 +4,7 @@
 
 Barid (Arabic for “mail”) is a free, open-source email app for the Mac.
 
-All your email accounts in one good-looking Mac app: one inbox for everything, 9 colour themes with light and dark mode, your own accent colour, sidebar background and font, three layouts, fast sync that reconnects after sleep, mail rules, trackpad swipes, a menu bar icon, WhatsApp, Telegram and Teams beside your mail, your calendar in a side panel, send later, undo send, templates, one-click unsubscribe, meeting invites you can answer, attachment preview, snooze, search with operators (`from:`, `has:attachment`, `is:unread`…), autosaved drafts, send-as aliases, folder management and keyboard shortcuts. Barid loads your **whole mailbox**, not just the newest messages: the latest mail appears instantly and the rest walks in behind it. Barid updates itself.
+All your email accounts in one good-looking Mac app: one inbox for everything, 11 colour themes with light and dark mode, your own accent colour, sidebar background and font, three layouts, fast sync that reconnects after sleep, mail rules, trackpad swipes, a menu bar icon, WhatsApp, Telegram and Teams beside your mail, your calendar in a side panel, send later, undo send, templates, one-click unsubscribe, meeting invites you can answer, attachment preview, snooze, search with operators (`from:`, `has:attachment`, `is:unread`…), autosaved drafts, send-as aliases, folder management and keyboard shortcuts. Barid loads your **whole mailbox**, not just the newest messages: the latest mail appears instantly and the rest walks in behind it. Barid updates itself.
 
 ![Barid inbox](docs/inbox.png)
 
@@ -65,7 +65,7 @@ Barid's Google client ID is built in. The Google project is **In production** (n
 - **Snooze** (clock button or `B`) hides a conversation until the time you pick, then brings it back unread with a notification.
 - Pictures from the internet are blocked until you click **Show pictures** (senders can't track when you open their mail). **Always from this sender** remembers your choice.
 - **Settings › Notifications** can make Barid your default mail app for email links.
-- **Themes and layouts** (Settings › Appearance): pick one of 9 themes, light or dark, the reading pane on the right, below or full width, text size, density and how many preview lines show.
+- **Themes and layouts** (Settings › Appearance): pick one of 11 themes, light or dark, the reading pane on the right, below or full width, text size, density and how many preview lines show.
 - **Send later**: click the arrow beside **Send** and pick a time. Scheduled mail waits under **Scheduled**, where you can send it now, edit it or cancel it. Barid must be open at that time to send it.
 - **Undo send**: after you press Send you get a few seconds to take it back (set 0 to 30 seconds in Settings › Writing).
 - **Templates**: save replies you type often in Settings › Writing, then insert them with the template button while writing.

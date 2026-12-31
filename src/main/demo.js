@@ -99,6 +99,7 @@ class DemoService extends EventEmitter {
   async addAccount() { throw new Error('Demo mode: accounts can\'t be added.'); }
   async updateAccount(id, patch) { const a = this.accountsList.find(x => x.id === id); Object.assign(a, patch); return a; }
   async removeAccount() { return true; }
+  pendingForAccount() { return 0; }
   async oauthSignIn() { throw new Error('Demo mode.'); }
   async startWatching() {}
   async reconnect() { return true; }

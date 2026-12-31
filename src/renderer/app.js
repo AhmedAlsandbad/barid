@@ -206,7 +206,9 @@ function visibleThreads() {
 }
 
 async function runSearch(q) {
-  ++loadSeq; // a list load still on its way must not replace the results
+  // each search (and each list load) takes a number; an answer that comes back after a newer one started is dropped,
+  // so a slow search for Sara can never replace the results for Nadia
+  const my = ++loadSeq;
   listEnter();
   S.searchMode = true;
   S.loading = true;
@@ -214,14 +216,17 @@ async function runSearch(q) {
   try {
     const here = S.searchScope === 'folder' && !S.person ? folderScope() : null;
     const res = await api.call('search', q, S.person ? null : S.view.kind === 'folder' ? S.view.accountId : S.accountFilter, here ? here.scope : null);
+    if (my !== loadSeq || !S.searchMode) return;
     applyResult(res);
     if (!S.person) rememberSearch(q);
   } catch (err) {
-    toast(cleanErr(err), { error: true });
+    if (my === loadSeq) toast(cleanErr(err), { error: true });
   } finally {
-    S.loading = false;
-    renderListHead();
-    if (savedSearches().length) renderSidebar();
+    if (my === loadSeq) {
+      S.loading = false;
+      renderListHead();
+      if (savedSearches().length) renderSidebar();
+    }
   }
 }
 
@@ -801,9 +806,15 @@ function renderListHead() {
     h('h1', null, viewTitle(), sub ? h('span', { class: 'sub' }, sub) : null),
     S.settings.calendarApp && appInfo(S.settings.calendarApp) ? h('button', { class: 'icon-btn' + (sideAppId() ? ' active' : ''), title: (sideAppId() ? 'Hide ' : 'Show ') + appInfo(S.settings.calendarApp).name + ' beside your mail', onclick: () => { toggleSide(S.settings.calendarApp); renderListHead(); } }, icon('calendar')) : null,
     emptyButton(),
-    S.threads.some(t => t.unread) && !S.searchMode
-      ? h('button', { class: 'btn small', title: 'Mark every conversation here as read', onclick: () => act('read', S.threads.filter(t => t.unread)) }, 'Mark all read')
-      : null,
+    (() => {
+      // only what the list shows: with a filter on (Files, Unread, a search) the rest stays as it is
+      if (S.searchMode) return null;
+      const shown = visibleThreads().filter(t => t.unread);
+      if (!shown.length) return null;
+      const narrowed = shown.length !== S.threads.filter(t => t.unread).length;
+      const label = narrowed ? `Mark ${shown.length} as read` : 'Mark all read';
+      return h('button', { class: 'btn small', title: narrowed ? `Mark the ${shown.length} unread conversation${shown.length === 1 ? '' : 's'} shown as read` : 'Mark every conversation here as read', onclick: () => act('read', shown) }, label);
+    })(),
     h('button', { class: 'icon-btn refresh-btn' + (S.loading || S.refreshingAll ? ' spinning' : ''), title: 'Check for new mail', onclick: () => refresh() }, icon('refresh'))
   );
   const bar = $('loadingBar');
@@ -826,7 +837,14 @@ function renderList() {
   const threads = visibleThreads();
   const searchInput = h('input', {
     id: 'searchInput', placeholder: isSubsView() ? 'Find a newsletter' : 'Search mail or a person', value: S.query, spellcheck: false,
-    oninput: e => { S.query = e.target.value; S.person = null; if (!S.query) { S.searchMode = false; showRecent(e.target); loadView({ silent: true }); } else { renderRows(); suggestSenders(e.target); } },
+    oninput: e => {
+      S.query = e.target.value; S.person = null;
+      clearBtn.hidden = !S.query; // the clear button shows with the first letter, not after a redraw
+      clearTimeout(typingTimer);
+      if (!S.query) { S.searchMode = false; showRecent(e.target); loadView({ silent: true }); return; }
+      // the list filters and people are looked up once typing pauses; only the first screenful is redrawn
+      typingTimer = setTimeout(() => { S.renderLimit = 200; renderRows(); $('list') && ($('list').scrollTop = 0); suggestSenders(e.target); }, 120);
+    },
     onfocus: e => showRecent(e.target),
     onblur: () => setTimeout(closeSuggest, 150),
     onkeydown: e => {
@@ -835,10 +853,11 @@ function renderList() {
       if (e.key === 'ArrowDown') { e.preventDefault(); e.target.blur(); move(1); }
     }
   });
+  const clearBtn = h('button', { class: 'icon-btn clear', title: 'Clear search', 'aria-label': 'Clear search', hidden: !S.query, onclick: clearSearch }, icon('x'));
   fill(pane, 
     h('div', { class: 'loading-bar' + (S.loading ? '' : ' hidden'), id: 'loadingBar' }),
     h('div', { class: 'list-head drag', id: 'listHead' }),
-    h('div', { class: 'search' }, icon('search'), searchInput, S.query ? h('button', { class: 'icon-btn clear', title: 'Clear', onclick: clearSearch }, icon('x')) : null,
+    h('div', { class: 'search' }, icon('search'), searchInput, clearBtn,
       isSubsView() ? null : h('button', { class: 'icon-btn search-opts' + (S.searchMode && !S.person ? ' on' : ''), title: 'Search options: pick a sender, leave one out, dates, files', onclick: e => searchPanel(e.currentTarget) }, icon('sliders'))),
     S.person ? null : filterRow(),
     S.person ? personCard()
@@ -866,7 +885,10 @@ function renderList() {
   if (pull.state && pull.state !== 'leaving') { pull.el = null; drawPull(pull.state, pull.message); }
 }
 
+let typingTimer = 0;
 function clearSearch() {
+  clearTimeout(typingTimer);
+  S.renderLimit = 200;
   if (S.person) S.listFilter = '';
   S.query = ''; S.searchMode = false; S.person = null;
   renderList();
@@ -1251,7 +1273,12 @@ function renderRows() {
   } else if (S.sync && !S.sync.complete && S.sync.total) {
     frag.appendChild(h('div', { class: 'empty', style: { padding: '14px' } }, `Loading all your mail\u2026 ${S.sync.loaded.toLocaleString()} of ${S.sync.total.toLocaleString()} messages so far.`));
   }
+  // a redraw (new mail, a refresh) keeps your place: the same scroll position, and keyboard focus on the same row
+  const focusedId = list.contains(document.activeElement) ? document.activeElement.closest('.row')?.dataset.id : null;
+  const top = list.scrollTop;
   fill(list, frag);
+  list.scrollTop = top;
+  if (focusedId) list.querySelector(`.row[data-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
   // one tab stop into the list: the selected row, or the first row
   if (!list.querySelector('.row[tabindex="0"]')) list.querySelector('.row')?.setAttribute('tabindex', '0');
   markArrivals(list);
@@ -1307,7 +1334,7 @@ function threadRow(t, multiAccount) {
       lit(latest.preview || '', terms))),
   h('div', { class: 'hover-actions', onclick: e => e.stopPropagation(), ondblclick: e => e.stopPropagation() },
     h('button', { class: 'icon-btn', title: t.unread ? 'Mark as read (u)' : 'Mark as unread (u)', tabindex: -1, dataset: { act: 'unread' }, onclick: () => act(t.unread ? 'read' : 'unread', [t]) }, icon(t.unread ? 'mailOpen' : 'unread')),
-    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: t.flagged ? 'Remove star (s)' : 'Star (s)', tabindex: -1, dataset: { act: 'star' }, onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
+    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: t.flagged ? 'Remove star (s)' : 'Star (s)', 'aria-pressed': String(!!t.flagged), tabindex: -1, dataset: { act: 'star' }, onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
     h('button', { class: 'icon-btn', title: 'Archive (e)', tabindex: -1, dataset: { act: 'archive' }, onclick: () => act('archive', [t]) }, icon('archive')),
     h('button', { class: 'icon-btn', title: 'Delete (#)', tabindex: -1, dataset: { act: 'trash' }, onclick: () => act('trash', [t]) }, icon('trash')),
     h('button', { class: 'icon-btn', title: 'More: move, snooze, rules… (or right-click)', tabindex: -1, dataset: { act: 'more' }, onclick: e => rowMenu(e.currentTarget, t) }, icon('more')))
@@ -1492,7 +1519,13 @@ function onRowClick(e, t) {
 function syncSelection() {
   const list = $('list');
   if (!list || S.multi.size || !list.querySelector('.row[data-id]')) return false;
-  for (const r of list.querySelectorAll('.row[data-id]')) r.classList.toggle('sel', r.dataset.id === S.selected);
+  // the look, the screen-reader selection and the single Tab stop move together
+  for (const r of list.querySelectorAll('.row[data-id]')) {
+    const on = r.dataset.id === S.selected;
+    r.classList.toggle('sel', on);
+    r.setAttribute('aria-selected', String(on));
+    r.setAttribute('tabindex', on ? '0' : '-1');
+  }
   return true;
 }
 /** Redraw one row in place, for example after it was read. */
@@ -1587,11 +1620,11 @@ function renderReader(loading = false) {
     isSnoozed
       ? h('button', { class: 'icon-btn', title: 'Unsnooze', onclick: () => act('unsnooze', [t]) }, icon('inbox'))
       : h('button', { class: 'icon-btn', title: 'Snooze (b)', onclick: e => snoozeMenu(e.currentTarget, [t]) }, icon('clock')),
-    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
+    h('button', { class: 'icon-btn' + (t.flagged ? ' on' : ''), title: 'Star (s)', 'aria-label': 'Star', 'aria-pressed': String(!!t.flagged), onclick: () => act('star', [t]) }, icon(t.flagged ? 'starFill' : 'star')),
     h('button', { class: 'icon-btn', title: 'Mark unread (u)', onclick: () => act('unread', [t]) }, icon('unread')),
     ...[['todoIds', 'todo', 'To Do'], ['toreadIds', 'bookOpen', 'To Read']].map(([key, ic, label]) =>
       h('button', { class: 'icon-btn' + ((S.settings[key] || []).some(id => t.messageIds.includes(id)) ? ' on' : ''),
-        title: `${label} list`, onclick: async () => {
+        title: (S.settings[key] || []).some(id => t.messageIds.includes(id)) ? `Remove from ${label}` : `Add to ${label}`, 'aria-label': `${label} list`, 'aria-pressed': String((S.settings[key] || []).some(id => t.messageIds.includes(id))), onclick: async () => {
           const cur = S.settings[key] || [];
           const on = cur.some(id => t.messageIds.includes(id));
           const next = on ? cur.filter(id => !t.messageIds.includes(id)) : [...cur, t.latestId];
@@ -1600,7 +1633,7 @@ function renderReader(loading = false) {
           toast(on ? `Removed from ${label}` : `Added to ${label}`);
           renderReader(); renderSidebar();
         } }, icon(ic))),
-    h('button', { class: 'icon-btn' + ((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? ' on' : ''), title: 'Pin to top of the list', onclick: async () => {
+    h('button', { class: 'icon-btn' + ((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? ' on' : ''), title: (S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? 'Unpin from the top' : 'Pin to top of the list', 'aria-label': 'Pinned to the top', 'aria-pressed': String((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id))), onclick: async () => {
       const cur = S.settings.pinnedIds || [];
       const on = cur.some(id => t.messageIds.includes(id));
       const next = on ? cur.filter(id => !t.messageIds.includes(id)) : [...cur, t.latestId];
@@ -1608,7 +1641,7 @@ function renderReader(loading = false) {
       await api.call('setSettings', { pinnedIds: next });
       renderRows(); renderReader();
       toast(on ? 'Unpinned' : 'Pinned to the top');
-    } }, icon('pin')),
+    } }, icon((S.settings.pinnedIds || []).some(id => t.messageIds.includes(id)) ? 'pinFill' : 'pin')),
     h('span', { class: 'spacer' }),
     S.view.box === 'drafts' ? h('button', { class: 'btn small', onclick: () => editDraft(t) }, icon('draft'), 'Edit draft') : null,
     h('button', { class: 'icon-btn', title: 'More', onclick: e => moreMenu(e.currentTarget, t) }, icon('down'))
@@ -1635,46 +1668,86 @@ function renderReader(loading = false) {
     // Inline quick reply, Mailbird/Outlook style: write here, no window opens
     const target = [...S.thread].reverse().find(m => !m.error) || S.thread[n - 1];
     const quick = h('div', { class: 'quick-reply' + (newestFirst ? ' top' : '') });
+    // what you type in the quick reply is kept per conversation, so starring, a refresh or switching
+    // away and back never loses it, and it travels with you into the full editor
+    const key = S.selected;
     const showBar = () => (quick.classList.remove('open'), fill(quick,
       h('button', { class: 'qr-open grow', onclick: () => showEditor('reply') }, icon('reply'),
         h('span', null, `Reply to ${displayName(target?.from) || 'sender'}…`)),
       h('button', { class: 'link-btn', onclick: () => showEditor('replyAll') }, 'Reply all'),
       h('button', { class: 'link-btn', onclick: () => reply('forward') }, 'Forward')));
-    const showEditor = mode => {
+    const showEditor = (mode, { focus = true } = {}) => {
       const base = buildFromMessage(mode, target);
       const acct = S.accounts.find(a => a.id === target.accountId);
+      const kept = quickDrafts.get(key);
       const editor = h('div', { class: 'qr-editor', contentEditable: 'true', dir: 'auto', role: 'textbox', 'aria-multiline': 'true',
         'data-placeholder': 'Write your reply…', 'aria-label': mode === 'replyAll' ? 'Reply all' : 'Reply' });
+      if (kept && kept.mode === mode) editor.innerHTML = kept.html;
+      const remember = () => { if (editor.innerText.trim()) quickDrafts.set(key, { mode, html: editor.innerHTML }); else quickDrafts.delete(key); };
+      editor.addEventListener('input', remember);
+      const putAway = () => { quickDrafts.delete(key); showBar(); };
       // ⌘↩ sends, Esc puts an empty reply away; keys typed here never reach the mail shortcuts
       editor.addEventListener('keydown', e => {
         e.stopPropagation();
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendBtn.click(); }
-        else if (e.key === 'Escape' && !editor.innerText.trim()) { e.preventDefault(); showBar(); }
+        else if (e.key === 'Escape' && !editor.innerText.trim()) { e.preventDefault(); putAway(); }
       });
-      const sendBtn = h('button', { class: 'btn primary', onclick: async () => {
-        if (!editor.innerText.trim()) { editor.focus(); return; }
-        sendBtn.disabled = true; fill(sendBtn, h('span', { class: 'spinner' }), 'Sending…');
-        const html = editor.innerHTML + sigHtml(acct) + base.quoted;
+      const reallySend = async html => {
         try {
           await api.call('send', { accountId: target.accountId, to: base.to, cc: base.cc, bcc: [],
             subject: base.subject, html: `<div dir="auto" style="font-family:-apple-system,'Segoe UI',sans-serif;font-size:14px">${html}</div>`,
             text: editor.innerText, bodyHtml: html, inReplyTo: base.inReplyTo, references: base.references,
             replyToId: base.replyToId, attachments: [], forwardAttachments: [], forwardMessages: [] });
-          toast('Reply sent'); showBar(); loadView({ silent: true });
-        } catch (err) { sendBtn.disabled = false; fill(sendBtn, icon('send'), 'Send'); toast(cleanErr(err), { error: true }); }
+          quickDrafts.delete(key);
+          toast('Reply sent'); loadView({ silent: true });
+        } catch (err) {
+          // not sent: the words come back so nothing is lost
+          quickDrafts.set(key, { mode, html: html.slice(0, html.length - (sigHtml(acct) + base.quoted).length) });
+          if (S.selected === key && quick.isConnected) showEditor(mode);
+          toast(`Your reply was not sent. ${cleanErr(err)}`, { error: true });
+        }
+      };
+      const sendBtn = h('button', { class: 'btn primary', onclick: () => {
+        if (!editor.innerText.trim()) { editor.focus(); return; }
+        const typed = editor.innerHTML;
+        const html = typed + sigHtml(acct) + base.quoted;
+        quickDrafts.delete(key); // on its way: a refresh during the countdown must not show it as unsent
+        // the same few seconds to take it back as a full email has
+        const wait = Number(S.settings.undoSeconds ?? 10);
+        showBar();
+        if (wait <= 0) { reallySend(html); return; }
+        let left = wait;
+        const t = toast(`Sending in ${left}s…`, { action: 'Undo', spoken: `Sending in ${left} seconds`, ms: (wait + 1) * 1000,
+          onAction: () => { clearInterval(tick); quickDrafts.set(key, { mode, html: typed }); if (S.selected === key && quick.isConnected) showEditor(mode); } });
+        const tick = setInterval(() => {
+          left -= 1;
+          if (left > 0) { t.setText(`Sending in ${left}s…`); return; }
+          clearInterval(tick); t.close(); reallySend(html);
+        }, 1000);
       } }, icon('send'), 'Send');
+      const openFull = () => {
+        const text = editor.innerText;
+        quickDrafts.delete(key);
+        showBar();
+        openCompose({ mode, message: target, accountId: target.accountId, body: text });
+      };
       fill(quick, h('div', { class: 'qr-box' },
         h('div', { class: 'qr-to' }, icon('reply'),
           h('span', null, `${mode === 'replyAll' ? 'Reply all to' : 'Reply to'} ${base.to.map(a => displayName(a)).join(', ')}${base.cc.length ? ` · cc ${base.cc.length}` : ''}`),
-          h('button', { class: 'link-btn grow-end', onclick: () => reply(mode) }, 'Open full editor')),
+          h('button', { class: 'link-btn grow-end', onclick: openFull }, 'Open full editor')),
         editor,
         h('div', { class: 'qr-actions' },
           h('span', { class: 'qr-hint' }, h('kbd', null, '\u2318'), h('kbd', null, '\u21a9'), ' to send'),
-          h('button', { class: 'btn', onclick: showBar }, 'Discard'), sendBtn)));
+          h('button', { class: 'btn', onclick: putAway }, 'Discard'), sendBtn)));
       quick.classList.add('open');
-      editor.focus();
+      if (focus) {
+        editor.focus();
+        const r = document.createRange(); r.selectNodeContents(editor); r.collapse(false);
+        const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      }
     };
-    showBar();
+    const kept = quickDrafts.get(key);
+    if (kept) showEditor(kept.mode, { focus: false }); else showBar();
     // the newest message is always open, and so are the last few you haven't read
     const cards = S.thread.map((m, i) => messageCard(m, i === n - 1 || (!m.flags?.seen && i >= n - 3)));
     if (newestFirst) { body.appendChild(quick); cards.reverse().forEach(c => body.appendChild(c)); }
@@ -2144,6 +2217,7 @@ function reply(mode) {
 function idsOf(threads) { return threads.flatMap(t => t.messageIds); }
 
 let lastShownThread = null;
+const quickDrafts = new Map(); // conversation id -> { mode, html } typed in the quick reply
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 function removeThreads(threads) {
@@ -2223,11 +2297,14 @@ function muteKeyOf(m) {
 
 async function editDraft(t) {
   const m = (S.thread || []).find(x => !x.error) || {};
+  // everything the draft holds comes back: hidden copies and its files too (the files travel from the saved draft)
+  const files = (m.attachments || []).filter(a => !a.inline);
   openCompose({
     mode: 'new', accountId: t.accountId,
     restore: {
-      accountId: t.accountId, to: m.to || [], cc: m.cc || [], bcc: [],
+      accountId: t.accountId, to: m.to || [], cc: m.cc || [], bcc: m.bcc || [],
       subject: m.subject || '', bodyHtml: m.html || '', text: m.text || '',
+      forwardAttachments: files.map(a => ({ fromMessage: m.id, index: a.index, filename: a.filename })),
       serverDraftId: t.latestId
     }
   });

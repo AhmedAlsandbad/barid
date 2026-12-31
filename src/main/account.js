@@ -391,6 +391,14 @@ class MailAccount extends EventEmitter {
     finally { lock.release(); }
   }
 
+  /** Every UID in a folder (one cheap UID SEARCH), to find mail that was deleted on another device. */
+  async allUids(path) {
+    const c = await this.client();
+    const lock = await c.getMailboxLock(path);
+    try { return (await c.search({ all: true }, { uid: true })) || []; }
+    finally { lock.release(); }
+  }
+
   async append(path, raw, flags = ['\\Seen']) {
     const c = await this.client();
     return c.append(path, raw, flags);
@@ -410,14 +418,32 @@ class MailAccount extends EventEmitter {
       if (!Object.keys(q).length) q.all = true;
       let uids = await c.search(q, { uid: true });
       if (!uids || !uids.length) return [];
-      uids = uids.slice(wantAttachment || exclude ? -1000 : -limit);
       const query = { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, headers: ['references', 'list-unsubscribe', 'precedence', 'list-id', 'auto-submitted', 'x-autoreply', 'x-autorespond', 'x-auto-response-suppress', 'importance', 'x-priority', 'priority'] };
       if (this.isGmail()) query.threadId = true;
-      const raw = await c.fetchAll(uids.join(','), query, { uid: true });
+      let raw;
+      if (wantAttachment || exclude) {
+        // filters the server can't do are checked here, newest first, a batch at a time, until enough match;
+        // an older match is no longer lost just because it sat outside the newest thousand
+        raw = [];
+        const BATCH = 500, MAX_SCAN = 20000;
+        let scanned = 0;
+        for (let end = uids.length; end > 0 && raw.length < limit && scanned < MAX_SCAN; end -= BATCH) {
+          const part = uids.slice(Math.max(0, end - BATCH), end);
+          scanned += part.length;
+          const got = await c.fetchAll(part.join(','), query, { uid: true });
+          const keep = got.filter(m => {
+            const s = this._summary(path, m, new Map());
+            return (!wantAttachment || s.hasAttachments) && notExcluded(s, exclude);
+          });
+          raw = [...keep, ...raw];
+        }
+        raw = raw.slice(-limit);
+      } else {
+        raw = await c.fetchAll(uids.slice(-limit).join(','), query, { uid: true });
+      }
       const previews = new Map();
       await this._fetchPreviews(c, raw, previews);
-      const out = raw.map(m => this._summary(path, m, previews));
-      return out.filter(m => (!wantAttachment || m.hasAttachments) && notExcluded(m, exclude)).slice(-limit);
+      return raw.map(m => this._summary(path, m, previews));
     } finally {
       lock.release();
     }
@@ -469,13 +495,24 @@ class MailAccount extends EventEmitter {
 
   /** Keep a second connection idling on INBOX; emits 'inbox-changed' when mail arrives. */
   async watch() {
-    if (this.closed || this.watcher) return;
+    if (this.closed || this.watcher || this._watchStarting) return;
+    clearTimeout(this._watchTimer);
     let retry = 5000;
+    // each start belongs to one generation; a timer or a close event from an older one does nothing,
+    // so a reconnect never leaves two watchers running side by side
+    const gen = (this._watchGen = (this._watchGen || 0) + 1);
+    const later = ms => {
+      clearTimeout(this._watchTimer);
+      this._watchTimer = setTimeout(() => { if (gen === this._watchGen) start(); }, ms);
+      if (this._watchTimer.unref) this._watchTimer.unref();
+    };
     const start = async () => {
-      if (this.closed) return;
+      if (this.closed || gen !== this._watchGen || this.watcher) return;
+      this._watchStarting = true;
       try {
         // restart IDLE every 4 minutes so a dead connection is noticed quickly
         const w = await this._connect({ maxIdleTime: 4 * 60 * 1000 });
+        if (this.closed || gen !== this._watchGen) { try { w.close(); } catch { /* ignore */ } return; }
         this.watcher = w;
         retry = 5000;
         w.on('exists', info => { if (info.count > info.prevCount) this.emit('inbox-changed', { added: info.count - info.prevCount }); });
@@ -483,16 +520,19 @@ class MailAccount extends EventEmitter {
         w.on('flags', () => this.emit('inbox-changed', { added: 0, flags: true }));
         w.on('expunge', () => this.emit('inbox-changed', { added: 0, removed: true }));
         w.on('close', () => {
-          if (this.watcher === w) this.watcher = null;
-          if (!this.closed) setTimeout(start, retry);
+          if (this.watcher !== w) return; // an old connection we already replaced
+          this.watcher = null;
+          if (!this.closed && gen === this._watchGen) later(retry);
         });
         await w.mailboxOpen('INBOX', { readOnly: true });
         // start IDLE right away; ImapFlow would otherwise wait 15 s before idling
         w.idle().catch(() => {});
       } catch (err) {
-        this.watcher = null;
+        if (this.watcher && this.watcher.usable === false) this.watcher = null;
         retry = Math.min(retry * 2, 5 * 60 * 1000);
-        if (!this.closed && !(err && err.authenticationFailed)) setTimeout(start, retry);
+        if (!this.closed && gen === this._watchGen && !(err && err.authenticationFailed)) later(retry);
+      } finally {
+        this._watchStarting = false;
       }
     };
     await start();
@@ -504,6 +544,8 @@ class MailAccount extends EventEmitter {
    */
   async reconnect() {
     if (this.closed) return;
+    clearTimeout(this._watchTimer);
+    this._watchGen = (this._watchGen || 0) + 1; // anything the old watcher scheduled is now void
     const old = [this.work, this.watcher];
     this.work = this.watcher = null;
     for (const c of old) if (c) { try { c.close(); } catch { /* already gone */ } }
@@ -512,6 +554,8 @@ class MailAccount extends EventEmitter {
 
   async close() {
     this.closed = true;
+    clearTimeout(this._watchTimer);
+    this._watchGen = (this._watchGen || 0) + 1;
     for (const c of [this.work, this.watcher]) {
       if (c) { try { await c.logout(); } catch { try { c.close(); } catch { /* ignore */ } } }
     }
@@ -523,9 +567,18 @@ class MailAccount extends EventEmitter {
  * Search operators for non-Gmail servers: from:, to:, subject:, has:attachment,
  * is:unread, is:starred, before:YYYY-MM-DD, after:YYYY-MM-DD. The rest is free text.
  */
+/** "2026/12/30" or "2026-12-30" as midnight of that day on this Mac (the same rule the search box uses). */
+function localDay(v) {
+  const m = String(v || '').match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? null : new Date(t);
+}
+
 function parseSearchQuery(text) {
   const criteria = {};
   const exclude = { from: [], to: [] };
+  const froms = [];
   const rest = [];
   for (const token of String(text || '').match(/-?(\w+):("[^"]+"|\S+)|"[^"]+"|\S+/g) || []) {
     const m = token.match(/^(-?)(from|to|with|subject|has|is|before|after):"?([^"]+)"?$/i);
@@ -535,16 +588,20 @@ function parseSearchQuery(text) {
     // leaving a sender out: checked after the fetch, so several can be left out at once on any server
     if (neg && (k === 'from' || k === 'to')) { exclude[k].push(value.toLowerCase()); continue; }
     if (neg) continue;
-    if (k === 'from' || k === 'to' || k === 'subject') criteria[k] = value;
+    if (k === 'from') froms.push(value); // several senders mean any of them, as the list shows while you type
+    else if (k === 'to' || k === 'subject') criteria[k] = value;
     else if (k === 'with') criteria.or = [{ from: value }, { to: value }, { cc: value }];
     else if (k === 'has' && /attach/i.test(value)) criteria.hasAttachment = true;
     else if (k === 'is' && /unread/i.test(value)) criteria.seen = false;
     else if (k === 'is' && /read/i.test(value)) criteria.seen = true;
     else if (k === 'is' && /star|flag/i.test(value)) criteria.flagged = true;
-    else if (k === 'before' && !Number.isNaN(Date.parse(value))) criteria.before = new Date(value);
-    else if (k === 'after' && !Number.isNaN(Date.parse(value))) criteria.since = new Date(value);
+    else if (k === 'before' && localDay(value)) criteria.before = localDay(value);
+    else if (k === 'after' && localDay(value)) criteria.since = localDay(value);
     else rest.push(token);
   }
+  if (froms.length === 1) criteria.from = froms[0];
+  else if (froms.length > 1 && !criteria.or) criteria.or = froms.map(f => ({ from: f }));
+  else if (froms.length > 1) criteria.from = froms[froms.length - 1];
   const free = rest.join(' ').trim();
   if (free && criteria.or) criteria.text = free; // already looking at one person: the words can be anywhere in their mail
   else if (free) criteria.or = [{ subject: free }, { from: free }, { to: free }, { body: free }];
