@@ -523,7 +523,7 @@ export function openSettings(tab = 'accounts', accountId = null, opts = {}) {
       const line = (w, c) => h('i', { class: 'mline', style: { maxWidth: w, background: c } });
       const row = (avatar, w1, strong) => h('div', { class: 'mrow' }, h('i', { class: 'mav', style: { background: avatar } }),
         h('div', { style: { flex: 1, display: 'flex', flexDirection: 'column', gap: '3px' } }, line(w1, strong ? p.text : p.muted), line('85%', p.border)));
-      return h('button', { class: 'theme-card' + (on ? ' on' : ''), title: t.name, onclick: async () => { await save({ palette: t.id }); drawThemes(); } },
+      return h('button', { class: 'theme-card' + (on ? ' on' : ''), title: t.name, onclick: async () => { await save({ palette: t.id, pickedTheme: true }); drawThemes(); } },
         h('div', { class: 'mini', style: { background: p.bg } },
           h('div', { class: 'msb', style: { background: p.sidebar, borderRight: `1px solid ${p['sb-border']}` } },
             h('i', { class: 'mbtn', style: { background: p.accent } }),

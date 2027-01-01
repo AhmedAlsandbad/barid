@@ -264,15 +264,39 @@ function forgetSearch(q) {
 function showRecent(input) {
   closeSuggest();
   const list = recentSearches();
-  if (!list.length || input.value.trim() || isSubsView()) return;
+  if (input.value.trim() || isSubsView()) return;
   const run = q => { closeSuggest(); S.query = q; S.person = null; renderList(); runSearch(q); };
+  // ready-made searches: a tap shows what the search box can do, with no words to remember
+  const examples = exampleSearches().filter(x => !list.includes(x.q));
+  if (!list.length && !examples.length) return;
   const box = h('div', { class: 'search-suggest recent', onmousedown: e => e.preventDefault() },
-    h('div', { class: 'sg-title sg-title-row' }, h('span', null, 'Recent searches'),
-      h('button', { class: 'sg-clear', onclick: () => { forgetSearch(null); closeSuggest(); } }, 'Clear')),
+    list.length ? h('div', { class: 'sg-title sg-title-row' }, h('span', null, 'Recent searches'),
+      h('button', { class: 'sg-clear', onclick: () => { forgetSearch(null); closeSuggest(); } }, 'Clear')) : null,
     list.map(q => h('div', { class: 'sg-row sg-recent', onclick: () => run(q) },
       icon('clock'), h('span', { class: 'grow', dir: 'auto' }, q),
-      h('button', { class: 'icon-btn sg-x', title: 'Remove from recent searches', 'aria-label': `Remove ${q} from recent searches`, onclick: e => { e.stopPropagation(); forgetSearch(q); showRecent(input); } }, icon('x')))));
+      h('button', { class: 'icon-btn sg-x', title: 'Remove from recent searches', 'aria-label': `Remove ${q} from recent searches`, onclick: e => { e.stopPropagation(); forgetSearch(q); showRecent(input); } }, icon('x')))),
+    examples.length ? h('div', { class: 'sg-title' }, 'Try a search') : null,
+    examples.map(x => h('div', { class: 'sg-row sg-example', onclick: () => run(x.q) },
+      icon(x.icon), h('span', { class: 'grow' }, x.label), h('code', { class: 'sg-q', dir: 'ltr' }, x.q))));
   input.closest('.search').appendChild(box);
+}
+
+/** A few searches worth a tap: unread from the person who writes most, files this month, starred, unread. */
+function exampleSearches() {
+  const d = new Date(); const monthStart = `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/01`;
+  const counts = new Map();
+  for (const t of S.threads.slice(0, 400)) {
+    const f = (S.messages[t.latestId] || {}).from;
+    const a = ((f && f.address) || '').toLowerCase();
+    if (a && !S.accounts.some(x => sameAddress(x.email, a)) && !/no-?reply|newsletter|notifications?@/i.test(a)) counts.set(a, { n: (counts.get(a)?.n || 0) + 1, f });
+  }
+  const top = [...counts.entries()].sort((a, b) => b[1].n - a[1].n)[0];
+  return [
+    top ? { q: `from:${top[0]} is:unread`, label: `Unread from ${displayName(top[1].f)}`, icon: 'user' } : null,
+    { q: `has:attachment after:${monthStart}`, label: 'Files that came this month', icon: 'clip' },
+    { q: 'is:starred', label: 'Everything you starred', icon: 'star' },
+    { q: 'is:unread', label: 'All unread mail', icon: 'unread' }
+  ].filter(Boolean);
 }
 
 // the words you searched for, lit up in the results like Outlook does
@@ -1874,8 +1898,9 @@ function todayPanel(enter = true) {
   return h('section', { class: 'today' + (enter ? ' enter' : ''), 'aria-label': 'Today' },
     h('div', { class: 'today-head' },
       h('div', { class: 'today-date' }, now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })),
-      h('h2', null, hello),
+      h('h2', null, firstName() ? `${hello}, ${firstName()}` : hello),
       h('p', { class: 'today-sum' }, unread ? `${plural(unread, 'unread email', 'unread emails')} across ${plural(rows.length, 'account', 'accounts')}.` : 'You are all caught up.')),
+    startCard(),
     h('div', { class: 'today-tiles' },
       tile('Unread', unread, 'unread', () => setView({ kind: 'unified', box: 'unread' }), 'Show unread mail from every account'),
       tile('Drafts', drafts, 'draft', () => setView({ kind: 'unified', box: 'drafts' }), 'Show your drafts'),
@@ -1889,6 +1914,39 @@ function todayPanel(enter = true) {
       firstUnread ? h('button', { class: 'btn primary', onclick: () => openThread(firstUnread) }, icon('mailOpen'), 'Read the newest unread') : null,
       h('button', { class: 'btn', onclick: () => openCompose({ mode: 'new' }) }, icon('compose'), 'New message')),
     h('span', { class: 'kbd-hint' }, 'Press ', h('kbd', null, 'C'), ' to write, ', h('kbd', null, 'J'), ' ', h('kbd', null, 'K'), ' to move, ', h('kbd', null, '?'), ' for all shortcuts'));
+}
+
+/** The name to greet: the default account's own name, first word only. */
+function firstName() {
+  const a = S.accounts.find(x => x.id === S.settings.defaultAccountId) || S.accounts[0];
+  const n = String((a && a.name) || '').trim().split(/\s+/)[0];
+  return n && !n.includes('@') && !/^(you|me)$/i.test(n) ? n : '';
+}
+
+// First steps, as a card you can finish or hide: each step ticks itself when it's really done
+const START_STEPS = [
+  { key: 'tour', label: 'Take the quick tour', icon: 'sparkle', done: () => !!S.settings.tourDone, run: () => maybeTour(true) },
+  { key: 'account', label: 'Add another email account', icon: 'plus', done: () => S.accounts.length > 1, run: () => openAddAccount() },
+  { key: 'signature', label: 'Add your signature', icon: 'draft', done: () => S.accounts.some(a => (a.signature || '').trim() || a.signatureImage), run: () => openSettings('accounts', (S.accounts[0] || {}).id) },
+  { key: 'later', label: 'Schedule an email to send later', icon: 'sendLater', done: () => !!S.settings.triedSendLater || S.scheduled.length > 0,
+    run: () => { openCompose({ mode: 'new' }); toast('Write your email, then pick a time from the arrow next to Send.'); } },
+  { key: 'theme', label: 'Pick a look you like', icon: 'palette', done: () => !!S.settings.pickedTheme || (S.settings.palette && S.settings.palette !== 'barid'), run: () => openSettings('appearance') }
+];
+function startCard() {
+  if (S.settings.startHidden || !S.accounts.length) return null;
+  const steps = START_STEPS.map(x => ({ ...x, ok: x.done() }));
+  const done = steps.filter(x => x.ok).length;
+  if (done === steps.length) return null;
+  const next = steps.find(x => !x.ok);
+  return h('div', { class: 'start-card', role: 'region', 'aria-label': 'Getting started' },
+    h('div', { class: 'sc-head' },
+      h('div', { class: 'grow' }, h('b', null, 'Getting started'), h('span', { class: 'sc-count' }, `${done} of ${steps.length} done`)),
+      h('button', { class: 'link-btn', onclick: () => { S.settings = { ...S.settings, startHidden: true }; api.call('setSettings', { startHidden: true }).catch(() => {}); renderReader(); } }, 'Hide')),
+    h('div', { class: 'sc-bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': steps.length, 'aria-valuenow': done },
+      h('span', { style: { width: `${(done / steps.length) * 100}%` } })),
+    h('ul', { class: 'sc-steps' }, steps.map(x => h('li', { class: x.ok ? 'ok' : '' },
+      h('button', { class: 'sc-step', disabled: x.ok, onclick: x.run }, icon(x.ok ? 'check' : x.icon), h('span', null, x.label))))),
+    h('button', { class: 'btn primary small', onclick: next.run }, 'Continue', icon('chevron')));
 }
 
 function messageCard(m, expanded) {
@@ -2804,13 +2862,15 @@ async function boot() {
     renderSidebarFoot();
   });
   // drafts, templates, auto replies and the like don't change the list, so saving them doesn't redraw it
-  const quietKeys = new Set(['composeDraft', 'composeDrafts', 'templates', 'autoReply', 'undoSeconds', 'oauth', 'trackingUrl', 'trackingKey', 'recentSearches', 'savedSearches', 'tourDone', 'rules', 'notify', 'sounds']);
+  const quietKeys = new Set(['composeDraft', 'composeDrafts', 'templates', 'autoReply', 'undoSeconds', 'oauth', 'trackingUrl', 'trackingKey', 'recentSearches', 'savedSearches', 'tourDone', 'rules', 'notify', 'sounds', 'startHidden', 'triedSendLater', 'pickedTheme']);
   let lastSettings = S.settings;
   api.on('settings', s => {
     const changed = Object.keys({ ...lastSettings, ...s }).filter(k => JSON.stringify(lastSettings[k]) !== JSON.stringify(s[k]));
     lastSettings = s;
     applySettings(s);
     if (changed.some(k => !quietKeys.has(k))) renderRows();
+    // the Getting started card ticks its steps as they happen (tour done, a signature, a theme)
+    if (document.querySelector('#reader .today') && changed.some(k => ['tourDone', 'startHidden', 'triedSendLater', 'pickedTheme', 'palette', 'defaultAccountId'].includes(k))) renderReader();
   });
   api.on('account-status', st => {
     const prev = S.status[st.accountId];

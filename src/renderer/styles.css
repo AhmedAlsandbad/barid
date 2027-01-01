@@ -1384,3 +1384,24 @@ h1, h2, h3, .today h2, .empty b { text-wrap: balance; }
   :root { --border: var(--border-strong); --muted: var(--text); --faint: var(--muted); --focus-ring: 3px solid var(--accent-strong); }
   .icon-btn.on[aria-pressed="true"], .row.sel { outline: 1px solid var(--accent-strong); outline-offset: -1px; }
 }
+
+/* ---------- Getting started: first steps that tick themselves, with Continue and Hide ---------- */
+.start-card { border: 1px solid var(--border); border-radius: 12px; background: var(--raised); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.start-card .sc-head { display: flex; align-items: center; gap: 8px; }
+.start-card .sc-head b { font-size: 14px; }
+.start-card .sc-count { margin-inline-start: 8px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.start-card .sc-bar { height: 4px; border-radius: 4px; background: var(--hover); overflow: hidden; }
+.start-card .sc-bar span { display: block; height: 100%; background: var(--accent); border-radius: 4px; transition: width .3s cubic-bezier(.2,.8,.2,1); }
+.start-card .sc-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.start-card .sc-step { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; padding: 6px 8px; border-radius: 8px; text-align: start; color: var(--text); font: inherit; font-size: 13px; }
+.start-card .sc-step:hover:not(:disabled) { background: var(--hover); }
+.start-card .sc-step svg { color: var(--accent-strong); }
+.start-card li.ok .sc-step { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--border-strong); opacity: 1; }
+.start-card li.ok .sc-step svg { color: var(--ok); }
+.start-card > .btn { align-self: flex-start; }
+/* ready-made searches under the search box */
+.search-suggest .sg-example .sg-q { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); background: var(--hover); padding: 2px 6px; border-radius: 5px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a tour step you do: the hint, then a tick once it's done */
+.tour .tour-try { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--accent-strong); background: var(--accent-soft); border-radius: 8px; padding: 6px 10px; margin: 0 0 10px; }
+.tour .tour-try.done { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+@media (prefers-reduced-motion: reduce) { .start-card .sc-bar span { transition: none; } }
