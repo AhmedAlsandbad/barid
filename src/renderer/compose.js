@@ -607,6 +607,7 @@ export function openCompose(opts = {}) {
     if (!(await ready())) { sending = false; return; }
     try {
       const res = await api.call('scheduleSend', payload(), when);
+      if (!S.settings.triedSendLater) api.call('setSettings', { triedSendLater: true }).catch(() => {});
       clearDraft();
       document.removeEventListener('keydown', onKey, true);
       overlay.remove(); restoreFocus();
